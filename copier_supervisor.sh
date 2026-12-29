@@ -22,7 +22,7 @@ DIR="${YIDMUSIC_DIR:-$(cd "$(dirname "$0")" && pwd)}"
 cd "$DIR" || exit 1
 
 LOOP_SECS="${LOOP_SECS:-30}"
-HUNG_SECS="${HUNG_SECS:-720}"
+HUNG_SECS="${HUNG_SECS:-1800}"
 FAST_CRASH_SECS="${FAST_CRASH_SECS:-180}"
 BACKOFF_BASE_SECS="${BACKOFF_BASE_SECS:-30}"
 BACKOFF_MAX_SECS="${BACKOFF_MAX_SECS:-900}"
@@ -112,7 +112,9 @@ while true; do
   now=$(date +%s)
   if [ -f .copier_pause ]; then
     state="paused"
-  elif pgrep -f "$COPIER_PATTERN" >/dev/null; then
+  elif pgrep -f "$COPIER_PATTERN" >/dev/null || pgrep -f "$FORWARDER_PATTERN" >/dev/null || pgrep -f "$DRIVE_PATTERN" >/dev/null || pgrep -f "$FIXBIG_PATTERN" >/dev/null; then
+    # Orphaned child holding the copier lock is still copying alone:
+    # never start a second loop/session, never count it as a crash.
     state="running"
     if [ "$copier_started_at" -eq 0 ]; then
       copier_started_at=$now   # adopted a copier we did not start
@@ -129,6 +131,7 @@ while true; do
       pkill -f "$FORWARDER_PATTERN" 2>/dev/null
       pkill -f "$DRIVE_PATTERN" 2>/dev/null
       pkill -f "$FIXBIG_PATTERN" 2>/dev/null
+      pkill -f 'hatch_gws_cli drive files get' 2>/dev/null
       sleep 3
       pkill -f "$COPIER_PATTERN" 2>/dev/null
       sleep 2
@@ -170,10 +173,12 @@ while true; do
     fi
   fi
 
-  pgrep -f "$DEDUPE_PATTERN" >/dev/null || {
+  if [ -f .dedupe_pause ]; then
+    : # dedupe deletions paused by owner/audit; do not restart it
+  elif ! pgrep -f "$DEDUPE_PATTERN" >/dev/null; then
     log "restart dedupe"
     setsid nohup python3 "$DIR/dedupe_bot.py" >> dedupe.log 2>&1 < /dev/null 8>&- &
-  }
+  fi
 
   rotate_if_big backfill.log "$BACKFILL_LOG_MAX"
   rotate_if_big supervisor.log "$OTHER_LOG_MAX"

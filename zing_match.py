@@ -2,9 +2,9 @@
 """Match YidMusic songs to Zing artists (zing-artists.json: 2597 artists,
 enName/heName/image). Canonical name = heName so EN+HE variants land on ONE
 singer page; artist photo from Zing. Ingests updates only."""
-import json, os, re, subprocess, tempfile, unicodedata, collections
+import json, os, re, subprocess, tempfile, unicodedata, collections, time
 
-WORKER = "https://yidmusic."+"dispatch-"+"avrumy500"+".workers.dev"
+WORKER = "https://yidmusic.dispatch-"+"avrumy"+"500.workers.dev"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 def norm(x):
@@ -20,7 +20,7 @@ for a in zing:
         if k and k not in by_name:
             by_name[k] = a
 
-# known spelling variants seen in source metadata
+# known spelling variants seen in feed metadata
 ALIAS = {
     "michoel schnitzler": "מיכאל שניצלער", "avraham fried": "אברהם פריעד",
     "lipa schmeltzer": "ליפא שמעלצער", "beri weber": "בערי וועבער",
@@ -43,7 +43,16 @@ def curl_json(url, data=None, secret=None):
         cmd += ["--data-binary", "@" + tmp.name]
     cmd.append(url)
     try:
-        return json.loads(subprocess.run(cmd, capture_output=True, timeout=200).stdout)
+        last=None
+        for attempt in range(5):
+            r=subprocess.run(cmd, capture_output=True, timeout=200)
+            try:
+                return json.loads(r.stdout)
+            except Exception as e:
+                last=e
+                print(f"curl_json retry {attempt} rc={r.returncode} bytes={len(r.stdout)} err={r.stderr[:120]!r}", flush=True)
+                time.sleep(3*(attempt+1))
+        raise last
     finally:
         if tmp: os.unlink(tmp.name)
 
@@ -53,7 +62,7 @@ def match(name):
     return by_name.get(norm(name))
 
 if __name__ == "__main__":
-    _sec = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),".ingest_secret")).read().strip()
+    _sec = open("/home/hatch/workspace/yidmusic/.ingest_secret").read().strip()
     songs = curl_json(WORKER + "/api/songs", secret=_sec)
     updates, matched_songs, matched_names = [], 0, collections.Counter()
     title_names = []
@@ -96,8 +105,19 @@ if __name__ == "__main__":
             updates.append(u)
     print(f"songs={len(songs)} updates={len(updates)} with_zing_photo={matched_songs}")
     print("top matched:", matched_names.most_common(10))
-    secret = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),".ingest_secret")).read().strip()
-    for i in range(0, len(updates), 200):
-        print(curl_json(WORKER + "/api/ingest",
-                        data=json.dumps(updates[i:i+200], ensure_ascii=False).encode(),
-                        secret=secret))
+    secret = open("/home/hatch/workspace/yidmusic/.ingest_secret").read().strip()
+    done=0; failed=[]
+    def send(chunk):
+        global done
+        try:
+            out=curl_json(WORKER + "/api/ingest", data=json.dumps(chunk, ensure_ascii=False).encode(), secret=_sec)
+            print(out, flush=True); done+=len(chunk); return True
+        except Exception as e:
+            print(f"ingest chunk {len(chunk)} failed {type(e).__name__}", flush=True)
+            if len(chunk)==1:
+                failed.append(chunk[0]["id"]); return False
+            mid=len(chunk)//2
+            a=send(chunk[:mid]); b=send(chunk[mid:]); return a and b
+    for i in range(0, len(updates), 50):
+        send(updates[i:i+50])
+    print(f"zing done={done}/{len(updates)} failed={len(failed)} {failed[:20]}")

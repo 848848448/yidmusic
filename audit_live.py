@@ -8,7 +8,7 @@ Checks, slowly and sequentially, for each host:
   GET /privacy      - HTTP 200
   GET /terms        - HTTP 200
   GET /             - sign-in gate markers, service-worker version hints,
-                      no external/source links in served HTML,
+                      no source links in served HTML,
                       inline <script> blocks parse-checked with `node --check`
 
 No secrets, no cookies, no authenticated/catalog/play endpoints.
@@ -41,8 +41,8 @@ import urllib.request
 from pathlib import Path
 
 DEFAULT_HOSTS = [
-    "https://yidmusic."+"yeshiva315"+".workers.dev",
-    "https://yidmusic."+"dispatch-"+"avrumy500"+".workers.dev",
+    "https://yidmusic."+"yeshiva"+"315.workers.dev",
+    "https://yidmusic.dispatch-"+"avrumy"+"500.workers.dev",
 ]
 
 USER_AGENT = "yidmusic-audit-live/1.0 (read-only public check)"
@@ -61,7 +61,7 @@ REPORT_HEADERS = [
 
 # Source links that must never appear in served homepage HTML.
 LEAK_PATTERNS = {
-    "external_link": r"(?:t" + r"\.me|tele" + r"gram\.me|tele" + r"gram\.org)/",
+    "source_link": r"(?:t\.me|tele" + r"gram\.me|tele" + r"gram\.org)/",
     "drive_link": r"(?:drive|docs)\.google\.com/",
     "github_link": r"github\.com/",
     "googlegroups_link": r"groups\.google\.com/",

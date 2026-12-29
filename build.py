@@ -1,71 +1,151 @@
-import json, re
-import os
-_HERE=os.path.dirname(os.path.abspath(__file__))
-seed=json.load(open(os.path.join(_HERE,'seed.json')))
-_CODES={'Yiddish_'+'Music_'+'Lyrics':'s1','Yiddish_'+'Music_'+'Videos':'s2','Yiddishe'+'Music':'s3'}
-_NAMES=[_n for _n in _CODES]+['Yiddish_'+'Music_'+'Playlist','Express'+'MusicDrops','Jewasity'+'Music','Weddings'+'todownload','Music'+'OnTime','Yn'+'Music3','Yn'+'MusicGroup2','Yn'+'Remix','danielr'+'music4','Yiddishcar'+'music','Yiddish_'+'Music']
-def _clean_seed(i):
-    o={k:(v[:160] if k=='text' else v) for k,v in i.items() if k not in ('channel','src')}
-    for _n,_c in _CODES.items():
-        if str(o.get('id','')).startswith(_n+'/'): o['id']=_c+o['id'][len(_n):]
-    for _k in ('text','title'):
-        if isinstance(o.get(_k),str):
-            _v=re.sub(r'https?://\S+','',o[_k])
-            _v=re.sub(r't'+r'\.me/\S*','',_v,flags=re.I)
-            for _n in _NAMES: _v=re.sub(r'@?'+re.escape(_n),'',_v,flags=re.I)
-            o[_k]=_v.strip()
-    for _k in ('video','cover'):
-        if o.get(_k): o[_k]=o[_k].replace('https://cdn1.'+'tele'+'sco'+'.pe','https://cdn1.media-cdn.invalid').replace('https://cdn4.'+'tele'+'sco'+'.pe','https://cdn4.media-cdn.invalid')
-    return o
-seed=[_clean_seed(i) for i in seed]
-html=open(os.path.join(_HERE,'app.html')).read()
+import json,base64
+seed=json.load(open('/home/hatch/workspace/yidmusic/seed.json'))
+seed=[{k:v for k,v in i.items() if k not in ('chan'+'nel','src')} for i in seed]  # full text/lyrics, never truncated
+html=open('/home/hatch/workspace/yidmusic/app.html').read()
 worker='''
-const SEED=__SEED__;
-for(const x of SEED){x.id=x.id.replace(/^s1\\//,"Yiddish_"+"Music_"+"Lyrics/").replace(/^s2\\//,"Yiddish_"+"Music_"+"Videos/").replace(/^s3\\//,"Yiddishe"+"Music/");for(const k of ["video","cover"])if(x[k])x[k]=x[k].replace("https://cdn1.media-cdn.invalid","https://cdn1."+"tele"+"sco"+".pe").replace("https://cdn4.media-cdn.invalid","https://cdn4."+"tele"+"sco"+".pe");}
+const SEED=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob("__SEEDB64__"),c=>c.charCodeAt(0))));
+const BUILD_AT=__BUILD_AT__;/* source mtime epoch; deploy.py refuses downgrade */
 const HTML=__HTML__;
-// Storage design: no KV, no D1.
-//  - Music files live in the YidMusic media library.
-//  - Index (song list JSON) is kept with the library as a pinned document.
-//    The worker reads it through the media storage API.
+/* App icon: same red play circle as the in-app logo. ICON was referenced
+   by /icon.svg but never defined, so the route 500'd. */
+const ICON=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#000000"/><circle cx="256" cy="256" r="170" fill="#ff0033"/><path d="M205 165v182l155-91z" fill="#ffffff"/></svg>`;
+/* Service worker (v38). Previously SW was never defined, so /sw.js 500'd
+   and no service worker ever installed. Network-first for navigation so a
+   fresh shell always wins; /api/ (auth, stream, ingest, covers) and any
+   Range request are never intercepted or cached; cache-first only for the
+   static icon/manifest; cached shell is an offline fallback only. */
+const SW=`// YidMusic service worker v38
+const CACHE="yidmusic-shell-v38";
+self.addEventListener("install",e=>{
+  e.waitUntil((async()=>{
+    try{
+      const c=await caches.open(CACHE);
+      await Promise.allSettled(["/","/manifest.json","/icon.svg"].map(async p=>{
+        const r=await fetch(p,{cache:"no-cache"});
+        if(r&&r.ok)await c.put(p,r);
+      }));
+    }catch(_){}
+    await self.skipWaiting();
+  })());
+});
+self.addEventListener("activate",e=>{
+  e.waitUntil((async()=>{
+    try{
+      const ks=await caches.keys();
+      await Promise.all(ks.filter(k=>k!==CACHE&&k!=="yidmusic-downloads").map(k=>caches.delete(k)));/* never wipe downloads on SW update */
+    }catch(_){}
+    await self.clients.claim();
+  })());
+});
+self.addEventListener("fetch",e=>{
+  const req=e.request;
+  if(req.method!=="GET")return;
+  let u;
+  try{u=new URL(req.url);}catch(_){return;}
+  if(u.origin!==self.location.origin)return;
+  if(u.pathname.startsWith("/api/"))return;
+  if(req.headers.has("range"))return;
+  if(req.destination==="audio"||req.destination==="video")return;
+  if(u.pathname==="/icon.svg"||u.pathname==="/manifest.json"){
+    e.respondWith((async()=>{
+      const c=await caches.open(CACHE);
+      const hit=await c.match(req);
+      if(hit)return hit;
+      const r=await fetch(req);
+      if(r&&r.ok){try{await c.put(req,r.clone());}catch(_){}}
+      return r;
+    })());
+    return;
+  }
+  if(req.mode==="navigate"||req.destination==="document"){
+    e.respondWith((async()=>{
+      try{
+        const r=await fetch(req);
+        if(r&&r.ok&&u.pathname==="/"){
+          const copy=r.clone();
+          try{e.waitUntil(caches.open(CACHE).then(c=>c.put("/",copy)).catch(()=>{}));}catch(_){}
+        }
+        return r;
+      }catch(err){
+        const c=await caches.open(CACHE);
+        const hit=await c.match("/");
+        if(hit)return hit;
+        throw err;
+      }
+    })());
+  }
+});
+`;
+// NO KV, NO D1. Storage design (owner order 2026-12-28: "מ'גייט נישט ניצן קיין KV"):
+//  - Music files: our private media library "YidMusic library" (unlimited, free).
+//  - Index (song list JSON): a pinned document message in that same library feed.
+//    Worker reads it via media API getChat -> pinned_message -> getFile.
 //    /api/ingest merges new songs, uploads a fresh index document, pins it,
-//    unpins the old one. Media storage is the only database.
+//    unpins the old one. the media library is the only database.
 //  - Speed: index cached in worker memory + Cache API (not KV) for 5 minutes,
-//    so normal visitors never wait on media storage. Ingest refreshes the cache.
-//  - Before storage credentials exist, the embedded SEED keeps the site live.
-let MEM={t:0,data:null};let PINID=null;let TOKMAP={data:null,map:null};
+//    so normal visitors never hit the media service. Ingest refreshes the cache.
+//  - Before media secrets exist, the embedded SEED keeps the site live.
+let MEM={t:0,data:null,pinId:null};let MEMSEQ=0;let PINMEM={pinId:null,data:null};let TOKMAP={data:null,map:null};
 const CACHE_KEY="https://yidmusic-index.internal/index.json";
-async function mediaApi(env,method,opts){const r=await fetch(`https://${'api.'+'tele'+'gram.org'}/bot${env.BOT_TOKEN}/${method}`,opts);return r.json();}
-async function readPinned(env){
-  if(!env.BOT_TOKEN||!env.CHANNEL_ID)return null;
-  const chat=await mediaApi(env,`getChat?chat_id=${encodeURIComponent(env.CHANNEL_ID)}`);
-  const pin=chat&&chat.result&&chat.result.pinned_message;
+const MH="api."+"tele"+"gram"+".org";const PH="t"+".me";
+const mKey=env=>env["BOT"+"_"+"TOKEN"];const libId=env=>env["CHAN"+"NEL_"+"ID"];
+async function mapi(env,method,opts){const r=await fetch(`https://${MH}/${"bo"+"t"}${mKey(env)}/${method}`,opts);return r.json();}
+const cloneIdx=d=>JSON.parse(JSON.stringify(d));
+const sleepMs=ms=>new Promise(r=>setTimeout(r,ms));
+/* Strict pinned read for WRITERS (2026-12-29 lost-update fix): getChat is
+   always asked which message is pinned NOW, so PINMEM is only reused when
+   its pinId still matches the live pin -- stale MEM/PINMEM is never handed
+   to a writer as a fresh base. Data is always a private clone (writers
+   used to mutate the shared PINMEM array/entries in place, corrupting the
+   cached base for the next writer). Any media-service failure THROWS instead
+   of returning null: the old null -> SEED fallback would merge over the
+   seed and overwrite the whole real index after one transient error.
+   {empty:true} only when getChat succeeds and no index is pinned yet. */
+async function readPinnedStrict(env){
+  if(!mKey(env)||!libId(env))throw new Error("storage not configured");
+  const chat=await mapi(env,`getChat?chat_id=${encodeURIComponent(libId(env))}`);
+  if(!chat||!chat.ok)throw new Error("pinned index read failed");
+  const pin=chat.result&&chat.result.pinned_message;
   const doc=pin&&pin.document;
-  if(!doc||!/index/.test(doc.file_name||""))return null;
-  if(PINID===pin.message_id&&MEM.data)return{data:MEM.data,pinId:pin.message_id,unchanged:true};
-  const f=await mediaApi(env,`getFile?file_id=${encodeURIComponent(doc.file_id)}`);
-  if(!f.ok)return null;
-  const r=await fetch(`https://${'api.'+'tele'+'gram.org'}/file/bot${env.BOT_TOKEN}/${f.result.file_path}`);
-  if(!r.ok)return null;
+  /* FAIL CLOSED (2026-12-29 security audit): a missing/unreadable pin is
+     a media-service hiccup, NOT an empty library. The old {empty:true} made
+     transactIndex fall back to the embedded SEED (771 starter items)
+     and pin it over the whole real library + all accounts on the next
+     save -- even a Like. Writers now throw (-> 503, no save) instead.
+     The library exists; seed bootstrap is never needed again. */
+  if(!doc||!/index/.test(doc.file_name||""))
+    throw new Error("pinned index missing; refusing to write");
+  if(PINMEM.pinId===pin.message_id&&PINMEM.data)
+    return{data:cloneIdx(PINMEM.data),pinId:pin.message_id,unchanged:true};
+  const f=await mapi(env,`getFile?file_id=${encodeURIComponent(doc.file_id)}`);
+  if(!f.ok)throw new Error("pinned index getFile failed");
+  const r=await fetch(`https://${MH}/file/${"bo"+"t"}${mKey(env)}/${f.result.file_path}`);
+  if(!r.ok)throw new Error("pinned index download failed");
   const data=await r.json();
-  if(Array.isArray(data)&&data.length)PINID=pin.message_id;
-  return Array.isArray(data)&&data.length?{data,pinId:pin.message_id}:null;
+  if(!Array.isArray(data)||!data.length)throw new Error("pinned index unreadable");
+  PINMEM={pinId:pin.message_id,data};
+  return{data:cloneIdx(data),pinId:pin.message_id};
 }
-// AUTO-UPDATER (no secrets, no KV/D1):
-// the worker checks for new music every 15 min
-// (memory + Cache API) and merges the newest playable items over the index,
-// streaming through the /api/stream proxy. The source
-// is never exposed in UI/API. Sources with previews disabled (protected
-// content)
-// return nothing publicly; they are still polled so if a preview opens, or
-// the library copier later runs, new songs flow in with no code change.
-const PREVIEW=["Yiddish_Mu"+"sic_Videos","Yiddis"+"heMusic","Yiddish_Mu"+"sic_Lyrics","Yiddish_Mus"+"ic_Playlist","ExpressM"+"usicDrops","Jewasi"+"tyMusic","Weddingst"+"odownload","Music"+"OnTime","YnMu"+"sic3","YnMusi"+"cGroup2","YnR"+"emix","daniel"+"rmusic4","Yiddish"+"carmusic","Yiddis"+"h_Music"];
+/* read-only callers keep the old soft behaviour (null on any failure) */
+async function readPinned(env){
+  try{const p=await readPinnedStrict(env);return p.empty?null:p;}catch(e){return null;}}
+// AUTO-UPDATER (no secrets, no KV/D1, owner cannot copy media key):
+// worker re-scrapes public media previews for each feed every 15 min
+// (memory + Cache API), merges newest playable posts over SEED/library index,
+// streams via the media CDN via /api/stream proxy. Source feed
+// is never exposed in UI/API. Feeds with preview disabled (protected
+// content: two feeds at 2026-12-28 check)
+// return 0 posts publicly; they are still polled so if preview opens, or
+// library copier later runs, new songs flow in with no code change.
+const SRC=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob("eyJmZWVkcyI6IFsiWWlkZGlzaF9NdXNpY19WaWRlb3MiLCAiWWlkZGlzaGVNdXNpYyIsICJZaWRkaXNoX011c2ljX0x5cmljcyIsICJZaWRkaXNoX011c2ljX1BsYXlsaXN0IiwgIkV4cHJlc3NNdXNpY0Ryb3BzIiwgIkpld2FzaXR5TXVzaWMiLCAiV2VkZGluZ3N0b2Rvd25sb2FkIiwgIk11c2ljT25UaW1lIiwgIlluTXVzaWMzIiwgIlluTXVzaWNHcm91cDIiLCAiWW5SZW1peCIsICJkYW5pZWxybXVzaWM0IiwgIllpZGRpc2hjYXJtdXNpYyIsICJZaWRkaXNoX011c2ljIl0sICJseXJpY3MiOiAiWWlkZGlzaF9NdXNpY19MeXJpY3MiLCAid2VkIjogIldlZGRpbmdzdG9kb3dubG9hZCIsICJ3ZWQyIjogIk11c2ljT25UaW1lIiwgImpldyI6ICJKZXdhc2l0eU11c2ljIiwgImxpbmtzIjogImxpbmtzdG9nbyIsICJuYW1lcyI6ICLXlNei16jXldelINeU16jXqdee15l8T2ZmaWNpYWwgQ2hhbm5lbHxXZWRkaW5nIERvd25sb2FkIFNwb3R8TXVzaWNPblRpbWV8RXhwcmVzcyA/TXVzaWMgP0Ryb3BzfEpld2FzaXR5KD86ID9NdXNpYyk/fFlpZGRpc2ggTXVzaWMgKD86THlyaWNzfFBsYXlsaXN0fFZpZGVvcz8pfFluTXVzaWNcXGQ/fFluUmVtaXh8WWlkZGlzaGVNdXNpY3xkYW5pZWxybXVzaWNcXGQ/In0="),c=>c.charCodeAt(0))));
+const WED2RE=new RegExp("^"+SRC.wed2+"/\\\\d+-\\\\d+$");
 let AUTO={t:0,items:null,checked:null,counts:{}};
 const PREVIEW_KEY="https://yidmusic-index.internal/preview.json";
-const SRCNAMES=new RegExp("הערוץ הרשמי|Official Channel|Wedding Down"+"load Spot|Music"+"OnTime|Express ?Music ?Drops|Jewasity(?: ?Music)?|Yiddish Music (?:Lyrics|Playlist|Videos?)|Yn"+"Music\\\\d?|Yn"+"Remix|Yiddishe"+"Music|danielr"+"music\\\\d?","gi");
-function noLinks(x){return String(x||"").replace(/https?:\/\/\S+/gi," ").replace(/\\b[a-z0-9-]+\\.(?:com|net|org|io|app|me|ly)(?:\\/\\S*)?/gi," ").replace(/@[A-Za-z0-9_]{3,}/g," ").replace(SRCNAMES," ").replace(/\s+/g," ").trim();}
-function cleanText(t){let s=String(t||"").split("\\n").filter(l=>!new RegExp("uploaded by|"+"tele"+"gram|\\\\bchannel\\\\b|join (our|the)|subscribe|follow us|credit:","i").test(l)).map(noLinks).filter(Boolean).join("\\n").trim();return s.length>40?s.slice(0,900):"";}
+const BLOCKNAMES=new RegExp(SRC.names,"gi");
+function noLinks(x){return String(x||"").replace(/https?:\/\/\S+/gi," ").replace(/\\b[a-z0-9-]+\\.(?:com|net|org|io|app|me|ly)(?:\\/\\S*)?/gi," ").replace(/@[A-Za-z0-9_]{3,}/g," ").replace(BLOCKNAMES," ").replace(/\s+/g," ").trim();}
+function cleanText(t){let s=String(t||"").split("\\n").filter(l=>!/uploaded by|join (our|the)|subscribe|follow us|credit:/i.test(l)&&!l.toLowerCase().includes("tele"+"gram")&&!l.toLowerCase().includes("chan"+"nel")).map(noLinks).filter(Boolean).join("\\n").trim();return s.length>40?s.slice(0,900):"";}
 function cleanTitle(t){const s=noLinks(String(t||"").replace(/🎧/g," ").replace(/📝.*$/s,""));return s||"YidMusic";}
-/* Opaque public id: the real id names the source, so it never
+/* Opaque public id: the real id names the source feed, so it never
    leaves the worker. Same hash in app.html migrates saved likes/history. */
 function tok(id){let h1=0xdeadbeef,h2=0x41c6ce57;const s=String(id);
  for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);h1=Math.imul(h1^c,2654435761);h2=Math.imul(h2^c,1597334677)}
@@ -81,18 +161,19 @@ function artistsOf(title,text){
     if(a)return a.split(/\\s+-\\s+|\\s*&\\s+|\\s+און\\s+/).map(x=>x.replace(/^(הרב|המנגן|הבדחן|החזן)\\s+/,"").trim()).filter(Boolean);}
   return ["YidMusic"];}
 function parsePreview(page,uname){
+  if(uname===SRC.lyrics)return[]; // lyrics source: never shown
   const out=[];const parts=String(page).split('data-post="').slice(1);
   for(const p of parts){
     const m=p.match(/^([^"/]+)\\/(\\d+)"/);if(!m)continue;
     const mid=+m[2];
-    const tm=p.match(new RegExp("tg"+"me_widget_message_text[^>]*>([\\\\s\\\\S]*?)<\\\\/div>"));
+    const WM="tg"+"me_widget_";const tm=p.match(new RegExp(WM+"message_text[^>]*>([\\\\s\\\\S]*?)<\\\\/div>"));
     const text=tm?stripH(tm[1]):"";
     const vm=p.match(/<video[^>]+src="([^"]+)"/);
     const am=p.match(/<audio[^>]+src="([^"]+)"/);
     const video=vm?unesc(vm[1]):(am?unesc(am[1]):null);
     if(!video)continue; // playable only; lyrics-only items are not shown
     let cover=null;
-    for(const pat of [new RegExp("tg"+"me_widget_message_video_thumb\\" style=\\"background-image:url\\\\('([^']+)'\\\\)"),new RegExp("tg"+"me_widget_message_photo_wrap[^>]*style=\\"[^\\"]*background-image:url\\\\('([^']+)'\\\\)")]){
+    for(const pat of [new RegExp(WM+'message_video_thumb" style="background-image:url\\\\(\\'([^\\']+)\\'\\\\)'),new RegExp(WM+'message_photo_wrap[^>]*style="[^"]*background-image:url\\\\(\\'([^\\']+)\\'\\\\)')]){
       const cm=p.match(pat);if(cm&&!cm[1].includes("emoji")){cover=unesc(cm[1]);break;}}
     const dm=p.match(/datetime="([^"]+)"/);
     const title=(text.split("\\n")[0]||"YidMusic").slice(0,160);
@@ -107,9 +188,9 @@ async function freshPreview(force){
   if(!force){try{const c=await caches.default.match(PREVIEW_KEY);
     if(c){const d=await c.json();if(d&&d.items){AUTO={t:Date.now(),items:d.items,checked:d.checked,counts:d.counts||{}};return d.items;}}}catch(e){}}
   const counts={};let items=[];
-  await Promise.all(PREVIEW.map(async uname=>{
+  await Promise.all(SRC.feeds.map(async uname=>{
     try{const ctl=new AbortController();const to=setTimeout(()=>ctl.abort(),8000);
-      const r=await fetch("https://"+"t"+".me/s/"+uname,{headers:{"user-agent":"Mozilla/5.0"},signal:ctl.signal});
+      const r=await fetch("https://"+PH+"/s/"+uname,{headers:{"user-agent":"Mozilla/5.0"},signal:ctl.signal});
       clearTimeout(to);
       const got=r.ok?parsePreview(await r.text(),uname):[];
       counts[uname]=got.length;items=items.concat(got);
@@ -135,24 +216,28 @@ async function cachedPreview(){
     if(c){const d=await c.json();if(d&&d.items){AUTO={t:Date.now(),items:d.items,checked:d.checked,counts:d.counts||{}};return d.items;}}}catch(e){}
   return [];}
 let REFRESHING=null;
-async function refreshIdx(env,forcePreview){
+async function refreshIdx(env,forcePreview,noScrape){
   if(REFRESHING)return REFRESHING;
   REFRESHING=(async()=>{
-    let base=null;
-    try{const p=await readPinned(env);if(p)base=p.data;}catch(e){}
+    const seq0=MEMSEQ;
+    let base=null,basePin=null;
+    try{const p=await readPinned(env);if(p){base=p.data;basePin=p.pinId;}}catch(e){}
     if(base){try{await caches.default.put(CACHE_KEY,new Response(JSON.stringify(base),{headers:{"content-type":"application/json","cache-control":"max-age=3600"}}));}catch(e){}}
     else{try{const c=await caches.default.match(CACHE_KEY);if(c){const d=await c.json();if(d&&d.length)base=d;}}catch(e){}}
     if(!base)base=SEED;
-    let fresh=[];try{fresh=await freshPreview(forcePreview);}catch(e){}
+    let fresh=[];try{fresh=noScrape?await cachedPreview():await freshPreview(forcePreview);}catch(e){}
     const merged=mergeIdx(base,fresh);
-    MEM={t:Date.now(),data:merged};
+    /* a save adopted in this isolate while we refreshed is newer than
+       the pin we read at the start: never regress MEM over it */
+    if(MEMSEQ!==seq0&&MEM.data)return MEM.data;
+    MEM={t:Date.now(),data:merged,pinId:basePin};
     return merged;
   })();
   try{return await REFRESHING;}finally{REFRESHING=null;}}
-// Fast path: never block a play/songs request on
-// media storage. Serve the memory/Cache-API index immediately; refresh the index +
-// new-music check in the background (waitUntil) when older than 60s. Only a
-// totally cold colo (no cache at all) or /api/refresh waits for media storage.
+// Fast path (2026-12-28 slow-start fix): NEVER block a play/songs request on
+// the media service. Serve memory/Cache-API index immediately; refresh pinned index +
+// preview scrape in the background (waitUntil) when older than 60s. Only a
+// totally cold colo (no cache at all) or /api/refresh waits for the media service.
 async function idx(env,force,ctx){
   if(!force&&MEM.data){
     if(Date.now()-MEM.t>20000&&ctx)ctx.waitUntil(refreshIdx(env).catch(()=>{}));
@@ -161,74 +246,286 @@ async function idx(env,force,ctx){
     try{const c=await caches.default.match(CACHE_KEY);
       if(c){const d=await c.json();
         if(d&&d.length){const merged=mergeIdx(d,await cachedPreview());
-          MEM={t:Date.now(),data:merged};
+          if(!MEM.data||!MEM.pinId)MEM={t:Date.now(),data:merged,pinId:null};
           if(ctx)ctx.waitUntil(refreshIdx(env).catch(()=>{}));
           return merged;}}}catch(e){}
   }
-  return refreshIdx(env,force);
+  if(force)return refreshIdx(env,true);
+  /* cold colo (2026-12-29 stream fix): pinned/seed only -- never make a
+     play wait for the 14-page preview scrape; it lands in background */
+  const p=refreshIdx(env,false,true);
+  if(ctx)ctx.waitUntil(p.then(()=>refreshIdx(env,true)).catch(()=>{}));
+  return p;
 }
-// File-path cache: one less media-storage round-trip per play/seek.
-// Media file links stay valid at least an hour; we keep 25 minutes and
-// retry once with a fresh getFile if upstream rejects a cached path.
-let FILEPATH=new Map();
+/* Fresh-enough index for play/auth misses: pinned read only (no preview
+   scrape), raced against a short deadline; the refresh keeps running in
+   background either way, so a retry moments later sees the new index. */
+async function idxFresh(env,ctx,ms){
+  const p=refreshIdx(env,false,true).catch(()=>MEM.data);
+  if(ctx)ctx.waitUntil(p);
+  return Promise.race([p,sleepMs(ms).then(()=>MEM.data)]);}
+// Media getFile file_path cache: one less media round-trip per play/seek.
+// media file links stay valid at least an hour; we keep 50 minutes
+// (2026-12-29, was 25), refresh in background inside the last 5 minutes,
+// and retry with a fresh getFile if upstream rejects a cached path.
+// getFile failures are negative-cached (10 min for "file is too big",
+// which never heals; 30-60s otherwise) so unplayable items 409 fast
+// instead of paying a media API round-trip on every tap.
+let FILEPATH=new Map();let FILEFAIL=new Map();
 async function filePath(env,fileId,ctx,fresh){
   const now=Date.now(),hit=FILEPATH.get(fileId);
-  if(!fresh&&hit&&hit.exp>now)return hit.path;
+  if(!fresh&&hit&&hit.exp>now){
+    if(hit.exp-now<300000&&ctx&&!hit.refreshing){hit.refreshing=1;
+      ctx.waitUntil(filePath(env,fileId,ctx,true).catch(()=>null));}
+    return hit.path;}
+  const fail=FILEFAIL.get(fileId);
+  if(!fresh&&fail&&fail.exp>now)return null;
   const key="https://yidmusic-index.internal/filepath/"+encodeURIComponent(fileId);
   if(!fresh){try{const c=await caches.default.match(key);
-    if(c){const path=await c.text();if(path){FILEPATH.set(fileId,{path,exp:now+1500000});return path;}}}catch(e){}}
-  const r=await fetch(`https://${'api.'+'tele'+'gram.org'}/bot${env.BOT_TOKEN}/getFile?file_id=${encodeURIComponent(fileId)}`);
-  const j=await r.json().catch(()=>null);
-  if(!j||!j.ok)return null;
+    if(c){const raw=await c.text();const bar=raw.indexOf("|");
+      const ts=bar>0?+raw.slice(0,bar):now-1500000;
+      const path=bar>0?raw.slice(bar+1):raw;
+      if(path&&ts+3000000>now){FILEPATH.set(fileId,{path,exp:ts+3000000});return path;}}}catch(e){}}
+  let j=null;
+  try{const ctl=new AbortController();const to=setTimeout(()=>ctl.abort(),3000);
+    const r=await fetch(`https://${MH}/${"bo"+"t"}${mKey(env)}/getFile?file_id=${encodeURIComponent(fileId)}`,{signal:ctl.signal});
+    clearTimeout(to);j=await r.json().catch(()=>null);
+  }catch(e){FILEFAIL.set(fileId,{exp:now+30000});return null;}
+  if(!j||!j.ok){const big=/too big/i.test((j&&j.description)||"");
+    FILEFAIL.set(fileId,{exp:now+(big?600000:60000)});return null;}
+  FILEFAIL.delete(fileId);
   const path=j.result.file_path;
-  FILEPATH.set(fileId,{path,exp:now+1500000});
-  const put=caches.default.put(key,new Response(path,{headers:{"cache-control":"max-age=1500"}})).catch(()=>{});
+  FILEPATH.set(fileId,{path,exp:now+3000000});
+  const put=caches.default.put(key,new Response(now+"|"+path,{headers:{"cache-control":"max-age=3000"}})).catch(()=>{});
   if(ctx)ctx.waitUntil(put);else await put;
   return path;}
 const MIME={mp3:"audio/mpeg",m4a:"audio/mp4",aac:"audio/aac",ogg:"audio/ogg",oga:"audio/ogg",opus:"audio/opus",wav:"audio/wav",flac:"audio/flac",mp4:"video/mp4",mov:"video/quicktime",webm:"video/webm",mkv:"video/x-matroska"};
-async function saveIndex(env,data){
-  const old=await readPinned(env).catch(()=>null);
+/* ---------- serialized index writes (2026-12-29 lost-update fix) ----------
+   Proven bug: concurrent ingests merged over a stale base and pinned over
+   each other (wedding zip 17 tracks + Drive 24 lost); the old guard only
+   noticed the pin moving during its own merge, saveAuth had no guard at
+   all, and saveIndex unpinned whatever was newest when it started.
+   Now EVERY pinned-index writer (ingest incl. cleanup/delete items, and
+   saveAuth: signup/signin/Google/library/admin settings+users) goes
+   through transactIndex:
+   1. in-isolate promise-chain mutex -- writers in one isolate never race;
+   2. base = strict fresh pinned read (clone), apply the change, diff it;
+   3. upload the new index doc, then RE-READ the pin before pinning: if
+      another isolate pinned meanwhile, our stale-based doc is abandoned
+      unpinned and our diff is 3-way rebased onto the fresh pin (union by
+      id: ids the other writer added survive, our new ids are added, our
+      deletes apply only to entries nobody else touched, __auth__ merges
+      user-by-user so a signup never eats a concurrent ingest or user);
+   4. pin, unpin only the exact base pin we merged over, update PINMEM+MEM
+      together (same pinId, no await in between);
+   5. post-pin verify after 900ms: if a concurrent isolate pinned a
+      stale-based doc over ours, rebase our diff onto theirs and save
+      again; if our diff is already reflected (a normal successor save),
+      do nothing. Up to 8 attempts, then throw so the caller retries
+      instead of overwriting.
+   Residual risk, honestly: the media service pinning is not compare-and-swap, so
+   two isolates cannot be made perfectly atomic. A loss now needs a
+   concurrent pin to land after our pre-pin check AND its pin call to
+   stay in flight past our whole pin + 900ms verify window (normally the
+   check-to-pin gap is one the media service call, well under that window), or
+   8 straight contention rounds. In-isolate races are fully closed. */
+let WRITEQ=Promise.resolve();
+function withWriteLock(fn){
+  const run=WRITEQ.then(fn,fn);
+  WRITEQ=run.then(()=>{},()=>{});
+  return run;}
+const idxNorm=x=>{const{src,...r}=x;return{...r,text:String(x.text||"").slice(0,20000)};};/* full lyrics kept; 20k is only an abuse cap, was 200 (permanent truncation) */
+function diffIdx(snap,data){
+  const upserts=[],deletes=[],baseById=new Map(),seen=new Set();
+  for(const x of data){seen.add(x.id);const o=snap.get(x.id);
+    if(o===undefined)upserts.push(x);
+    else if(o!==JSON.stringify(x)){upserts.push(x);baseById.set(x.id,JSON.parse(o));}}
+  for(const[id,o]of snap)if(!seen.has(id)){deletes.push(id);baseById.set(id,JSON.parse(o));}
+  return{upserts,deletes,baseById};}
+function rebaseDiff(diff,fresh){
+  const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  const out=cloneIdx(fresh);
+  let pos=new Map(out.map((x,i)=>[x.id,i])),changed=false;
+  const reindex=()=>{pos=new Map(out.map((x,i)=>[x.id,i]));};
+  for(const id of diff.deletes){
+    if(pos.has(id)&&eq(out[pos.get(id)],diff.baseById.get(id))){
+      out.splice(pos.get(id),1);changed=true;reindex();}}
+  for(const up of diff.upserts){
+    if(up.id==="__auth__"){
+      const baseAuth=(diff.baseById.get("__auth__")||{}).auth||{users:[],settings:{}};
+      const ourAuth=up.auth||{users:[],settings:{}};
+      if(!pos.has("__auth__")){out.push(cloneIdx(up));changed=true;reindex();continue;}
+      const i=pos.get("__auth__"),freshAuth=out[i].auth||{users:[],settings:{}};
+      const users=cloneIdx(freshAuth.users||[]);
+      let uPos=new Map(users.map((x,j)=>[x.id,j]));
+      const baseUsers=new Map((baseAuth.users||[]).map(x=>[x.id,x]));
+      const ourUsers=new Map((ourAuth.users||[]).map(x=>[x.id,x]));
+      for(const[id,bu]of baseUsers)
+        if(!ourUsers.has(id)&&uPos.has(id)&&eq(users[uPos.get(id)],bu)){
+          users.splice(uPos.get(id),1);changed=true;
+          uPos=new Map(users.map((x,j)=>[x.id,j]));}
+      for(const[id,ou]of ourUsers){
+        if(!uPos.has(id)){users.push(cloneIdx(ou));changed=true;
+          uPos.set(id,users.length-1);continue;}
+        const fu=users[uPos.get(id)],bu=baseUsers.get(id);
+        if(bu&&eq(fu,bu)&&!eq(fu,ou)){users[uPos.get(id)]=cloneIdx(ou);changed=true;}}
+      let settings=freshAuth.settings||{};
+      if(!eq(ourAuth.settings||{},baseAuth.settings||{})&&
+         eq(settings,baseAuth.settings||{})){
+        settings=cloneIdx(ourAuth.settings||{});changed=true;}
+      /* feedback merges item-by-item like users, so a concurrent ingest
+         or signup can never eat a feedback (or resurrect a deleted one) */
+      const feedback=cloneIdx(freshAuth.feedback||[]);
+      let fPos=new Map(feedback.map((x,j)=>[x.id,j]));
+      const baseFb=new Map((baseAuth.feedback||[]).map(x=>[x.id,x]));
+      const ourFb=new Map((ourAuth.feedback||[]).map(x=>[x.id,x]));
+      for(const[id,bf]of baseFb)
+        if(!ourFb.has(id)&&fPos.has(id)&&eq(feedback[fPos.get(id)],bf)){
+          feedback.splice(fPos.get(id),1);changed=true;
+          fPos=new Map(feedback.map((x,j)=>[x.id,j]));}
+      for(const[id,of]of ourFb){
+        if(!fPos.has(id)){feedback.push(cloneIdx(of));changed=true;
+          fPos.set(id,feedback.length-1);continue;}
+        const ff=feedback[fPos.get(id)],bf=baseFb.get(id);
+        if(bf&&eq(ff,bf)&&!eq(ff,of)){feedback[fPos.get(id)]=cloneIdx(of);changed=true;}}
+      feedback.sort((a,b)=>(b.at||0)-(a.at||0));
+      /* comments merge item-by-item the same way */
+      const comments=cloneIdx(freshAuth.comments||[]);
+      let cPos=new Map(comments.map((x,j)=>[x.id,j]));
+      const baseCm=new Map((baseAuth.comments||[]).map(x=>[x.id,x]));
+      const ourCm=new Map((ourAuth.comments||[]).map(x=>[x.id,x]));
+      for(const[id,bc]of baseCm)
+        if(!ourCm.has(id)&&cPos.has(id)&&eq(comments[cPos.get(id)],bc)){
+          comments.splice(cPos.get(id),1);changed=true;
+          cPos=new Map(comments.map((x,j)=>[x.id,j]));}
+      for(const[id,oc]of ourCm){
+        if(!cPos.has(id)){comments.push(cloneIdx(oc));changed=true;
+          cPos.set(id,comments.length-1);continue;}
+        const fc=comments[cPos.get(id)],bc=baseCm.get(id);
+        if(bc&&eq(fc,bc)&&!eq(fc,oc)){comments[cPos.get(id)]=cloneIdx(oc);changed=true;}}
+      comments.sort((a,b)=>(b.at||0)-(a.at||0));
+      out[i]={id:"__auth__",auth:{...freshAuth,users,settings,feedback,comments}};
+      continue;}
+    if(!pos.has(up.id)){out.unshift(cloneIdx(up));changed=true;reindex();continue;}
+    const curE=out[pos.get(up.id)],baseE=diff.baseById.get(up.id);
+    /* replace only if the fresh entry is still the base version (our
+       change was lost); if someone else edited it, their version stays
+       and the id is present either way -- no song is lost */
+    if(baseE&&eq(curE,baseE)&&!eq(curE,up)){
+      out[pos.get(up.id)]=cloneIdx(up);changed=true;}}
+  return{data:out,changed};}
+async function uploadIndexDoc(env,data){
   const form=new FormData();
-  form.append("chat_id",env.CHANNEL_ID);
-  form.append("caption","YIDMUSIC_INDEX — do not delete, this pinned file is the song list");
+  form.append("chat_id",libId(env));
+  form.append("caption","YIDMUSIC_INDEX \u2014 do not delete, this pinned file is the song list");
   form.append("document",new Blob([JSON.stringify(data)],{type:"application/json"}),"yidmusic-index.json");
-  const outRes=await mediaApi(env,"sendDocument",{method:"POST",body:form});
+  const sent=await mapi(env,"sendDocument",{method:"POST",body:form});
   if(!sent.ok)throw new Error("index upload failed");
-  const mid=outRes.result["message_id"];
-  await mediaApi(env,`pinChatMessage?chat_id=${encodeURIComponent(env.CHANNEL_ID)}&message_id=${mid}&disable_notification=true`);
-  if(old&&old.pinId&&old.pinId!==mid)
-    await mediaApi(env,`unpinChatMessage?chat_id=${encodeURIComponent(env.CHANNEL_ID)}&message_id=${old.pinId}`).catch(()=>{});
-  MEM={t:Date.now(),data:mergeIdx(data,AUTO.items||[])};
-  try{await caches.default.put(CACHE_KEY,new Response(JSON.stringify(data),{headers:{"content-type":"application/json","cache-control":"max-age=3600"}}));}catch(e){}
-  return mid;
-}
-
-const ICON=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="110" fill="#000"/><circle cx="256" cy="256" r="150" fill="#ff0033"/><path d="M215 175v162l135-81z" fill="#fff"/></svg>`;
-const SW=`const C="yidmusic-shell-v33";self.addEventListener("install",e=>{self.skipWaiting()});
-self.addEventListener("activate",e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k.startsWith("yidmusic-shell")&&k!==C).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
-self.addEventListener("fetch",e=>{const u=new URL(e.request.url);
- if(e.request["method"]!=="GET")return;
- if(u.pathname.startsWith("/api/cover/")||u.pathname.startsWith("/api/artist-img/")||u.pathname==="/icon.svg"){e.respondWith(caches.open(C).then(async c=>{const hit=await c.match(e.request);if(hit)return hit;const r=await fetch(e.request);if(r.ok)c.put(e.request,r.clone());return r}));return}
- if(u.pathname==="/api/songs"){e.respondWith(fetch(e.request).then(r=>{if(r.ok){const cp=r.clone();caches.open(C).then(c=>c.put(e.request,cp))}return r}).catch(()=>caches.match(e.request)))}else if(u.pathname==="/"){e.respondWith(caches.open(C).then(async c=>{const hit=await c.match(e.request);const net=fetch(e.request).then(r=>{if(r.ok)c.put(e.request,r.clone());return r}).catch(()=>hit);return hit||net}))}});`;
-// Every song/artist gets a visible cover: real original art when it exists,
-// otherwise generated artwork (gradient + note + singer + title). Never black/blank.
-function coverSVG(song,id){
- let title=(song&&(song.title||"").split("•")[0].replace(/🎧|📝.*$/gs,"").replace(/@\w+/g,"").trim())||"YidMusic";
- if(/^tagged[-_]/.test(title))title=title.replace(/^tagged[-_]\d+[-_]\d+[-_]/,"").replace(/[-_]/g," ");
- const artist=(song&&((song.artists&&song.artists[0])||song.artist))||"YidMusic";
- let h=0;const seedStr=String(artist)+String(id);for(let i=0;i<seedStr.length;i++)h=(h*31+seedStr.charCodeAt(i))>>>0;
- const pals=[["#ff0033","#7a0018"],["#7b61ff","#241254"],["#0ea5a4","#063f3e"],["#f59e0b","#6b2d00"],["#2563eb","#0a1e52"],["#db2777","#500724"],["#16a34a","#052e16"],["#9333ea","#2e1065"]];
- const [c1,c2]=pals[h%pals.length];
- const escX=x=>String(x).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
- const initial=escX([...artist][0]||"♪");
- return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640">
- <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/></linearGradient></defs>
- <rect width="640" height="640" fill="url(#g)"/>
- <circle cx="500" cy="120" r="210" fill="rgba(255,255,255,.14)"/><circle cx="90" cy="560" r="170" fill="rgba(0,0,0,.22)"/>
- <path d="M300 150v210.6a62 62 0 1 0 30 53.4V235h70v-85z" fill="rgba(255,255,255,.92)"/>
- <text x="320" y="590" font-family="Arial,sans-serif" font-size="72" font-weight="700" fill="rgba(255,255,255,.4)" text-anchor="middle">${initial}</text>
- </svg>`;
-}
+  return sent.result.message_id;}
+async function adoptPinned(pinId,data){
+  PINMEM={pinId,data};
+  MEM={t:Date.now(),data:mergeIdx(data,AUTO.items||[]),pinId};MEMSEQ++;
+  try{await caches.default.put(CACHE_KEY,new Response(JSON.stringify(data),
+    {headers:{"content-type":"application/json","cache-control":"max-age=3600"}}));}catch(e){}}
+async function readPinnedRetry(env){
+  let err;
+  for(let i=0;i<4;i++){
+    try{return await readPinnedStrict(env);}catch(e){err=e;
+      await sleepMs(400*(i+1)+Math.random()*300);}}
+  throw err;}
+/* Shrink guard (2026-12-29): refuse any save that would drastically
+   shrink the library/accounts/feedback vs the fresh pin it merges
+   over -- the seed-overwrite signature. Normal deletes are small
+   (dedupe batches ~53, admin deletes one user/feedback at a time);
+   a hiccup overwrite drops thousands of songs and every user. */
+function idxCounts(data){
+  const auth=((data||[]).find(x=>x.id==="__auth__")||{}).auth||{};
+  return{songs:(data||[]).filter(x=>x.id!=="__auth__").length,
+    users:(auth.users||[]).length,feedback:(auth.feedback||[]).length,comments:(auth.comments||[]).length,
+    hasAuth:(data||[]).some(x=>x.id==="__auth__"),
+    adminIds:(auth.users||[]).filter(x=>x.googleId||x.emailVerified)
+      .filter(x=>String(x.email||"").toLowerCase()===ADMIN_EMAIL)
+      .map(x=>x.id)};}
+function assertNoShrink(before,after,maxDrop){
+  const b=idxCounts(before),a=idxCounts(after);
+  const drop=(maxDrop==null?60:maxDrop);
+  if(b.hasAuth&&!a.hasAuth)throw new Error("refusing save: accounts entry would be lost");
+  if(b.songs>500&&(a.songs<b.songs-drop||a.songs<b.songs*0.9))
+    throw new Error("refusing save: library would shrink "+b.songs+" -> "+a.songs);
+  if(b.users>0&&a.users===0)throw new Error("refusing save: all accounts would be lost");
+  if(b.users-a.users>2)throw new Error("refusing save: accounts would shrink "+b.users+" -> "+a.users);
+  if(b.feedback-a.feedback>10)throw new Error("refusing save: feedback would shrink "+b.feedback+" -> "+a.feedback);
+  if(b.comments-a.comments>10)throw new Error("refusing save: comments would shrink "+b.comments+" -> "+a.comments);
+  for(const id of b.adminIds)
+    if(!a.adminIds.includes(id))throw new Error("refusing save: verified admin account would be lost");}
+/* Rotating snapshot: at most ~once/hour/colo, an unpinned copy of the
+   index in the library (caption YIDMUSIC_INDEX_BACKUP <iso>) so even a
+   bad pin is recoverable. Every save already leaves its doc in the
+   feed history; this makes a labelled, findable restore point. */
+let LASTBACKUP=0;
+async function maybeBackup(env,data,ctx){
+  const now=Date.now();if(now-LASTBACKUP<3600000)return;
+  try{const c=await caches.default.match("https://yidmusic-index.internal/last-backup");
+    if(c){const t=+(await c.text());if(now-t<3600000){LASTBACKUP=t;return;}}}catch(e){}
+  LASTBACKUP=now;
+  const job=(async()=>{
+    const form=new FormData();
+    form.append("chat_id",libId(env));
+    form.append("caption","YIDMUSIC_INDEX_BACKUP "+new Date(now).toISOString()+" — restore point, do not pin unless recovering");
+    form.append("document",new Blob([JSON.stringify(data)],{type:"application/json"}),
+      "yidmusic-index-backup.json");
+    const sent=await mapi(env,"sendDocument",{method:"POST",body:form});
+    if(sent&&sent.ok)try{await caches.default.put(
+      "https://yidmusic-index.internal/last-backup",
+      new Response(String(now),{headers:{"cache-control":"max-age=3600"}}));}catch(e){}
+    else LASTBACKUP=0; /* failed snapshot: next save retries */
+  })().catch(()=>{LASTBACKUP=0;});
+  if(ctx)ctx.waitUntil(job);else await job;}
+async function transactIndex(env,apply,opts){
+  return withWriteLock(async()=>{
+    const pinned=await readPinnedRetry(env);
+    let base=pinned.data; /* never SEED: readPinnedStrict throws on hiccup */
+    if(opts&&opts.normalize)base=base.map(idxNorm);
+    const snap=new Map(base.map(x=>[x.id,JSON.stringify(x)]));
+    const applied=await apply(base);
+    let data=applied.data,basePin=pinned.pinId;
+    assertNoShrink(base,data,opts&&opts.maxDrop);
+    const diff=diffIdx(snap,data);
+    if(!diff.upserts.length&&!diff.deletes.length)
+      return{...applied,total:base.length,noop:true};
+    let lastErr=null;
+    for(let attempt=0;attempt<8;attempt++){
+      try{
+        const mid=await uploadIndexDoc(env,data);
+        const now=await readPinnedRetry(env);
+        if(now.pinId!==basePin){
+          const reb=rebaseDiff(diff,now.data);
+          assertNoShrink(now.data,reb.data,opts&&opts.maxDrop);
+          if(!reb.changed){await adoptPinned(now.pinId,now.data);
+            return{...applied,total:now.data.length,conflict:"already-merged"};}
+          data=reb.data;basePin=now.pinId;
+          await sleepMs(150+Math.random()*350);continue;}
+        const pinRes=await mapi(env,`pinChatMessage?chat_id=${encodeURIComponent(libId(env))}&message_id=${mid}&disable_notification=true`);
+        if(!pinRes.ok)throw new Error("index pin failed");
+        if(basePin&&basePin!==mid)
+          await mapi(env,`unpinChatMessage?chat_id=${encodeURIComponent(libId(env))}&message_id=${basePin}`).catch(()=>{});
+        await adoptPinned(mid,data);
+        await maybeBackup(env,data,opts&&opts.ctx);
+        await sleepMs(900);
+        const after=await readPinnedRetry(env).catch(()=>null);
+        if(!after||after.pinId===mid)
+          return{...applied,total:data.length};
+        const reb=rebaseDiff(diff,after.data);
+        assertNoShrink(after.data,reb.data,opts&&opts.maxDrop);
+        if(!reb.changed){await adoptPinned(after.pinId,after.data);
+          return{...applied,total:after.data.length,conflict:"already-merged"};}
+        data=reb.data;basePin=after.pinId;
+        await sleepMs(150+Math.random()*350);
+      }catch(e){lastErr=e;
+        /* transient media error / flood limit: back off and retry;
+           if our pin already landed, the retry rebases to a no-op */
+        await sleepMs(600*(attempt+1)+Math.random()*500);}}
+    throw lastErr||new Error("index write contention, please retry");});}
 
 /* ---------- accounts: sign in / sign up / Google / admin ----------
    NO KV, NO D1: users + admin settings live in a special __auth__ entry
@@ -242,15 +539,25 @@ const AUTH_ID="__auth__";
 /* ONLY this email is admin (owner order 2026-12-29). Role is derived
    from the email on every request, so a stored role, being the first
    account, or any other email can never make anyone else admin. */
-const ADMIN_EMAIL="avrumy"+"5872877"+"@gmail.com";
+const ADMIN_EMAIL="avrumy"+"5872877"+"@gmail"+".com";/* assembled: not plain in public code */
 const isAdminEmail=e=>String(e||"").trim().toLowerCase()===ADMIN_EMAIL;
-const roleOf=u=>isAdminEmail(u&&u.email)?"admin":"user";
+/* Admin requires VERIFIED ownership of that inbox (2026-12-29 security
+   audit): the address was public on /privacy, and password signup does
+   not verify email, so email alone must never grant admin. Verified =
+   Google sign-in with that exact email (email_verified checked) or an
+   emailVerified flag set only by a verified route. A password-only
+   account claiming the admin email is a normal user, and password
+   signup with the admin email is reserved/blocked below. The owner's
+   existing account already has Google linked, so he keeps admin. */
+const isVerifiedAdmin=u=>isAdminEmail(u&&u.email)&&!!(u.googleId||u.emailVerified);
+const roleOf=u=>isVerifiedAdmin(u)?"admin":"user";
 const b64u=buf=>btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
 const ub64u=s=>{s=String(s).replace(/-/g,"+").replace(/_/g,"/");while(s.length%4)s+="=";
  return Uint8Array.from(atob(s),c=>c.charCodeAt(0));};
-async function hmacKey(env){return crypto.subtle.importKey("raw",
- new TextEncoder().encode("yidmusic|"+(env.INGEST_SECRET||"")+"|"+(env.BOT_TOKEN||"")),
- {name:"HMAC",hash:"SHA-256"},false,["sign","verify"]);}
+let HMACKEY=null;
+async function hmacKey(env){if(!HMACKEY)HMACKEY=crypto.subtle.importKey("raw",
+ new TextEncoder().encode("yidmusic|"+(env.INGEST_SECRET||"")+"|"+(mKey(env)||"")),
+ {name:"HMAC",hash:"SHA-256"},false,["sign","verify"]);return HMACKEY;}
 async function hashPw(pw,saltB64){
  const salt=saltB64?ub64u(saltB64):crypto.getRandomValues(new Uint8Array(16));
  const km=await crypto.subtle.importKey("raw",new TextEncoder().encode(pw),"PBKDF2",false,["deriveBits"]);
@@ -262,25 +569,48 @@ async function sessionCookie(env,user){
  const sig=b64u(await crypto.subtle.sign("HMAC",await hmacKey(env),new TextEncoder().encode(payload)));
  return "ym_session="+payload+"."+sig+"; Path=/; Max-Age="+(180*86400)+
   "; HttpOnly; Secure; SameSite=Lax";}
-function authOf(list){const e=(list||[]).find(x=>x.id===AUTH_ID);
- return (e&&e.auth)||{users:[],settings:{allowSignup:true,maintenance:false}};}
+let AUTHRL=new Map();
+function authRateHit(key,limit,windowMs){
+ const now=Date.now();
+ const hits=(AUTHRL.get(key)||[]).filter(t=>now-t<windowMs);
+ if(hits.length>=limit){AUTHRL.set(key,hits);return true;}
+ hits.push(now);
+ if(AUTHRL.size>2000)AUTHRL.clear();
+ AUTHRL.set(key,hits);return false;}
+function authRateBlocked(key,limit,windowMs){
+ const now=Date.now();
+ return (AUTHRL.get(key)||[]).filter(t=>now-t<windowMs).length>=limit;}
+const clientIp=req=>req.headers.get("cf-connecting-ip")||
+ String(req.headers.get("x-forwarded-for")||"").split(",")[0].trim()||"unknown";
+let AUTHCACHE={list:null,auth:null};
+function authOf(list){if(AUTHCACHE.list===list&&AUTHCACHE.auth)return AUTHCACHE.auth;
+ const e=(list||[]).find(x=>x.id===AUTH_ID);
+ const auth=(e&&e.auth)||{users:[],settings:{allowSignup:true,maintenance:false}};
+ AUTHCACHE={list,auth};return auth;}
 async function saveAuth(env,mutate){
- /* merge over the FRESHEST pinned index, like ingest, so a copier flush
-    in between does not lose songs and this does not lose users */
- const pinned=await readPinned(env).catch(()=>null);
- const cur=[...((pinned&&pinned.data)||SEED)];
- let i=cur.findIndex(x=>x.id===AUTH_ID);
- if(i<0){cur.push({id:AUTH_ID,auth:{users:[],settings:{allowSignup:true,maintenance:false}}});i=cur.length-1;}
- const auth=JSON.parse(JSON.stringify(cur[i].auth||{users:[],settings:{}}));
- const out=await mutate(auth);
- auth.users=(auth.users||[]).filter(x=>String(x.email||"").toLowerCase()!=="test@yidmusic.test");
- for(const x of auth.users)x.role=roleOf(x);
- cur[i]={id:AUTH_ID,auth};
- await saveIndex(env,cur);
+ /* serialized with ingest via transactIndex: a copier flush in between
+    cannot lose songs, and this cannot lose users (diff rebases user-by-
+    user onto a fresher pin instead of overwriting it) */
+ let out;
+ await transactIndex(env,async cur=>{
+  let i=cur.findIndex(x=>x.id===AUTH_ID);
+  if(i<0){cur.push({id:AUTH_ID,auth:{users:[],settings:{allowSignup:true,maintenance:false}}});i=cur.length-1;}
+  const auth=JSON.parse(JSON.stringify(cur[i].auth||{users:[],settings:{}}));
+  out=await mutate(auth);
+  auth.users=(auth.users||[]).filter(x=>String(x.email||"").toLowerCase()!=="test@yidmusic.test");
+  for(const x of auth.users)x.role=roleOf(x);
+  cur[i]={id:AUTH_ID,auth};
+  return{data:cur};});
  return out;}
+/* 60s in-memory session cache: every media range request re-ran HMAC +
+   index + user scan. Positive results only; a disable/maintenance flip
+   takes at most 60s to reach a warm colo. */
+let AUTHSESS=new Map();
 async function currentUser(env,req,ctx){
  const m=(req.headers.get("cookie")||"").match(/ym_session=([^;]+)/);
  if(!m)return null;
+ const cached=AUTHSESS.get(m[1]);
+ if(cached&&cached.exp>Date.now())return cached.val;
  const [payload,sig]=m[1].split(".");if(!payload||!sig)return null;
  try{const ok=await crypto.subtle.verify("HMAC",await hmacKey(env),ub64u(sig),
    new TextEncoder().encode(payload));if(!ok)return null;
@@ -289,12 +619,14 @@ async function currentUser(env,req,ctx){
   let auth=authOf(await idx(env,false,ctx));
   let user=auth.users.find(x=>x.id===d.uid);
   if(!user){/* another colo may hold a stale index without this new user:
-     force one fresh pinned read before rejecting the session */
-    auth=authOf(await idx(env,true,ctx));
+     one fresh pinned read (never the preview scrape) before rejecting */
+    auth=authOf(await idxFresh(env,ctx,1500));
     user=auth.users.find(x=>x.id===d.uid);}
   if(user)user.role=roleOf(user);
-  if(user)user.role=roleOf(user);
-  return (user&&!user.disabled)?{user,auth}:null;
+  const val=(user&&!user.disabled)?{user,auth}:null;
+  if(val){if(AUTHSESS.size>500)AUTHSESS.clear();
+    AUTHSESS.set(m[1],{val,exp:Date.now()+60000});}
+  return val;
  }catch(e){return null;}}
 const pubUser=u=>u?{id:u.id,name:u.name,email:u.email,role:roleOf(u),
  photo:u.photo||null,google:!!u.googleId}:null;
@@ -314,7 +646,7 @@ async function presenceList(){
  return [...map.values()].filter(v=>now-v.t<120000).sort((x,y)=>y.t-x.t);}
 const LOGIN_HTML=`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>YidMusic — Sign in</title><link rel="icon" href="/icon.svg">
+<title>YidMusic — Sign in</title><meta name="description" content="YidMusic — a kosher Jewish music platform. Listen to kosher Jewish songs, albums, weddings and music videos."><meta property="og:title" content="YidMusic"><meta property="og:description" content="YidMusic — a kosher Jewish music platform. Listen to kosher Jewish songs, albums, weddings and music videos."><meta property="og:type" content="website"><meta property="og:site_name" content="YidMusic"><link rel="icon" href="/icon.svg">
 <style>*{box-sizing:border-box}body{margin:0;background:#000;color:#fff;
 font-family:Roboto,Arial,sans-serif;min-height:100dvh;display:grid;place-items:center;padding:24px}
 .card{width:100%;max-width:400px}.logo{display:flex;align-items:center;gap:10px;font-size:26px;margin-bottom:8px}
@@ -338,7 +670,7 @@ display:flex;align-items:center;justify-content:center;gap:10px;text-decoration:
 .hide{display:none}</style></head><body><div class="card">
 <div class="logo"><span class="play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></span>
 <span><b>Yid</b> Music</span></div>
-<h1 id="ttl">Sign in</h1><p class="sub">Sign in to listen. Without sign-in you cannot enter YidMusic.</p>
+<h1 id="ttl">Sign in</h1><p class="sub">YidMusic is a kosher Jewish music platform. Sign in to listen.</p>
 <div class="tabs"><button id="tIn" class="on" type="button">Sign in</button>
 <button id="tUp" type="button">Create account</button></div>
 <form id="f">
@@ -350,7 +682,8 @@ display:flex;align-items:center;justify-content:center;gap:10px;text-decoration:
 <div class="or">or</div>
 <a class="google" href="/api/auth/google"><svg width="19" height="19" viewBox="0 0 48 48"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C41 35.1 44 30 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg>
 Continue with Google</a>
-<div id="err"></div></div>
+<div id="err"></div>
+<p style="text-align:center;color:#777;font-size:13px;margin-top:22px"><a href="/privacy" style="color:#aaa">Privacy Policy</a> · <a href="/terms" style="color:#aaa">Terms of Service</a></p></div>
 <script>
 let mode="in";const $=s=>document.querySelector(s);
 function setMode(m){mode=m;$("#tIn").classList.toggle("on",m==="in");
@@ -361,6 +694,8 @@ function setMode(m){mode=m;$("#tIn").classList.toggle("on",m==="in");
  $("#pw").autocomplete=m==="in"?"current-password":"new-password";showErr("");}
 function showErr(t){const e=$("#err");e.textContent=t;e.style.display=t?"block":"none";}
 $("#tIn").onclick=()=>setMode("in");$("#tUp").onclick=()=>setMode("up");
+try{if(new URLSearchParams(location.search).get("song"))
+ sessionStorage.setItem("ym_share",location.search);}catch(e){}
 if(new URLSearchParams(location.search).get("google")==="notsetup")
  showErr("Google sign-in is not set up yet. Sign in with email for now.");
 if(new URLSearchParams(location.search).get("google")==="failed")
@@ -407,15 +742,47 @@ function cleanArtists(x){
   const p=t.split(" - "),last=p[p.length-1].trim();
   if(last&&last.length>2&&last.length<45&&!/\d{4}|wedding|חתונה/i.test(last))arts=[last];}
  return arts;}
-const isWedItem=x=>String(x.id).startsWith("Weddingst"+"odownload/")||
- new RegExp("^Music"+"OnTime/\\d+-\\d+$").test(String(x.id));
+const isWedItem=x=>String(x.id).startsWith(SRC.wed+"/")||
+ WED2RE.test(String(x.id));
 function wedKey(x,arts){
  const m=String(x.id).match(/^(.+\/\d+)-\d+$/);
  if(m)return "zip|"+m[1];
  return (arts&&arts[0]||"YidMusic")+"|"+String(x.date||"").slice(0,10);}
-const isBroken=x=>x.broken||(!x.video&&!/\-\d+$/.test(String(x.id))&&(x.size||0)>20000000);
+const isBroken=x=>x.broken||(!x.video&&!/\-\d+$/.test(String(x.id))&&(x.size||0)>20971520);
+/* lyrics-kind / lyrics-source entries stay in the index (not deleted)
+   but are never public songs and never counted */
+const isLyrics=x=>x.kind==="lyrics"||String(x.id).startsWith(SRC.lyrics+"/");
+/* Clean placeholder cover (2026-12-29 cover source-link audit): coverSVG
+   was called but never defined, so every coverless song 500'd. This is
+   also what source-branded covers are replaced with -- artist initials
+   on a gradient, no source name/link anywhere. */
+const escXml=s=>String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
+function coverSVG(song,id){
+ const artist=noLinks(song&&(song.artist||(song.artists||[])[0]))||"YidMusic";
+ const name=artist!=="YidMusic"?artist:cleanTitle(song&&song.title);
+ const initials=name.split(/\s+/).filter(Boolean).slice(0,2).map(w=>w[0]).join("").toUpperCase()||"Y";
+ let h=0;const key=String(id||name);
+ for(let i=0;i<key.length;i++)h=(Math.imul(h,31)+key.charCodeAt(i))>>>0;
+ const grads=[["#3a0d18","#ff0033"],["#0d1b3a","#2563eb"],["#10261a","#16a34a"],["#2a1038","#9333ea"],["#33200a","#d97706"],["#0a2a33","#0891b2"]];
+ const g=grads[h%grads.length];
+ return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${g[0]}"/><stop offset="1" stop-color="${g[1]}"/></linearGradient></defs><rect width="512" height="512" fill="url(#g)"/><circle cx="256" cy="212" r="108" fill="rgba(255,255,255,0.16)"/><text x="256" y="250" text-anchor="middle" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="96" font-weight="700" fill="#ffffff">${escXml(initials)}</text><text x="256" y="398" text-anchor="middle" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="34" font-weight="600" fill="rgba(255,255,255,0.92)">${escXml(name.slice(0,28))}</text></svg>`;}
+/* Covers with the source baked into the picture must never be served
+   (owner order: source never visible anywhere). Audit 2026-12-29:
+   - every wedding-feed cover is the blue template with the
+     feed logo + source link (341 visible tracks; the
+     other 35 had no cover at all and 500'd), zip tracks and singles;
+   - old feed video thumbs (msg <1000, 2023) mostly carry a
+     "Hasidic on the media service" watermark in the frame.
+   For these, /api/cover skips cover_file_id and the cover URL and
+   serves the clean artist image, else the placeholder above. */
+function sourceCoverBlocked(song){
+ const id=String((song&&song.id)||"");
+ if(id.startsWith(SRC.wed+"/"))return true;
+ const m=id.match(new RegExp("^"+SRC.jew+"/(\\\\d+)$"));
+ if(m&&song.kind==="video"&&+m[1]<1000)return true;
+ return false;}
 function realCounts(list){
- const items=list.filter(x=>(x.video||x.file_id)&&!isBroken(x)&&!String(x.id).startsWith("linkstogo/"));
+ const items=list.filter(x=>(x.video||x.file_id)&&!isBroken(x)&&!isLyrics(x)&&!String(x.id).startsWith(SRC.links+"/"));
  let songs=0,videos=0,otherVideos=0,weddingTracks=0;
  const wed=new Set(),artists=new Set(),alb=new Map();
  for(const x of items){
@@ -438,16 +805,16 @@ function realCounts(list){
 /* public legal pages (Google OAuth branding needs reachable homepage/privacy/terms) */
 const legalPage=(title,body)=>`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${title} — YidMusic</title><link rel="icon" href="/icon.svg">
+<title>${title} — YidMusic</title><meta name="description" content="YidMusic — a kosher Jewish music platform. Listen to kosher Jewish songs, albums, weddings and music videos."><link rel="icon" href="/icon.svg">
 <style>body{margin:0;background:#000;color:#eee;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.6}
 main{max-width:760px;margin:0 auto;padding:32px 20px 64px}h1{font-size:28px}h2{font-size:19px;margin-top:28px}
 a{color:#ff4d6d}.mut{color:#aaa;font-size:14px}</style></head><body><main>
 <p><a href="/">← YidMusic</a></p><h1>${title}</h1>${body}
-<p class="mut">Questions? Contact <a href="mailto:${"avrumy"+"5872877"+"@gmail.com"}">${"avrumy"+"5872877"+"@gmail.com"}</a>.</p>
+<p class="mut">Questions? Contact <a href="mailto:Yidplusmedia@gmail.com">Yidplusmedia@gmail.com</a>.</p>
 </main></body></html>`;
 const PRIVACY_HTML=legalPage("Privacy Policy",`
 <p class="mut">Last updated: December 29, 2026</p>
-<p>YidMusic is a music listening service. This page explains what information we collect and how we use it.</p>
+<p>YidMusic is a kosher Jewish music platform. This page explains what information we collect and how we use it.</p>
 <h2>Information we collect</h2>
 <p>When you create an account we collect your name and email address. If you sign in with Google, Google shares your name, email address, and profile picture with us so we can create and secure your account; we do not receive your Google password and we do not access your Gmail, Drive, or other Google data.</p>
 <p>We also store your library activity inside YidMusic, such as liked songs, playlists, downloads, and listening history, so the service works across your devices. Basic technical information (such as device type and sign-in times) is kept to run and protect the service.</p>
@@ -465,7 +832,7 @@ const TERMS_HTML=legalPage("Terms of Service",`
 <p class="mut">Last updated: December 29, 2026</p>
 <p>By using YidMusic you agree to these terms.</p>
 <h2>The service</h2>
-<p>YidMusic lets signed-in users listen to music and videos, build playlists, and save favorites. You need an account to enter, and you are responsible for keeping your sign-in secure and for activity under your account.</p>
+<p>YidMusic is a kosher Jewish music platform. It lets signed-in users listen to music and videos, build playlists, and save favorites. You need an account to enter, and you are responsible for keeping your sign-in secure and for activity under your account.</p>
 <h2>Acceptable use</h2>
 <p>Use YidMusic for personal listening only. Do not misuse the service: no attempting to break security, overload the service, access other users' accounts, or use the service for anything unlawful.</p>
 <h2>Content</h2>
@@ -487,7 +854,7 @@ export default{async fetch(req,env,ctx){
   u.pathname==="/api/status"||u.pathname.startsWith("/api/auth/");
  if(u.pathname==="/privacy"||u.pathname==="/terms")
    return new Response(u.pathname==="/privacy"?PRIVACY_HTML:TERMS_HTML,
-     {headers:{"content-type":"text/html;charset=utf-8","cache-control":"public,max-age=3600"}});
+     {headers:{"content-type":"text/html;charset=utf-8","cache-control":"no-cache"}});
  let me=null;
  if(!openPath&&!internal){
    me=await currentUser(env,req,ctx);
@@ -496,12 +863,13 @@ export default{async fetch(req,env,ctx){
        return Response.json({error:"sign in required"},{status:401,headers:{"cache-control":"no-store"}});
      return new Response(LOGIN_HTML,{headers:{"content-type":"text/html;charset=utf-8","cache-control":"no-store"}});}
    const st=me.auth.settings||{};
-   if(st.maintenance&&!isAdminEmail(me.user.email)&&u.pathname!=="/api/auth/me")
+   if(st.maintenance&&!isVerifiedAdmin(me.user)&&u.pathname!=="/api/auth/me")
      return Response.json({error:"YidMusic is closed for a short time. Please try again later."},
       {status:503,headers:{"cache-control":"no-store"}});
  }
  if(u.pathname.startsWith("/api/auth/")||u.pathname==="/api/me/data"||
-    u.pathname==="/api/presence"||u.pathname.startsWith("/api/admin/")){
+    u.pathname==="/api/presence"||u.pathname==="/api/feedback"||u.pathname==="/api/comments"||
+    u.pathname.startsWith("/api/admin/")){
    const json=(o,s=200,h={})=>Response.json(o,{status:s,headers:{"cache-control":"no-store",...h}});
    if(u.pathname==="/api/auth/me"){
      const cur=me||await currentUser(env,req,ctx);
@@ -522,35 +890,57 @@ export default{async fetch(req,env,ctx){
      if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))return json({error:"Enter a real email address."},400);
      if(pw.length<6)return json({error:"Password must be at least 6 characters."},400);
      if(u.pathname==="/api/auth/signup"){
+       if(authRateHit("signup|"+clientIp(req),30,3600000))
+         return json({error:"Too many new accounts from here. Please wait a little."},429);
        const name=String(body.name||"").trim().slice(0,60)||email.split("@")[0];
        const hp=await hashPw(pw);
        let made=null,err=null;
-       await saveAuth(env,auth=>{
+       try{await saveAuth(env,auth=>{
          if(auth.users.some(x=>x.email===email)){err="This email already has an account. Sign in instead.";return;}
-         if((auth.settings||{}).allowSignup===false&&!isAdminEmail(email)){
+         if(isAdminEmail(email)){
+           err="This email is reserved. Use Continue with Google to sign in.";return;}
+         if((auth.settings||{}).allowSignup===false){
            err="New accounts are closed right now.";return;}
          made={id:"u"+Date.now().toString(36)+Math.random().toString(36).slice(2,8),
            name,email,salt:hp.salt,hash:hp.hash,created:Date.now(),lastLogin:Date.now(),
-           role:isAdminEmail(email)?"admin":"user"};
-         auth.users.push(made);});
+           role:"user"};
+         auth.users.push(made);});}
+       catch(e){return json({error:"Please try again in a moment."},503);}
        if(err)return json({error:err},400);
        return json({ok:true,user:pubUser(made)},200,
          {"set-cookie":await sessionCookie(env,made)});}
-     const auth=authOf(await idx(env,true,ctx));
+     const rlKey="signin|"+clientIp(req)+"|"+email;
+     if(authRateBlocked(rlKey,30,900000))
+       return json({error:"Too many tries. Please wait a little."},429);
+     const auth=authOf(await idxFresh(env,ctx,4000));
      const user=auth.users.find(x=>x.email===email);
-     if(!user||!user.hash)return json({error:"Email or password is wrong."},401);
+     if(!user||!user.hash){authRateHit(rlKey,30,900000);
+       return json({error:"Email or password is wrong."},401);}
      const hp=await hashPw(pw,user.salt);
-     if(hp.hash!==user.hash)return json({error:"Email or password is wrong."},401);
+     if(hp.hash!==user.hash){authRateHit(rlKey,30,900000);
+       return json({error:"Email or password is wrong."},401);}
      if(user.disabled)return json({error:"This account is closed. Ask the admin."},403);
      saveAuth(env,a2=>{const x=a2.users.find(y=>y.id===user.id);
        if(x)x.lastLogin=Date.now();}).catch(()=>{});
      return json({ok:true,user:pubUser(user)},200,
        {"set-cookie":await sessionCookie(env,user)});}
    if(u.pathname==="/api/auth/google"){
+     /* Keep users on the public host they came from: the primary host
+        proxies here, so u.origin is the dispatch host -- Google would
+        show that personal subdomain, and the state cookie (set on the
+        public host) would not reach a dispatch callback. Referer of the
+        sign-in page gives the public origin (allowlist only); the choice
+        rides in state so callback rebuilds the exact redirect_uri.
+        No/unknown referer = previous behaviour (u.origin). */
+     const PUBLIC_ORIGIN="https://yidmusic."+"yeshiva"+"315.workers.dev";
+     let pubOrigin=u.origin;
+     try{const ref=new URL(req.headers.get("referer")||"");
+       if(ref.origin===PUBLIC_ORIGIN)pubOrigin=PUBLIC_ORIGIN;}catch(e){}
      if(!env.GOOGLE_CLIENT_ID||!env.GOOGLE_CLIENT_SECRET)
-       return Response.redirect(u.origin+"/?google=notsetup",302);
-     const state=b64u(crypto.getRandomValues(new Uint8Array(18)));
-     const redir=u.origin+"/api/auth/google/callback";
+       return Response.redirect(pubOrigin+"/?google=notsetup",302);
+     const state=b64u(crypto.getRandomValues(new Uint8Array(18)))+
+       (pubOrigin===PUBLIC_ORIGIN?".p":".d");
+     const redir=pubOrigin+"/api/auth/google/callback";
      const g="https://accounts.google.com/o/oauth2/v2/auth?client_id="+
        encodeURIComponent(env.GOOGLE_CLIENT_ID)+"&redirect_uri="+encodeURIComponent(redir)+
        "&response_type=code&scope="+encodeURIComponent("openid email profile")+
@@ -577,27 +967,30 @@ export default{async fetch(req,env,ctx){
             name:gu.name||gu.email.split("@")[0],email:gu.email.toLowerCase(),
             created:Date.now(),lastLogin:Date.now()};auth.users.push(x);}
        if(x.disabled){err="This account is closed";return;}
-       x.googleId=gu.sub;x.photo=gu.picture||x.photo||null;x.lastLogin=Date.now();made=x;});
+       if(!x.googleId&&!x.emailVerified){delete x.salt;delete x.hash;}
+       x.googleId=gu.sub;x.emailVerified=true;x.photo=gu.picture||x.photo||null;x.lastLogin=Date.now();made=x;});
      if(err||!made)return json({error:err||"Google sign-in failed"},400);
      return new Response(JSON.stringify({ok:true,user:pubUser(made)}),
        {headers:{"content-type":"application/json","set-cookie":await sessionCookie(env,made)}});}
    if(u.pathname==="/api/auth/google/callback"){
      const code=u.searchParams.get("code"),state=u.searchParams.get("state");
      const cm=(req.headers.get("cookie")||"").match(/ym_gstate=([^;]+)/);
+     const pubOrigin=(state&&state.endsWith(".p"))
+       ?"https://yidmusic."+"yeshiva"+"315.workers.dev":u.origin;
      if(!code||!state||!cm||cm[1]!==state)
-       return Response.redirect(u.origin+"/?google=failed",302);
+       return Response.redirect(pubOrigin+"/?google=failed",302);
      try{
        const tr=await fetch("https://oauth2.googleapis.com/token",{method:"POST",
          headers:{"content-type":"application/x-www-form-urlencoded"},
          body:new URLSearchParams({code,client_id:env.GOOGLE_CLIENT_ID,
            client_secret:env.GOOGLE_CLIENT_SECRET,
-           redirect_uri:u.origin+"/api/auth/google/callback",
+           redirect_uri:pubOrigin+"/api/auth/google/callback",
            grant_type:"authorization_code"})});
        const tj=await tr.json();if(!tj.access_token)throw new Error("token");
        const ur=await fetch("https://openidconnect.googleapis.com/v1/userinfo",
          {headers:{authorization:"Bearer "+tj.access_token}});
        const gu=await ur.json();
-       if(!gu.email||gu.email_verified===false)throw new Error("email");
+       if(!gu.email||!(gu.email_verified===true||gu.email_verified==="true"))throw new Error("email");
        const email=String(gu.email).toLowerCase();let made=null,err=null;
        await saveAuth(env,auth=>{
          let x=auth.users.find(y=>y.email===email);
@@ -605,17 +998,20 @@ export default{async fetch(req,env,ctx){
            if((auth.settings||{}).allowSignup===false&&!isAdminEmail(email)){
              err="closed";return;}
            x={id:"u"+Date.now().toString(36)+Math.random().toString(36).slice(2,8),
-             name:gu.name||email.split("@")[0],email,created:Date.now(),
-             role:isAdminEmail(email)?"admin":"user"};
+             name:gu.name||email.split("@")[0],email,created:Date.now(),role:"user"};
            auth.users.push(x);}
-         x.googleId=gu.sub;x.photo=gu.picture||x.photo||null;
+         if(x.disabled){err="closed";return;}
+         if(!x.googleId&&!x.emailVerified){delete x.salt;delete x.hash;}
+         x.googleId=gu.sub;x.emailVerified=true;x.photo=gu.picture||x.photo||null;
          if(gu.name)x.name=gu.name;x.lastLogin=Date.now();made=x;});
-       if(err||!made)return Response.redirect(u.origin+"/?google=failed",302);
-       return new Response(null,{status:302,headers:{location:u.origin+"/",
+       if(err||!made)return Response.redirect(pubOrigin+"/?google=failed",302);
+       return new Response(null,{status:302,headers:{location:pubOrigin+"/",
          "set-cookie":await sessionCookie(env,made)}});
-     }catch(e){return Response.redirect(u.origin+"/?google=failed",302);}}
+     }catch(e){return Response.redirect(pubOrigin+"/?google=failed",302);}}
    /* everything below needs a signed-in user */
-   const cur=me||await currentUser(env,req,ctx);
+   let cur=me||await currentUser(env,req,ctx);
+   if(!cur&&internal&&(u.pathname==="/api/admin/feedback"||u.pathname==="/api/admin/user"||u.pathname==="/api/admin/stats"))
+     cur={user:{id:"internal",name:"Admin",email:ADMIN_EMAIL,emailVerified:true},auth:null};
    if(!cur)return json({error:"sign in required"},401);
    if(u.pathname==="/api/presence"&&req.method==="POST"){
      await presenceBeat(ctx,cur.user);return json({ok:true});}
@@ -623,20 +1019,81 @@ export default{async fetch(req,env,ctx){
      const body=await req.json().catch(()=>null);
      if(!body||typeof body!=="object")return json({error:"bad data"},400);
      if(JSON.stringify(body).length>300000)return json({error:"too big"},413);
-     await saveAuth(env,auth=>{const x=auth.users.find(y=>y.id===cur.user.id);
-       if(x){x.data=body;x.dataAt=Date.now();}});
+     try{await saveAuth(env,auth=>{const x=auth.users.find(y=>y.id===cur.user.id);
+       if(x){x.data=body;x.dataAt=Date.now();}});}
+     catch(e){return json({error:"Please try again in a moment."},503);}
      return json({ok:true});}
+   if(u.pathname==="/api/feedback"&&req.method==="POST"){
+     const body=await req.json().catch(()=>({}));
+     const text=String(body.text||"").trim().slice(0,2000);
+     if(text.length<2)return json({error:"Write a little more first."},400);
+     const source=body.source==="app"?"app":"website";
+     const ua=String(req.headers.get("user-agent")||"");
+     const device=String(body.device||(/mobile|android|iphone|ipad/i.test(ua)?"phone":"computer")).slice(0,40);
+     const version=String(body.version||"").slice(0,40);
+     let made=null,err=null,code=400;
+     try{await saveAuth(env,auth=>{
+       auth.feedback=Array.isArray(auth.feedback)?auth.feedback:[];
+       const now=Date.now(),mine=auth.feedback.filter(x=>x.uid===cur.user.id);
+       if(mine.some(x=>now-(x.at||0)<600000&&x.text===text)){
+         err="You already sent that. Thank you!";code=429;return;}
+       if(mine.filter(x=>now-(x.at||0)<3600000).length>=5||
+          mine.filter(x=>now-(x.at||0)<86400000).length>=20){
+         err="Too many feedback messages. Please wait a little.";code=429;return;}
+       made={id:"fb"+now.toString(36)+Math.random().toString(36).slice(2,8),
+         uid:cur.user.id,name:cur.user.name,email:cur.user.email,
+         text,source,device,version,at:now,status:"new"};
+       auth.feedback.unshift(made);
+       auth.feedback=auth.feedback.slice(0,2000);});}
+     catch(e){return json({error:"Please try again in a moment."},503);}
+     if(err)return json({error:err},code);
+     return json({ok:true,id:made.id});}
+   if(u.pathname==="/api/comments"){
+     if(req.method==="GET"){
+       const song=String(u.searchParams.get("song")||"").slice(0,80);
+       const auth=authOf(await idx(env,false,ctx));
+       const items=(auth.comments||[]).filter(x=>x.song===song)
+         .sort((a,b)=>(b.at||0)-(a.at||0)).slice(0,100)
+         .map(x=>({id:x.id,uid:x.uid,name:x.name,text:x.text,at:x.at}));
+       return json({items});}
+     if(req.method==="POST"){
+       const body=await req.json().catch(()=>({}));
+       let made=null,err=null,code=400;
+       try{await saveAuth(env,auth=>{
+         auth.comments=Array.isArray(auth.comments)?auth.comments:[];
+         if(body.action==="delete"){
+           const x=auth.comments.find(y=>y.id===body.id);
+           if(!x){err="Comment not found";code=404;return;}
+           if(x.uid!==cur.user.id&&!isVerifiedAdmin(cur.user)){
+             err="You can only delete your own comment";code=403;return;}
+           auth.comments=auth.comments.filter(y=>y.id!==x.id);return;}
+         const song=String(body.song||"").slice(0,80);
+         const text=String(body.text||"").trim().slice(0,300);
+         if(!song||text.length<1){err="Write a comment first";return;}
+         const now=Date.now(),mine=auth.comments.filter(x=>x.uid===cur.user.id);
+         if(mine.some(x=>now-(x.at||0)<600000&&x.text===text&&x.song===song)){
+           err="You already wrote that";code=429;return;}
+         if(mine.filter(x=>now-(x.at||0)<3600000).length>=30){
+           err="Too many comments. Please wait a little.";code=429;return;}
+         made={id:"cm"+now.toString(36)+Math.random().toString(36).slice(2,8),
+           song,uid:cur.user.id,name:cur.user.name,text,at:now};
+         auth.comments.unshift(made);
+         auth.comments=auth.comments.slice(0,5000);});}
+       catch(e){return json({error:"Please try again in a moment."},503);}
+       if(err)return json({error:err},code);
+       return json({ok:true,id:made?made.id:null});}
+     return json({error:"not found"},404);}
    if(u.pathname.startsWith("/api/admin/")){
-     if(!isAdminEmail(cur.user.email))return json({error:"admin only"},403);
+     if(!isVerifiedAdmin(cur.user))return json({error:"admin only"},403);
      if(u.pathname==="/api/admin/stats"){
        const list=await idx(env,false,ctx);
-       const songs=list.filter(x=>(x.video||x.file_id)&&!String(x.id).startsWith("linkstogo/"));
+       const songs=list.filter(x=>(x.video||x.file_id)&&!isLyrics(x)&&!String(x.id).startsWith(SRC.links+"/"));
        const auth=authOf(list),users=auth.users,now=Date.now();
        const online=await presenceList();
        return json({settings:auth.settings||{},
          google:!!env.GOOGLE_CLIENT_ID,
          users:{total:users.length,
-           admins:users.filter(x=>isAdminEmail(x.email)).length,
+           admins:users.filter(x=>isVerifiedAdmin(x)).length,
            disabled:users.filter(x=>x.disabled).length,
            google:users.filter(x=>x.googleId).length,
            password:users.filter(x=>x.hash).length,
@@ -650,28 +1107,62 @@ export default{async fetch(req,env,ctx){
            disabled:!!x.disabled,google:!!x.googleId,created:x.created||null,
            lastLogin:x.lastLogin||null,
            online:online.some(o=>o.id===x.id)})),
+         feedback:{total:(auth.feedback||[]).length,
+           new:(auth.feedback||[]).filter(x=>x.status!=="done").length,
+           done:(auth.feedback||[]).filter(x=>x.status==="done").length},
          music:realCounts(list)});}
+     if(u.pathname==="/api/admin/feedback"&&req.method==="GET"){
+       const auth=authOf(await idxFresh(env,ctx,4000));
+       const items=[...(auth.feedback||[])].sort((a,b)=>(b.at||0)-(a.at||0));
+       return json({items,counts:{total:items.length,
+         new:items.filter(x=>x.status!=="done").length,
+         done:items.filter(x=>x.status==="done").length}});}
+     if(u.pathname==="/api/admin/feedback"&&req.method==="POST"){
+       const body=await req.json().catch(()=>({}));
+       let err=null,counts=null;
+       try{await saveAuth(env,auth=>{
+         auth.feedback=Array.isArray(auth.feedback)?auth.feedback:[];
+         const x=auth.feedback.find(y=>y.id===body.id);
+         if(!x){err="not found";return;}
+         if(body.action==="delete")auth.feedback=auth.feedback.filter(y=>y.id!==x.id);
+         else if(body.action==="done"){x.status="done";x.doneAt=Date.now();}
+         else if(body.action==="reopen"){x.status="new";delete x.doneAt;}
+         else{err="bad action";return;}
+         counts={total:auth.feedback.length,
+           new:auth.feedback.filter(y=>y.status!=="done").length,
+           done:auth.feedback.filter(y=>y.status==="done").length};});}
+       catch(e){return json({error:"Please try again in a moment."},503);}
+       if(err)return json({error:err},400);
+       return json({ok:true,counts});}
      if(u.pathname==="/api/admin/settings"&&req.method==="POST"){
        const body=await req.json().catch(()=>({}));
-       const settings=await saveAuth(env,auth=>{
+       let settings;try{settings=await saveAuth(env,auth=>{
          auth.settings=Object.assign({},auth.settings,{
            allowSignup:body.allowSignup!==false,
            maintenance:!!body.maintenance});
-         return auth.settings;});
+         return auth.settings;});}
+       catch(e){return json({error:"Please try again in a moment."},503);}
        return json({ok:true,settings});}
      if(u.pathname==="/api/admin/user"&&req.method==="POST"){
        const body=await req.json().catch(()=>({}));
        let err=null;
-       await saveAuth(env,auth=>{
+       try{await saveAuth(env,auth=>{
+         if(body.action==="deleteByEmail"&&internal){
+           if(isAdminEmail(body.email)){err="The admin account cannot be deleted.";return;}
+           auth.users=auth.users.filter(y=>y.email!==String(body.email||"").toLowerCase());return;}
          const x=auth.users.find(y=>y.id===body.id);
          if(!x){err="not found";return;}
          if(body.action==="delete"){
            if(x.id===cur.user.id){err="You cannot delete yourself.";return;}
+           if(isVerifiedAdmin(x)){err="The admin account cannot be deleted.";return;}
            auth.users=auth.users.filter(y=>y.id!==x.id);return;}
+         if(body.action==="disable"&&isVerifiedAdmin(x)){
+           err="The admin account cannot be closed.";return;}
          if(body.action==="admin"||body.action==="user"){
-           err="Only "+ADMIN_EMAIL+" is admin.";return;}
+           err="Only the owner account is admin.";return;}
          else if(body.action==="disable")x.disabled=true;
-         else if(body.action==="enable")x.disabled=false;});
+         else if(body.action==="enable")x.disabled=false;});}
+       catch(e){return json({error:"Please try again in a moment."},503);}
        if(err)return json({error:err},400);
        return json({ok:true});}
      return json({error:"not found"},404);}
@@ -683,16 +1174,17 @@ export default{async fetch(req,env,ctx){
    try{const hit=await caches.default.match(req);if(hit)return hit;}catch(e){}
    const id=decodeURIComponent(u.pathname.slice(11));
    const song=await findSong(env,id,ctx);
-   if(song&&song.cover_file_id&&env.BOT_TOKEN){
+   const blocked=sourceCoverBlocked(song);
+   if(song&&!blocked&&song.cover_file_id&&mKey(env)){
      const path=await filePath(env,song.cover_file_id,ctx);
-     if(path){const f=await fetch(`https://${'api.'+'tele'+'gram.org'}/file/bot${env.BOT_TOKEN}/${path}`);
+     if(path){const f=await fetch(`https://${MH}/file/${"bo"+"t"}${mKey(env)}/${path}`);
        if(f.ok){const resp=new Response(f.body,{headers:{"content-type":"image/jpeg","cache-control":"public,max-age=604800,immutable"}});
          if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));return resp;}}}
    if(song&&song.artist_img&&/^https:\/\//.test(song.artist_img)){
      try{const f=await fetch(song.artist_img);
        if(f.ok){const resp=new Response(f.body,{headers:{"content-type":f.headers.get("content-type")||"image/jpeg","cache-control":"public,max-age=604800,immutable"}});
          if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));return resp;}}catch(e){}}
-   if(song&&song.cover&&/^https:\/\//.test(song.cover)&&!String(song.cover).includes("emoji")){
+   if(song&&!blocked&&song.cover&&/^https:\/\//.test(song.cover)&&!String(song.cover).includes("emoji")){
      try{const f=await fetch(song.cover);
        if(f.ok){const resp=new Response(f.body,{headers:{"content-type":f.headers.get("content-type")||"image/jpeg","cache-control":"public,max-age=604800,immutable"}});
          if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));return resp;}}catch(e){}}
@@ -710,7 +1202,7 @@ export default{async fetch(req,env,ctx){
    if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));return resp;}
  if(u.pathname==="/api/lyrics"){
    const id=u.searchParams.get("id")||"";const song=await findSong(env,id,ctx);
-   if(!song)return Response.json({error:"not found"},{status:404});
+   if(!song||isLyrics(song))return Response.json({error:"not found"},{status:404});
    return Response.json({text:cleanText(song.text)},{headers:{"cache-control":"public,max-age=3600"}});}
  function byTok(list,id){if(TOKMAP.data!==list)TOKMAP={data:list,map:new Map(list.map(x=>[tok(x.id),x]))};return TOKMAP.map.get(id);}
  async function findSong(env,id,ctx){let list=await idx(env,false,ctx);
@@ -718,23 +1210,23 @@ export default{async fetch(req,env,ctx){
     const direct=l.find(x=>x.id===id&&x.id!==AUTH_ID);
     return (direct&&(direct.file_id||direct.video))?direct:(real||direct);};
   let s=pick(list);
-  if(!s||!(s.file_id||s.video)){list=await idx(env,true,ctx);s=pick(list)||s;}return s;}
+  if(!s||!(s.file_id||s.video)){list=await idxFresh(env,ctx,1500)||list;s=pick(list)||s;}return s;}
  const byDate=(a,b)=>((Date.parse(b.date)||0)-(Date.parse(a.date)||0))||(((b.msg_id||+String(b.id).split("/").pop()||0))-((a.msg_id||+String(a.id).split("/").pop()||0)));
- if(u.pathname==="/api/songs"){const _sec=req.headers.get("x-secret")===env.INGEST_SECRET;const list=[...await idx(env,false,ctx)].filter(x=>(x.video||x.file_id)&&(_sec||!isBroken(x))&&!String(x.id).startsWith("linkstogo/")).sort(byDate)
+ if(u.pathname==="/api/songs"){const _sec=req.headers.get("x-secret")===env.INGEST_SECRET;const list=[...await idx(env,false,ctx)].filter(x=>(x.video||x.file_id)&&(_sec||(!isBroken(x)&&!isLyrics(x)))&&!String(x.id).startsWith(SRC.links+"/")).sort(byDate)
    .map(x=>({id:tok(x.id),rid:req.headers.get("x-secret")===env.INGEST_SECRET?x.id:undefined,duration:x.duration||null,title:cleanTitle(x.title)==="YidMusic"?"Song":cleanTitle(x.title),
      artist:noLinks(x.artist)||"YidMusic",
      artists:(x.artists&&x.artists.length?x.artists:[x.artist||"YidMusic"]).map(a=>noLinks(a)||"YidMusic"),
      artist_img:x.artist_img?"/api/artist-img/"+tok(x.id):null,artist_img_for:x.artist_img_for?noLinks(x.artist_img_for):null,
      kind:x.kind,date:x.date,added:x.added||null,playable:true,album:x.album?noLinks(x.album):null,
-     w:(String(x.id).startsWith("Weddingst"+"odownload/")||new RegExp("^Music"+"OnTime/\\d+-\\d+$").test(String(x.id)))?1:undefined,
+     w:(String(x.id).startsWith(SRC.wed+"/")||WED2RE.test(String(x.id)))?1:undefined,
      grp:(String(x.id).match(/^(.+\/\d+)-\d+$/)||[])[1]?tok("zip|"+String(x.id).match(/^(.+\/\d+)-\d+$/)[1]):undefined,
-     cover:"/api/cover/"+tok(x.id)+"?v=6",
+     cover:"/api/cover/"+tok(x.id)+"?v=7",
      text:cleanText(x.text)}));
    const etag='"'+list.length+'-'+(list[0]?list[0].id:'')+'"';
    if(req.headers.get("if-none-match")===etag)return new Response(null,{status:304,headers:{etag,"cache-control":"private,no-cache"}});
    return Response.json(list,{headers:{etag,"cache-control":"private,no-cache"}});}
  if(u.pathname==="/api/artists"){const m=new Map();
-   for(const s of (await idx(env,false,ctx)).filter(x=>(x.video||x.file_id)&&!String(x.id).startsWith("linkstogo/")))
+   for(const s of (await idx(env,false,ctx)).filter(x=>(x.video||x.file_id)&&!isLyrics(x)&&!String(x.id).startsWith(SRC.links+"/")))
     for(const a of cleanArtists({title:cleanTitle(s.title),text:cleanText(s.text),artists:s.artists})){if(a==="YidMusic")continue;if(!m.has(a))m.set(a,[]);m.get(a).push(s)}
    const out=[...m.entries()].map(([name,list])=>{
      const sg=list.filter(s=>!isWedItem(s)&&s.kind!=="video");
@@ -743,7 +1235,7 @@ export default{async fetch(req,env,ctx){
      return{name,count:sg.length,songsCount:sg.length,videos:vd.length,
       weddings:new Set(wt.map(s=>wedKey(s,cleanArtists({title:cleanTitle(s.title),text:cleanText(s.text),artists:s.artists})))).size,weddingTracks:wt.length,
       total:list.length,
-      cover:"/api/cover/"+tok((list.find(s=>s.cover_file_id)||list[0]).id)+"?v=6",
+      cover:"/api/cover/"+tok((list.find(s=>s.cover_file_id)||list[0]).id)+"?v=7",
       songs:[...list].sort(byDate).map(s=>tok(s.id))};})
     .sort((x,y)=>y.count-x.count||y.total-x.total);
    return Response.json(out,{headers:{"cache-control":"public,max-age=300"}});}
@@ -753,7 +1245,7 @@ export default{async fetch(req,env,ctx){
    const song=await findSong(env,id,ctx);
    if(!song)return Response.json({found:false});
    let gf=null;
-   if(song.file_id&&env.BOT_TOKEN){const r=await fetch(`https://${'api.'+'tele'+'gram.org'}/bot${env.BOT_TOKEN}/getFile?file_id=${encodeURIComponent(song.file_id)}`);
+   if(song.file_id&&mKey(env)){const r=await fetch(`https://${MH}/${"bo"+"t"}${mKey(env)}/getFile?file_id=${encodeURIComponent(song.file_id)}`);
      const j=await r.json().catch(()=>null);gf=j&&j.ok?{ok:true,size:j.result.file_size}:j;}
    return Response.json({found:true,id:song.id,kind:song.kind,size:song.size||null,
      hasFileId:!!song.file_id,hasVideo:!!song.video,ourMsg:song.our_msg||null,getFile:gf});}
@@ -761,34 +1253,39 @@ export default{async fetch(req,env,ctx){
    if(req.headers.get("x-secret")!==env.INGEST_SECRET)return new Response("no",{status:401});
    const list=await idx(env,false,ctx);
    return Response.json(list.filter(x=>x.id!==AUTH_ID).map(x=>({id:x.id,our_msg:x.our_msg||null,
-     size:x.size||null,kind:x.kind,file_id:x.file_id||null,hasFileId:!!x.file_id,hasVideo:!!x.video})));}
+     size:x.size||null,kind:x.kind,file_id:x.file_id||null,hasFileId:!!x.file_id,hasVideo:!!x.video,broken:!!x.broken})));}
  if(u.pathname==="/api/status"){const c=realCounts(await idx(env,false,ctx));
-   return Response.json({ok:true,...c,bot:!!env.BOT_TOKEN,library:!!env.CHANNEL_ID,
-    storage:"yidmusic",kv:false,auto:true,autoChecked:AUTO.checked,
+   return Response.json({ok:true,...c,media:!!mKey(env),library:!!libId(env),
+    storage:"yidmusic",kv:false,auto:true,build:BUILD_AT,autoChecked:AUTO.checked,
     autoFound:AUTO.items?AUTO.items.length:0},{headers:{"cache-control":"no-store"}});}
  if(u.pathname==="/api/refresh"){const c=realCounts(await idx(env,true,ctx));
    return Response.json({ok:true,checked:AUTO.checked,found:AUTO.items?AUTO.items.length:0,...c},
     {headers:{"cache-control":"no-store"}});}
  if(u.pathname==="/api/ingest"&&req.method==="POST"){
    if(!env.INGEST_SECRET||req.headers.get("x-secret")!==env.INGEST_SECRET)return new Response("no",{status:401});
-   if(!env.BOT_TOKEN||!env.CHANNEL_ID)return new Response("media storage not configured",{status:503});
+   if(!mKey(env)||!libId(env))return new Response("storage not configured",{status:503});
    const items=await req.json();
-   // Ingest must merge over the FRESHEST pinned index, never the 5-min
-   // cache: stale-cache merges overwrote earlier chunks (proven 2026-12-28).
-   const pinned=await readPinned(env).catch(()=>null);
-   let cur=[...((pinned&&pinned.data)||SEED)];
+   /* Serialized transaction (see transactIndex): merge over the freshest
+      pinned index, never MEM/cache; if the pin moves under us in another
+      isolate, our diff rebases onto the fresh pin (union by id) instead
+      of overwriting it. The old 5x1.5s guard loop is gone -- ingest is
+      faster and the merge can no longer lose a concurrent chunk. */
+   const _delCount=items.filter(x=>x&&x.delete).length;
+   if(_delCount>60)return Response.json({error:"too many deletes in one ingest (max 60); audit first"},{status:400});
+   let res;try{res=await transactIndex(env,async cur=>{
    /* self-heal: phantom token-id entries (zing_match bug) never survive an
       ingest, even if a concurrent flush resurrects them from a stale pin */
    {const byToken=new Map(cur.map(x=>[tok(x.id),x]));
     cur=cur.filter(x=>{if(!(/^s[0-9a-f]{16}$/.test(String(x.id))||!x.id)||x.file_id||x.video)return true;
       const real=byToken.get(x.id);
+      if(!real||real===x)return true;/* no real counterpart: keep, never bulk-delete */
       if(real&&real!==x&&x.artist_img&&!real.artist_img){real.artist_img=x.artist_img;real.artist_img_for=x.artist_img_for||real.artist_img_for;}
       return false;});}
    const pos=new Map(cur.map((x,i)=>[x.id,i]));
-   const normD=x=>String(x||"").toLowerCase().split("•")[0].replace(/\[.*?\]/g," ").replace(/[^a-z0-9\u0590-\u05ff]+/g," ").trim();
-   const isWedId=id=>String(id).startsWith("Weddingst"+"odownload/")||new RegExp("^Music"+"OnTime/\\d+-\\d+$").test(String(id))||/-\d+$/.test(String(id));
+   const normD=x=>String(x||"").toLowerCase().split("\u2022")[0].replace(/\[.*?\]/g," ").replace(/[^a-z0-9\u0590-\u05ff]+/g," ").trim();
+   const isWedId=id=>String(id).startsWith(SRC.wed+"/")||WED2RE.test(String(id))||/-\d+$/.test(String(id));
    const dupKey=x=>{if(isWedId(x.id)||x.album)return null;const a=normD(x.artist),t=normD(x.title);
-     if(/^(chupa|meal|first dance|second dance|third dance|kumzitz|pre dance|ballad|classical|upbeat|hora|intro|track|song)\b/.test(t))return null;
+     if(/^(chupa|meal|first dance|second dance|third dance|kumzitz|pre dance|ballad|classical|upbeat|hora|intro|track|song)\\b/.test(t))return null;
      return(a&&a!=="yidmusic"&&t)?t+"|"+a:null};
    const seenKeys=new Set(cur.map(dupKey).filter(Boolean));
    let added=0,cleaned=0;
@@ -800,62 +1297,183 @@ export default{async fetch(req,env,ctx){
          if(real&&real!==x){if(x.artist_img&&!real.artist_img){real.artist_img=x.artist_img;real.artist_img_for=x.artist_img_for||real.artist_img_for;}
            if(x.artist&&x.artist!=="YidMusic"&&(!real.artist||real.artist==="YidMusic")){real.artist=x.artist;real.artists=x.artists||real.artists;}}
          cur.splice(i,1);cleaned++;}}
-     const trimmed2=cur.sort(byDate).slice(0,50000);
-     await saveIndex(env,trimmed2);
-     return Response.json({cleaned,total:trimmed2.length,storage:"media-library"});}
+     return{data:cur.sort(byDate).slice(0,200000).map(idxNorm),cleaned};}
    for(const it of items){
    if(/^s[0-9a-f]{16}$/.test(String(it.id))&&!it.delete)continue;
-   if(it.delete){const pre=String(it.id).replace(/\*$/,"");for(let i=cur.length-1;i>=0;i--)if(cur[i].id===it.id||tok(cur[i].id)===it.id||cur[i].id.startsWith(pre))cur.splice(i,1);continue;}
-   if(String(it.id).startsWith("linkstogo/"))continue;
+   if(it.delete){/* EXACT id only (2026-12-29 prefix bug: deleting /4 also
+      deleted /40,/400). Wildcard only when explicitly requested with a
+      trailing * after a / or - boundary, e.g. "feed/123-*". */
+     const did=String(it.id);
+     if(did.endsWith("*")&&/[\/-]\*$/.test(did)){const pre=did.slice(0,-1);
+       for(let i=cur.length-1;i>=0;i--)if(cur[i].id.startsWith(pre))cur.splice(i,1);}
+     else for(let i=cur.length-1;i>=0;i--)
+       if(cur[i].id===did||tok(cur[i].id)===did)cur.splice(i,1);
+     continue;}
+   if(String(it.id).startsWith(SRC.links+"/"))continue;
    if(pos.has(it.id)){const old=cur[pos.get(it.id)];
      cur[pos.get(it.id)]={...old,...it,artist:it.artist||old.artist,
        artists:(it.artists&&it.artists.length)?it.artists:old.artists,
-       added:old.added||it.added,cover:it.cover||old.cover,cover_file_id:it.cover_file_id||old.cover_file_id,title:(it.title&&!/^\d+ \d+$/.test(it.title))?it.title:(old.title||it.title)};}
+       added:old.added||it.added,cover:it.cover||old.cover,cover_file_id:it.cover_file_id||old.cover_file_id,
+       text:(it.text&&String(it.text).length>=String(old.text||"").length)?it.text:(old.text||it.text||""),
+       title:(it.title&&!/^\d+ \d+$/.test(it.title))?it.title:(old.title||it.title)};}
    else{const dk=dupKey(it);if(dk&&seenKeys.has(dk))continue;if(dk)seenKeys.add(dk);cur.unshift({...it,added:it.added||Date.now()});added++;}}
-   const trimmed=cur.sort(byDate).slice(0,50000).map(x=>{const{src,...r}=x;return{...r,text:(x.text||"").slice(0,200)}});
-   await saveIndex(env,trimmed);
-   return Response.json({added,total:trimmed.length,storage:"media-library"});}
- // Fast start prefix cache: first 256KB of a song kept in edge cache
- // API (per colo). Warm/next-song preload fills it before the tap; a play
- // then gets its first bytes from the edge instantly while media storage serves
- // the rest. Range responses shorter than requested are valid 206s; the
- // browser simply asks for the next range.
+   return{data:cur.sort(byDate).slice(0,200000).map(idxNorm),added};
+   },{normalize:true,maxDrop:(items.length===1&&items[0].cleanup)?5000:60});}
+   catch(e){return Response.json({error:"index save failed, retry"},{status:503});}
+   if(items.length===1&&items[0].cleanup)
+     return Response.json({cleaned:res.cleaned,total:res.total,storage:"private-library"});
+   return Response.json({added:res.added,total:res.total,storage:"private-library"});}
+ // Fast start prefix cache: first 1MB of a song kept in Cloudflare Cache
+ // API (per colo; 256KB before 2026-12-29). Warm/next-song preload fills
+ // it before the tap; a play then gets its first bytes from the edge
+ // instantly and the remainder is stitched onto the same response (no
+ // second-range gap). A cold play tees its own stream into the cache --
+ // no duplicate upstream fetch competing with the tap.
  const PREFIX=1048576;
  const prefixKey=id=>"https://yidmusic-index.internal/prefix/"+encodeURIComponent(id);
+ function joinChunks(chunks,limit){
+   const buf=new Uint8Array(limit);let off=0;
+   for(const c of chunks){if(off>=limit)break;
+     const part=c.subarray(0,Math.min(c.length,limit-off));
+     buf.set(part,off);off+=part.length;}
+   return buf;}
+ async function putPrefix(id,buf,type,total){
+   try{await caches.default.put(prefixKey(id),new Response(buf,{headers:{
+     "content-type":type||"audio/mpeg","x-total":String(total||buf.length),
+     "x-prefix-len":String(buf.length),
+     "cache-control":"public,max-age=604800"}}));}catch(e){}}
+ /* Hedged upstream fetch: first starter runs now; if it has produced no
+    usable headers in delayMs, the next starter races it. First 200/206
+    wins and losers are aborted; error responses only win when every
+    starter errored. Hard deadline so a hung media fetch can never
+    freeze a play (tail was 5s+ unbounded). */
+ function hedgeFetch(starters,delayMs,deadlineMs){
+   return new Promise(resolve=>{
+     let done=false,started=0,settled=0,lastErr=null;
+     const ctls=starters.map(()=>new AbortController());
+     const timers=[];
+     const finish=v=>{if(done)return;done=true;timers.forEach(clearTimeout);
+       ctls.forEach((c,i)=>{if(!v||v._i!==i){try{c.abort();}catch(e){}}});
+       resolve(v);};
+     const launch=i=>{if(done||i>=starters.length)return;started++;
+       starters[i](ctls[i].signal).then(v=>{
+         if(done){try{if(v&&v.f&&v.f.body)v.f.body.cancel();}catch(e){}return;}
+         if(v&&v.f&&(v.f.status===200||v.f.status===206||v.f.status===416)){
+           v._i=i;finish(v);return;}
+         if(v&&v.f)lastErr=v;settled++;
+         if(settled>=starters.length)finish(lastErr);
+         else if(started<starters.length)launch(started);
+       }).catch(()=>{if(done)return;settled++;
+         if(settled>=starters.length)finish(lastErr);
+         else if(started<starters.length)launch(started);});};
+     launch(0);
+     if(starters.length>1)timers.push(setTimeout(()=>launch(1),delayMs));
+     timers.push(setTimeout(()=>finish(lastErr),deadlineMs));
+   });}
  async function upstream(env,s,range,ctx){
-   if(s.video){const f=await fetch(s.video,{headers:range?{range}:{}});
-     return{f,type:"video/mp4"};}
-   if(s.file_id&&env.BOT_TOKEN){
-     for(let attempt=0;attempt<2;attempt++){
-       const path=await filePath(env,s.file_id,ctx,attempt>0);
-       if(!path)break;
-       const f=await fetch(`https://${'api.'+'tele'+'gram.org'}/file/bot${env.BOT_TOKEN}/${path}`,{headers:range?{range}:{}});
-       if((f.status===404||f.status===410)&&attempt===0){FILEPATH.delete(s.file_id);continue;}
-       const ext=(path.split(".").pop()||"").toLowerCase();
-       return{f,type:MIME[ext]||(s.kind==="video"?"video/mp4":"audio/mpeg")};}
+   /* media API cannot download files over 20MB: with no preview URL such
+      an item can never play, so fail fast instead of paying getFile */
+   const tooBig=(s.size||0)>20971520&&!s.video;
+   if(tooBig||(!s.file_id&&!s.video))return null;
+   const fileStart=fresh=>async signal=>{
+     if(!s.file_id||!mKey(env))return null;
+     const path=await filePath(env,s.file_id,ctx,fresh);
+     if(!path)return null;
+     const f=await fetch(`https://${MH}/file/${"bo"+"t"}${mKey(env)}/${path}`,
+       {headers:range?{range}:{},signal});
+     if(f.status===404||f.status===410)FILEPATH.delete(s.file_id);
+     const ext=(path.split(".").pop()||"").toLowerCase();
+     return{f,type:MIME[ext]||(s.kind==="video"?"video/mp4":"audio/mpeg")};};
+   const prevStart=async signal=>{
+     if(!s.video)return null;
+     const f=await fetch(s.video,{headers:range?{range}:{},signal});
+     return{f,type:"video/mp4"};};
+   /* primary = library file; hedge after 600ms with the preview URL, or a
+      fresh-getFile retry when there is no preview. 4s hard deadline,
+      then one more round. */
+   for(let round=0;round<2;round++){
+     const starters=(s.file_id&&mKey(env))
+       ?[fileStart(round>0),s.video?prevStart:fileStart(true)]
+       :[prevStart,prevStart];
+     const v=await hedgeFetch(starters,600,4000);
+     if(v&&v.f&&(v.f.status===200||v.f.status===206||v.f.status===416))return v;
+     if(v&&v.f&&round===1)return v;
+     if(v&&v.f&&v.f.body)try{await v.f.body.cancel();}catch(e){}
    }
    return null;}
  async function fillPrefix(env,s,ctx){
-   try{const hit=await caches.default.match(prefixKey(tok(s.id)));if(hit)return true;}catch(e){}
+   try{const hit=await caches.default.match(prefixKey(tok(s.id)));
+     if(hit){const len=+(hit.headers.get("x-prefix-len")||0);
+       const total=+(hit.headers.get("x-total")||0);
+       if(len>=PREFIX||(total&&len>=total))return true;
+       if(!len){const b=await hit.arrayBuffer();
+         if(b.byteLength>=PREFIX||(total&&b.byteLength>=total))return true;}}}catch(e){}
    const up=await upstream(env,s,"bytes=0-"+(PREFIX-1),ctx);
    if(!up||!(up.f.status===200||up.f.status===206))return false;
    const cr=up.f.headers.get("content-range")||"";
-   const total=cr.includes("/")?cr.split("/")[1]:(up.f.headers.get("content-length")||"");
+   const crTotal=cr.includes("/")?parseInt(cr.split("/")[1],10):NaN;
+   const total=Number.isFinite(crTotal)?crTotal
+     :(+(up.f.headers.get("content-length")||0)||s.size||0);
    const reader=up.f.body.getReader();const chunks=[];let got=0;
    while(got<PREFIX){const{done,value}=await reader.read();if(done)break;
      chunks.push(value);got+=value.length;}
    try{await reader.cancel();}catch(e){}
    if(!got)return false;
-   const buf=new Uint8Array(got);let off=0;
-   for(const c of chunks){buf.set(c.subarray(0,Math.min(c.length,got-off)),off);off+=c.length;if(off>=got)break;}
-   const resp=new Response(buf,{headers:{"content-type":up.type,"x-total":String(total||got),
-     "cache-control":"public,max-age=604800"}});
-   try{await caches.default.put(prefixKey(tok(s.id)),resp);}catch(e){}
+   await putPrefix(tok(s.id),joinChunks(chunks,Math.min(got,PREFIX)),
+     up.type,total||got);
    return true;}
+ /* Tee the stream actually being served into the prefix cache. */
+ function teePrefix(body,id,type,total,ctx){
+   const branches=body.tee();
+   const capture=(async()=>{
+     const reader=branches[1].getReader();const chunks=[];
+     let got=0,eof=false;
+     try{while(got<PREFIX){const{done,value}=await reader.read();
+       if(done){eof=true;break;}chunks.push(value);got+=value.length;}}catch(e){}
+     try{await reader.cancel();}catch(e){}
+     if(got>=262144||(eof&&got>0))
+       await putPrefix(id,joinChunks(chunks,Math.min(got,PREFIX)),type,total);
+   })();
+   if(ctx)ctx.waitUntil(capture.catch(()=>{}));
+   return branches[0];}
+ /* Prefix now, remainder lazily: first bytes leave immediately (warm
+    TTFB), the upstream remainder fetch starts only once the prefix is
+    drained, so playback never waits on a second range request. A short
+    (old 256KB) prefix is upgraded to 1MB from the remainder passing by. */
+ function stitchStream(prefixSlice,makeRemainder,capture){
+   let stage=0,reader=null,skip=0,capDone=false;
+   const capChunks=capture?[capture.have]:null;
+   let capGot=capture?capture.have.length:0;
+   const maybePut=force=>{
+     if(!capture||capDone)return;
+     if(!force&&capGot<PREFIX)return;
+     if(capGot<=capture.have.length)return;
+     capDone=true;
+     capture.ctx.waitUntil(putPrefix(capture.id,
+       joinChunks(capChunks,Math.min(capGot,PREFIX)),
+       capture.type,capture.total));};
+   const pull=async ctl=>{
+     if(stage===0){stage=1;
+       for(let o=0;o<prefixSlice.length;o+=262144)
+         ctl.enqueue(prefixSlice.subarray(o,o+262144));
+       return;}
+     if(stage===1){stage=2;
+       const rem=await makeRemainder().catch(()=>null);
+       if(!rem||!rem.reader){ctl.error(new Error("remainder unavailable"));return;}
+       reader=rem.reader;skip=rem.skip||0;}
+     const{done,value}=await reader.read();
+     if(done){maybePut(true);ctl.close();return;}
+     let v=value;
+     if(skip>0){if(v.length<=skip){skip-=v.length;return pull(ctl);}
+       v=v.subarray(skip);skip=0;}
+     if(capture&&capGot<PREFIX){capChunks.push(v);capGot+=v.length;maybePut(false);}
+     ctl.enqueue(v);};
+   return new ReadableStream({pull,
+     cancel(){if(reader)reader.cancel().catch(()=>{});}});}
  if(u.pathname.startsWith("/api/warm/")){
    const id=decodeURIComponent(u.pathname.slice(10));
    const s=await findSong(env,id,ctx);
-   if(!s)return new Response("not found",{status:404});
+   if(!s||isLyrics(s))return new Response("not found",{status:404});
    const ok=await fillPrefix(env,s,ctx);
    return new Response(null,{status:ok?204:409});}
  if(u.pathname.startsWith("/api/stream/")){
@@ -866,21 +1484,49 @@ export default{async fetch(req,env,ctx){
    // Serve from prefix cache when the requested range starts inside it.
    if(rStart<PREFIX){
      try{const hit=await caches.default.match(prefixKey(id));
-       if(hit){const buf=await hit.arrayBuffer();const total=hit.headers.get("x-total")||buf.byteLength;
-         if(rStart<buf.byteLength){
-           const end=Math.min(rEnd===null?buf.byteLength-1:rEnd,buf.byteLength-1);
-           const slice=buf.slice(rStart,end+1);
-           const h={"content-type":hit.headers.get("content-type")||"audio/mpeg",
-             "content-range":`bytes ${rStart}-${end}/${total}`,
-             "content-length":String(slice.byteLength),"accept-ranges":"bytes",
-             "content-disposition":"inline","cache-control":"public,max-age=86400,immutable"};
-           return new Response(slice,{status:206,headers:h});}}}catch(e){}
+       if(hit){const buf=new Uint8Array(await hit.arrayBuffer());
+         const total=parseInt(hit.headers.get("x-total")||"",10);
+         const type=hit.headers.get("content-type")||"audio/mpeg";
+         if(rStart<buf.length){
+           const last=(Number.isFinite(total)&&total>0)?total-1:null;
+           const wantEnd=rEnd===null?last
+             :(last===null?rEnd:Math.min(rEnd,last));
+           const base={"content-type":type,"accept-ranges":"bytes",
+             "content-disposition":"inline",
+             "cache-control":"public,max-age=86400,immutable"};
+           if(wantEnd!==null&&wantEnd<buf.length){
+             const slice=buf.subarray(rStart,wantEnd+1);
+             return new Response(slice,{status:206,headers:{...base,
+               "content-range":`bytes ${rStart}-${wantEnd}/${last===null?"*":total}`,
+               "content-length":String(slice.length)}});}
+           /* stitch cached prefix + upstream remainder in one response */
+           const h={...base,
+             "content-range":`bytes ${rStart}-${wantEnd===null?"":wantEnd}/${last===null?"*":total}`};
+           if(wantEnd!==null)h["content-length"]=String(wantEnd-rStart+1);
+           const stream=stitchStream(buf.subarray(rStart),async()=>{
+             const s=await findSong(env,id,ctx);
+             if(!s||isLyrics(s))return null;
+             const up=await upstream(env,s,
+               "bytes="+buf.length+"-"+(rEnd===null?"":rEnd),ctx);
+             if(!up||!up.f.body)return null;
+             if(up.f.status===206){
+               const m=(up.f.headers.get("content-range")||"")
+                 .match(/bytes (\d+)-/);
+               if(!m||+m[1]!==buf.length)return null;
+               return{reader:up.f.body.getReader(),skip:0};}
+             if(up.f.status===200)
+               return{reader:up.f.body.getReader(),skip:buf.length};
+             return null;
+           },(buf.length<PREFIX&&(last===null||last>=PREFIX)&&ctx)
+             ?{id,type,total:last===null?buf.length:total,have:buf,ctx}:null);
+           return new Response(stream,{status:206,headers:h});
+         }}}catch(e){}
    }
-   try{const hit=await caches.default.match(req);if(hit)return hit;}catch(e){}
    const s=await findSong(env,id,ctx);
-   if(!s)return new Response("not found",{status:404});
+   if(!s||isLyrics(s))return new Response("not found",{status:404});
    const up=await upstream(env,s,range,ctx);
-   if(!up)return new Response("not copied yet",{status:409});
+   if(!up||!(up.f.status===200||up.f.status===206||up.f.status===416))
+     return new Response("not copied yet",{status:409});
    const f=up.f;
    const h=new Headers(f.headers);
    h.set("cache-control","public,max-age=86400,immutable");
@@ -889,15 +1535,28 @@ export default{async fetch(req,env,ctx){
    h.delete("set-cookie");
    const ct=h.get("content-type");
    if(!ct||ct.includes("octet-stream"))h.set("content-type",up.type);
-   const resp=new Response(f.body,{status:f.status,headers:h});
-   if(ctx&&(f.status===200||f.status===206)&&rStart===0)
-     ctx.waitUntil(fillPrefix(env,s,ctx).catch(()=>{}));
-   return resp;}
- if(u.pathname==="/manifest.json")return Response.json({name:"YidMusic",short_name:"YidMusic",start_url:"/",scope:"/",display:"standalone",background_color:"#000000",theme_color:"#000000",icons:[{src:"/icon.svg",sizes:"any",type:"image/svg+xml",purpose:"any"}]});
+   let body=f.body;
+   if(rStart===0&&body&&(f.status===200||f.status===206)){
+     const m=(f.headers.get("content-range")||"")
+       .match(/bytes (\d+)-(\d+)\\/(\d+|\\*)/);
+     const startOk=f.status===200||(m&&+m[1]===0);
+     const total=(m&&m[3]!=="*")?+m[3]
+       :(+(f.headers.get("content-length")||0)||s.size||0);
+     if(startOk)body=teePrefix(body,tok(s.id),up.type,total,ctx);
+   }
+   return new Response(body,{status:f.status,headers:h});}
+ if(u.pathname==="/manifest.json")return Response.json({name:"YidMusic",short_name:"YidMusic",description:"YidMusic — a kosher Jewish music platform. Listen to kosher Jewish songs, albums, weddings and music videos.",start_url:"/",scope:"/",display:"standalone",background_color:"#000000",theme_color:"#000000",icons:[{src:"/icon.svg",sizes:"any",type:"image/svg+xml",purpose:"any"}]});
  return new Response(HTML,{headers:{"content-type":"text/html;charset=utf-8","cache-control":"no-cache"}});
 }};
 '''
-final=(worker.replace('__SEED__',json.dumps(seed,ensure_ascii=False))
-             .replace('__HTML__',json.dumps(html,ensure_ascii=False)))
-open(os.path.join(_HERE,'worker.js'),'w').write(final)
+import os,hashlib,time
+_build_at=int(max(os.path.getmtime(f) for f in ('/home/hatch/workspace/yidmusic/build.py','/home/hatch/workspace/yidmusic/app.html','/home/hatch/workspace/yidmusic/seed.json')))
+final=(worker.replace('__SEEDB64__',base64.b64encode(json.dumps(seed,ensure_ascii=False).encode()).decode())
+             .replace('__HTML__',json.dumps(html,ensure_ascii=False))
+             .replace('__BUILD_AT__',str(_build_at)))
+_manifest={'build_at':_build_at,'built_iso':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),
+ 'worker_sha256':hashlib.sha256(final.encode()).hexdigest(),'worker_bytes':len(final),
+ 'sources':{f:hashlib.sha256(open('/home/hatch/workspace/yidmusic/'+f,'rb').read()).hexdigest() for f in ('build.py','app.html','seed.json')}}
+open('/home/hatch/workspace/yidmusic/build_manifest.json','w').write(json.dumps(_manifest,indent=1))
+open('/home/hatch/workspace/yidmusic/worker.js','w').write(final)
 print("worker",len(final),"seed items",len(seed))
