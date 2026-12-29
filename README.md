@@ -453,3 +453,21 @@ Worker redeployed with new PREVIEW list, secrets preserved, no KV.
   music still playing. Live: stream 206, cover/artist-img 200 JPEG,
   lyrics clean, status 2056 songs, SW v19. Phone proof still his:
   close/reopen once, play a song, refresh.
+
+## 2026-12-29 00:08 EST — every place only what belongs (SW v20, deployed)
+Owner: at Weddings see only weddings, nothing else; every place holds only
+what belongs there. Leaks found+fixed: isWedding used title/text regex, so
+8 wedding-TITLED singles (e.g. די חתונה נאכט) sat in Weddings as fake
+1-track weddings — now isWedding = real wedding flag only. MusicOnTime zip
+albums now flagged wedding too (were singles), grp unique per source.
+Songs places (Library Songs, Explore All songs, Charts Top songs, artist
+Songs/Top, Search Songs + All's Songs section, genre search) = audio
+singles only; New releases/Quick picks/moods/mixes/Because/Forgotten/
+Listen again/Just added = playable singles, no weddings/promos; Videos/
+Samples/Recommended/Trending = working music videos, no weddings/promos;
+Albums = audio singles, real artist; Related/Radio/default queue never
+cross the wedding/single line (wedding track queues its own wedding).
+Verified live: SW v20, status 2056, /api/songs 2070 rising, wedding tracks
+63 in exactly 3 weddings (37/14/12, zero singletons), singles 2007
+(1649 audio / 358 video), copier still copying weddings. Phone proof:
+close/reopen once for SW v20.
