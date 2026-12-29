@@ -186,7 +186,7 @@ async function saveIndex(env,data){
 }
 
 const ICON=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="110" fill="#000"/><circle cx="256" cy="256" r="150" fill="#ff0033"/><path d="M215 175v162l135-81z" fill="#fff"/></svg>`;
-const SW=`const C="yidmusic-shell-v20";self.addEventListener("install",e=>{self.skipWaiting()});
+const SW=`const C="yidmusic-shell-v21";self.addEventListener("install",e=>{self.skipWaiting()});
 self.addEventListener("activate",e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k.startsWith("yidmusic-shell")&&k!==C).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
 self.addEventListener("fetch",e=>{const u=new URL(e.request.url);
  if(e.request.method!=="GET")return;
@@ -259,13 +259,13 @@ export default{async fetch(req,env,ctx){
      kind:x.kind,date:x.date,added:x.added||null,playable:true,
      w:(String(x.id).startsWith("Weddingstodownload/")||/^MusicOnTime\/\d+-\d+$/.test(String(x.id)))?1:undefined,
      grp:(String(x.id).match(/^(.+\/\d+)-\d+$/)||[])[1]?tok("zip|"+String(x.id).match(/^(.+\/\d+)-\d+$/)[1]):undefined,
-     cover:"/api/cover/"+tok(x.id)+"?v=4",
+     cover:"/api/cover/"+tok(x.id)+"?v=5",
      text:cleanText(x.text)}));
    const etag='"'+list.length+'-'+(list[0]?list[0].id:'')+'"';
    if(req.headers.get("if-none-match")===etag)return new Response(null,{status:304,headers:{etag,"cache-control":"no-store"}});
    return Response.json(list,{headers:{etag,"cache-control":"no-store"}});}
  if(u.pathname==="/api/artists"){const m=new Map();for(const s of (await idx(env,false,ctx)).filter(x=>x.video||x.file_id))for(const a of (s.artists&&s.artists.length?s.artists:['YidMusic'])){if(!m.has(a))m.set(a,[]);m.get(a).push(s)}
-   const out=[...m.entries()].map(([name,list])=>({name:noLinks(name)||"YidMusic",count:list.length,cover:"/api/cover/"+tok((list.find(s=>s.cover_file_id)||list[0]).id)+"?v=4",songs:[...list].sort(byDate).map(s=>tok(s.id))})).sort((x,y)=>y.count-x.count);
+   const out=[...m.entries()].map(([name,list])=>({name:noLinks(name)||"YidMusic",count:list.length,cover:"/api/cover/"+tok((list.find(s=>s.cover_file_id)||list[0]).id)+"?v=5",songs:[...list].sort(byDate).map(s=>tok(s.id))})).sort((x,y)=>y.count-x.count);
    return Response.json(out,{headers:{"cache-control":"public,max-age=300"}});}
  if(u.pathname==="/api/status"){const s=(await idx(env,false,ctx)).filter(x=>(x.video||x.file_id)&&!String(x.id).startsWith("linkstogo/"));return Response.json({ok:true,songs:s.length,playable:s.length,artists:new Set(s.flatMap(x=>x.artists&&x.artists.length?x.artists:['YidMusic'])).size,bot:!!env.BOT_TOKEN,vault:!!env.CHANNEL_ID,storage:"yidmusic",kv:false,auto:true,autoChecked:AUTO.checked,autoFound:AUTO.items?AUTO.items.length:0,newest:s.length?[...s].sort(byDate)[0].date:null},{headers:{"cache-control":"no-store"}});}
  if(u.pathname==="/api/refresh"){const s=(await idx(env,true,ctx)).filter(x=>x.video||x.file_id);
