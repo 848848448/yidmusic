@@ -186,7 +186,7 @@ async function saveIndex(env,data){
 }
 
 const ICON=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="110" fill="#000"/><circle cx="256" cy="256" r="150" fill="#ff0033"/><path d="M215 175v162l135-81z" fill="#fff"/></svg>`;
-const SW=`const C="yidmusic-shell-v23";self.addEventListener("install",e=>{self.skipWaiting()});
+const SW=`const C="yidmusic-shell-v24";self.addEventListener("install",e=>{self.skipWaiting()});
 self.addEventListener("activate",e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k.startsWith("yidmusic-shell")&&k!==C).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
 self.addEventListener("fetch",e=>{const u=new URL(e.request.url);
  if(e.request.method!=="GET")return;
@@ -223,7 +223,12 @@ function coverSVG(song,id){
    auth + status (counts only, for the watchdog) answers 401. Internal
    scripts (copier/dedupe) pass x-secret and keep working. */
 const AUTH_ID="__auth__";
-const OWNER_EMAILS=["yeshiva315@gmail.com","avrumy5872877@gmail.com","avrumy500@gmail.com"];
+/* ONLY this email is admin (owner order 2026-12-29). Role is derived
+   from the email on every request, so a stored role, being the first
+   account, or any other email can never make anyone else admin. */
+const ADMIN_EMAIL="avrumy5872877@gmail.com";
+const isAdminEmail=e=>String(e||"").trim().toLowerCase()===ADMIN_EMAIL;
+const roleOf=u=>isAdminEmail(u&&u.email)?"admin":"user";
 const b64u=buf=>btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
 const ub64u=s=>{s=String(s).replace(/-/g,"+").replace(/_/g,"/");while(s.length%4)s+="=";
  return Uint8Array.from(atob(s),c=>c.charCodeAt(0));};
@@ -252,6 +257,8 @@ async function saveAuth(env,mutate){
  if(i<0){cur.push({id:AUTH_ID,auth:{users:[],settings:{allowSignup:true,maintenance:false}}});i=cur.length-1;}
  const auth=JSON.parse(JSON.stringify(cur[i].auth||{users:[],settings:{}}));
  const out=await mutate(auth);
+ for(const x of auth.users||[])x.role=roleOf(x);
+ for(const x of auth.users||[])x.role=roleOf(x);
  cur[i]={id:AUTH_ID,auth};
  await saveIndex(env,cur);
  return out;}
@@ -269,9 +276,11 @@ async function currentUser(env,req,ctx){
      force one fresh pinned read before rejecting the session */
     auth=authOf(await idx(env,true,ctx));
     user=auth.users.find(x=>x.id===d.uid);}
+  if(user)user.role=roleOf(user);
+  if(user)user.role=roleOf(user);
   return (user&&!user.disabled)?{user,auth}:null;
  }catch(e){return null;}}
-const pubUser=u=>u?{id:u.id,name:u.name,email:u.email,role:u.role||"user",
+const pubUser=u=>u?{id:u.id,name:u.name,email:u.email,role:roleOf(u),
  photo:u.photo||null,google:!!u.googleId}:null;
 /* who is online now: app heartbeats every 30s; presence kept in worker
    memory + Cache API (per colo, no KV/D1), online = seen in last 2 min */
@@ -352,6 +361,60 @@ $("#f").onsubmit=async e=>{e.preventDefault();showErr("");
   $("#goBtn").textContent=mode==="in"?"Sign in":"Create account";}};
 </script></body></html>`;
 
+/* ---------- real numbers: one definition for every count ----------
+   songs = audio singles; videos = music-video singles; weddings =
+   distinct wedding groups (never their tracks); albums = distinct
+   album groups shown (never their tracks); artists = real singers. */
+const PROMO_RE=/discount|% off|\bsale\b|promo|tickets|festival|\bnews\b|election|protest|police|gaza|trump|mayor|food for thought|chanukah discount/i;
+const ALIAS={"Avraham Fried":"אברהם פריעד","Zanvil Weinberger":"זיינוויל וויינבערגער",
+ "Moshe Klein":"משה קליין","Levy Falkowitz":"לוי פאלקאוויטש","Motti Steinmetz":"מאטי שטיינמענץ",
+ "Mordechai Werdyger":"מרדכי ווערדיגער","Lipa Schmeltzer":"ליפא שמעלצער","Beri Weber":"בערי וועבער",
+ "Shloime Gertner":"שלומי גערטנער","Dudi Kalish":"דודי קאליש","Avrumi Kalish":"אברמי קאליש",
+ "Michoel Schnitzler":"מיכאל שניצלער","Yoeli Klein":"יואלי קליין","Shmueli Ungar":"שמואלי אונגאר",
+ "Levy Falkowitz Meilech Braunstein The Shira":"לוי פאלקאוויטש"};
+/* same singer parsing as app.html clean(), so server and phone agree */
+function cleanArtists(x){
+ let t=noLinks(String(x.title||"").replace(/🎧/g," ").replace(/📝.*$/s,"").replace(/Credit:.*$/s,""));
+ let a="";
+ const mm=String(x.text||"").match(/🎙\s*#?([^\s💿📀✍🎧]+(?:_[^\s💿📀✍🎧]+)*)/);
+ if(t.includes("•")){const p=t.split("•");a=p.slice(1).join("•").trim();t=p[0].trim();}
+ if(mm&&!a)a=mm[1].replace(/_/g," ");
+ let arts=(x.artists&&x.artists.length?x.artists:[a||"YidMusic"])
+  .flatMap(v=>String(v).replace(/_/g," ").split(/\s+(?:&|ft\.?|feat\.?|~|x)\s+/i))
+  .map(v=>v.trim().replace(/^הרב\s+/,"")).filter(Boolean).map(v=>ALIAS[v]||v);
+ arts=[...new Set(arts.map(noLinks).filter(Boolean))];
+ if(!arts.length)arts=["YidMusic"];
+ if(arts.length===1&&arts[0]==="YidMusic"&&!a&&t.includes(" - ")){
+  const p=t.split(" - "),last=p[p.length-1].trim();
+  if(last&&last.length>2&&last.length<45&&!/\d{4}|wedding|חתונה/i.test(last))arts=[last];}
+ return arts;}
+const isWedItem=x=>String(x.id).startsWith("Weddingstodownload/")||
+ /^MusicOnTime\/\d+-\d+$/.test(String(x.id));
+function wedKey(x,arts){
+ const m=String(x.id).match(/^(.+\/\d+)-\d+$/);
+ if(m)return "zip|"+m[1];
+ return (arts&&arts[0]||"YidMusic")+"|"+String(x.date||"").slice(0,10);}
+function realCounts(list){
+ const items=list.filter(x=>(x.video||x.file_id)&&!String(x.id).startsWith("linkstogo/"));
+ let songs=0,videos=0,otherVideos=0,weddingTracks=0;
+ const wed=new Set(),artists=new Set(),alb=new Map();
+ for(const x of items){
+  const arts=cleanArtists({title:cleanTitle(x.title),text:cleanText(x.text),artists:x.artists});
+  for(const a of arts)if(a!=="YidMusic")artists.add(a);
+  if(isWedItem(x)){weddingTracks++;wed.add(wedKey(x,arts));continue;}
+  if(x.kind==="video"){
+   if(arts[0]!=="YidMusic"&&!PROMO_RE.test(cleanTitle(x.title)))videos++;
+   else otherVideos++;
+   continue;}
+  songs++;
+  if(arts[0]!=="YidMusic"){
+   const y=x.date?new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",year:"numeric"}).format(new Date(x.date)):"";
+   const k=arts[0]+"|"+y;alb.set(k,(alb.get(k)||0)+1);}}
+ let albums=0;for(const n of alb.values())if(n>=3)albums++;
+ return{total:items.length,playable:items.length,songs,videos,otherVideos,
+  weddings:wed.size,weddingTracks,albums,artists:artists.size,
+  newest:items.length?[...items].sort((a,b)=>(Date.parse(b.date)||0)-(Date.parse(a.date)||0))[0].date:null};}
+
 export default{async fetch(req,env,ctx){
  const u=new URL(req.url);
 
@@ -367,7 +430,7 @@ export default{async fetch(req,env,ctx){
        return Response.json({error:"sign in required"},{status:401,headers:{"cache-control":"no-store"}});
      return new Response(LOGIN_HTML,{headers:{"content-type":"text/html;charset=utf-8","cache-control":"no-store"}});}
    const st=me.auth.settings||{};
-   if(st.maintenance&&me.user.role!=="admin"&&u.pathname!=="/api/auth/me")
+   if(st.maintenance&&!isAdminEmail(me.user.email)&&u.pathname!=="/api/auth/me")
      return Response.json({error:"YidMusic is closed for a short time. Please try again later."},
       {status:503,headers:{"cache-control":"no-store"}});
  }
@@ -398,11 +461,11 @@ export default{async fetch(req,env,ctx){
        let made=null,err=null;
        await saveAuth(env,auth=>{
          if(auth.users.some(x=>x.email===email)){err="This email already has an account. Sign in instead.";return;}
-         if((auth.settings||{}).allowSignup===false&&auth.users.length){
+         if((auth.settings||{}).allowSignup===false&&!isAdminEmail(email)){
            err="New accounts are closed right now.";return;}
          made={id:"u"+Date.now().toString(36)+Math.random().toString(36).slice(2,8),
            name,email,salt:hp.salt,hash:hp.hash,created:Date.now(),lastLogin:Date.now(),
-           role:(!auth.users.length||OWNER_EMAILS.includes(email))?"admin":"user"};
+           role:isAdminEmail(email)?"admin":"user"};
          auth.users.push(made);});
        if(err)return json({error:err},400);
        return json({ok:true,user:pubUser(made)},200,
@@ -449,11 +512,11 @@ export default{async fetch(req,env,ctx){
        await saveAuth(env,auth=>{
          let x=auth.users.find(y=>y.email===email);
          if(!x){
-           if((auth.settings||{}).allowSignup===false&&auth.users.length){
+           if((auth.settings||{}).allowSignup===false&&!isAdminEmail(email)){
              err="closed";return;}
            x={id:"u"+Date.now().toString(36)+Math.random().toString(36).slice(2,8),
              name:gu.name||email.split("@")[0],email,created:Date.now(),
-             role:(!auth.users.length||OWNER_EMAILS.includes(email))?"admin":"user"};
+             role:isAdminEmail(email)?"admin":"user"};
            auth.users.push(x);}
          x.googleId=gu.sub;x.photo=gu.picture||x.photo||null;
          if(gu.name)x.name=gu.name;x.lastLogin=Date.now();made=x;});
@@ -474,7 +537,7 @@ export default{async fetch(req,env,ctx){
        if(x){x.data=body;x.dataAt=Date.now();}});
      return json({ok:true});}
    if(u.pathname.startsWith("/api/admin/")){
-     if(cur.user.role!=="admin")return json({error:"admin only"},403);
+     if(!isAdminEmail(cur.user.email))return json({error:"admin only"},403);
      if(u.pathname==="/api/admin/stats"){
        const list=await idx(env,false,ctx);
        const songs=list.filter(x=>(x.video||x.file_id)&&!String(x.id).startsWith("linkstogo/"));
@@ -483,7 +546,7 @@ export default{async fetch(req,env,ctx){
        return json({settings:auth.settings||{},
          google:!!(env.GOOGLE_CLIENT_ID&&env.GOOGLE_CLIENT_SECRET),
          users:{total:users.length,
-           admins:users.filter(x=>x.role==="admin").length,
+           admins:users.filter(x=>isAdminEmail(x.email)).length,
            disabled:users.filter(x=>x.disabled).length,
            google:users.filter(x=>x.googleId).length,
            password:users.filter(x=>x.hash).length,
@@ -493,20 +556,11 @@ export default{async fetch(req,env,ctx){
            onlineNow:online.length},
          online,
          people:[...users].sort((x,y)=>(y.created||0)-(x.created||0)).map(x=>({
-           id:x.id,name:x.name,email:x.email,role:x.role||"user",
+           id:x.id,name:x.name,email:x.email,role:roleOf(x),
            disabled:!!x.disabled,google:!!x.googleId,created:x.created||null,
            lastLogin:x.lastLogin||null,
            online:online.some(o=>o.id===x.id)})),
-         music:{songs:songs.length,
-           audio:songs.filter(x=>x.kind!=="video").length,
-           videos:songs.filter(x=>x.kind==="video").length,
-           weddings:new Set(songs.filter(x=>String(x.id).startsWith("Weddingstodownload/")||
-             /^MusicOnTime\/\d+-\d+$/.test(String(x.id)))
-             .map(x=>(String(x.id).match(/^(.+\/\d+)-\d+$/)||[])[1]||x.id)).size,
-           weddingTracks:songs.filter(x=>String(x.id).startsWith("Weddingstodownload/")||
-             /^MusicOnTime\/\d+-\d+$/.test(String(x.id))).length,
-           artists:new Set(songs.flatMap(x=>x.artists&&x.artists.length?x.artists:["YidMusic"])).size,
-           newest:songs.length?[...songs].sort((x,y)=>(Date.parse(y.date)||0)-(Date.parse(x.date)||0))[0].date:null}});}
+         music:realCounts(list)});}
      if(u.pathname==="/api/admin/settings"&&req.method==="POST"){
        const body=await req.json().catch(()=>({}));
        const settings=await saveAuth(env,auth=>{
@@ -524,10 +578,8 @@ export default{async fetch(req,env,ctx){
          if(body.action==="delete"){
            if(x.id===cur.user.id){err="You cannot delete yourself.";return;}
            auth.users=auth.users.filter(y=>y.id!==x.id);return;}
-         if(body.action==="admin")x.role="admin";
-         else if(body.action==="user"){
-           if(x.id===cur.user.id){err="You cannot remove your own admin.";return;}
-           x.role="user";}
+         if(body.action==="admin"||body.action==="user"){
+           err="Only "+ADMIN_EMAIL+" is admin.";return;}
          else if(body.action==="disable")x.disabled=true;
          else if(body.action==="enable")x.disabled=false;});
        if(err)return json({error:err},400);
@@ -584,12 +636,27 @@ export default{async fetch(req,env,ctx){
    const etag='"'+list.length+'-'+(list[0]?list[0].id:'')+'"';
    if(req.headers.get("if-none-match")===etag)return new Response(null,{status:304,headers:{etag,"cache-control":"private,no-cache"}});
    return Response.json(list,{headers:{etag,"cache-control":"private,no-cache"}});}
- if(u.pathname==="/api/artists"){const m=new Map();for(const s of (await idx(env,false,ctx)).filter(x=>x.video||x.file_id))for(const a of (s.artists&&s.artists.length?s.artists:['YidMusic'])){if(!m.has(a))m.set(a,[]);m.get(a).push(s)}
-   const out=[...m.entries()].map(([name,list])=>({name:noLinks(name)||"YidMusic",count:list.length,cover:"/api/cover/"+tok((list.find(s=>s.cover_file_id)||list[0]).id)+"?v=5",songs:[...list].sort(byDate).map(s=>tok(s.id))})).sort((x,y)=>y.count-x.count);
+ if(u.pathname==="/api/artists"){const m=new Map();
+   for(const s of (await idx(env,false,ctx)).filter(x=>(x.video||x.file_id)&&!String(x.id).startsWith("linkstogo/")))
+    for(const a of cleanArtists({title:cleanTitle(s.title),text:cleanText(s.text),artists:s.artists})){if(a==="YidMusic")continue;if(!m.has(a))m.set(a,[]);m.get(a).push(s)}
+   const out=[...m.entries()].map(([name,list])=>{
+     const sg=list.filter(s=>!isWedItem(s)&&s.kind!=="video");
+     const vd=list.filter(s=>!isWedItem(s)&&s.kind==="video"&&!PROMO_RE.test(cleanTitle(s.title)));
+     const wt=list.filter(isWedItem);
+     return{name,count:sg.length,songsCount:sg.length,videos:vd.length,
+      weddings:new Set(wt.map(s=>wedKey(s,cleanArtists({title:cleanTitle(s.title),text:cleanText(s.text),artists:s.artists})))).size,weddingTracks:wt.length,
+      total:list.length,
+      cover:"/api/cover/"+tok((list.find(s=>s.cover_file_id)||list[0]).id)+"?v=5",
+      songs:[...list].sort(byDate).map(s=>tok(s.id))};})
+    .sort((x,y)=>y.count-x.count||y.total-x.total);
    return Response.json(out,{headers:{"cache-control":"public,max-age=300"}});}
- if(u.pathname==="/api/status"){const s=(await idx(env,false,ctx)).filter(x=>(x.video||x.file_id)&&!String(x.id).startsWith("linkstogo/"));return Response.json({ok:true,songs:s.length,playable:s.length,artists:new Set(s.flatMap(x=>x.artists&&x.artists.length?x.artists:['YidMusic'])).size,bot:!!env.BOT_TOKEN,vault:!!env.CHANNEL_ID,storage:"yidmusic",kv:false,auto:true,autoChecked:AUTO.checked,autoFound:AUTO.items?AUTO.items.length:0,newest:s.length?[...s].sort(byDate)[0].date:null},{headers:{"cache-control":"no-store"}});}
- if(u.pathname==="/api/refresh"){const s=(await idx(env,true,ctx)).filter(x=>x.video||x.file_id);
-   return Response.json({ok:true,checked:AUTO.checked,found:AUTO.items?AUTO.items.length:0,songs:s.length,newest:s.length?[...s].sort(byDate)[0].date:null},{headers:{"cache-control":"no-store"}});}
+ if(u.pathname==="/api/status"){const c=realCounts(await idx(env,false,ctx));
+   return Response.json({ok:true,...c,bot:!!env.BOT_TOKEN,vault:!!env.CHANNEL_ID,
+    storage:"yidmusic",kv:false,auto:true,autoChecked:AUTO.checked,
+    autoFound:AUTO.items?AUTO.items.length:0},{headers:{"cache-control":"no-store"}});}
+ if(u.pathname==="/api/refresh"){const c=realCounts(await idx(env,true,ctx));
+   return Response.json({ok:true,checked:AUTO.checked,found:AUTO.items?AUTO.items.length:0,...c},
+    {headers:{"cache-control":"no-store"}});}
  if(u.pathname==="/api/ingest"&&req.method==="POST"){
    if(!env.INGEST_SECRET||req.headers.get("x-secret")!==env.INGEST_SECRET)return new Response("no",{status:401});
    if(!env.BOT_TOKEN||!env.CHANNEL_ID)return new Response("vault not configured",{status:503});

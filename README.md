@@ -557,3 +557,46 @@ explore/library render 7ms, 6 bottom-scrolls appended 20 rows each
 Deployed dispatch (yeshiva315 proxy), SW v23 live, status 2070,
 stream 206, copier/dedupe/supervisor still running. Phone proof his:
 close/reopen once for SW v23, scroll down/up.
+
+## 2026-12-29 — real numbers everywhere + only one admin (SW v24, deployed)
+Owner: real numbers for every thing; only avrumy5872877@gmail.com is the
+admin; at Weddings show how many WEDDINGS, not each track as a wedding;
+same for albums and everything.
+- One canonical count definition, client and server identical (server
+  counts from exactly what /api/songs sends, album year in
+  America/New_York, so phone and Admin agree): songs = audio singles,
+  videos = music-video singles (real singer, not promo), otherVideos =
+  hidden non-music videos, weddings = distinct wedding groups (zip
+  group, else singer+day), weddingTracks = tracks inside them, albums =
+  distinct album groups shown (singer+year, >=3 songs), artists = real
+  singers ("YidMusic" placeholder excluded). Disjoint: songs + videos +
+  otherVideos + weddingTracks = total.
+- Live at deploy: total 2070 = songs 1649 + music videos 196 + other
+  videos 162 + wedding tracks 63; weddings 3, albums 119, artists 1155.
+  Before: status/admin said "songs 2070, artists 1136" (everything
+  counted as songs, placeholder counted as a singer, no albums count).
+- Every visible number fixed: Home/Explore/Library/Search section
+  counts, artist cards/pages (songs/videos/weddings/albums separately,
+  never folded into "songs"), Library header + About (counts line),
+  playlists/liked/downloads/history (only items really here), queue
+  (tracks), mood cards, Admin tiles (Songs/Music videos/Weddings/
+  Albums/Artists/Wedding tracks/Other videos/Everything).
+  /api/status and /api/refresh now return the real breakdown (songs is
+  real songs; total/playable is everything). /api/artists count = his
+  songs, with videos/weddings/weddingTracks/total separate.
+- Admin: ADMIN_EMAIL=avrumy5872877@gmail.com only. Role is derived from
+  the email on every request (pubUser/currentUser/admin endpoints/
+  maintenance), stored roles are normalized on every auth save, first
+  account and the other owner emails (yeshiva315/avrumy500) no longer
+  grant admin, make/remove-admin is gone from the UI and refused by the
+  server ("Only avrumy5872877@gmail.com is admin"). The disabled test
+  account is therefore no longer admin. He can sign up even if new
+  sign-ups are closed. Admins stat can only ever be 0 or 1.
+- Proof: worker + 5 app scripts node --check clean; deploy 200,
+  secrets preserved (bot/vault true, kv:false); both URLs status agree
+  on the breakdown above; SW v24 live; unauth /api/songs and
+  /api/admin/stats 401; served app has counts helpers, no "Make admin";
+  dedupe run_once clean (2070 items, 0 dup groups); copier/dedupe/
+  supervisor still running, weddings still copying. Phone proof his:
+  close/reopen once for SW v24, sign in with avrumy5872877@gmail.com
+  (Admin settings appears; any other email gets no Admin).
