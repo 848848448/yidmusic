@@ -186,7 +186,7 @@ async function saveIndex(env,data){
 }
 
 const ICON=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="110" fill="#000"/><circle cx="256" cy="256" r="150" fill="#ff0033"/><path d="M215 175v162l135-81z" fill="#fff"/></svg>`;
-const SW=`const C="yidmusic-shell-v24";self.addEventListener("install",e=>{self.skipWaiting()});
+const SW=`const C="yidmusic-shell-v27";self.addEventListener("install",e=>{self.skipWaiting()});
 self.addEventListener("activate",e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k.startsWith("yidmusic-shell")&&k!==C).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
 self.addEventListener("fetch",e=>{const u=new URL(e.request.url);
  if(e.request.method!=="GET")return;
@@ -208,9 +208,7 @@ function coverSVG(song,id){
  <rect width="640" height="640" fill="url(#g)"/>
  <circle cx="500" cy="120" r="210" fill="rgba(255,255,255,.14)"/><circle cx="90" cy="560" r="170" fill="rgba(0,0,0,.22)"/>
  <path d="M300 150v210.6a62 62 0 1 0 30 53.4V235h70v-85z" fill="rgba(255,255,255,.92)"/>
- <text x="48" y="520" font-family="Arial,sans-serif" font-size="54" font-weight="700" fill="#fff">${escX(title.slice(0,26))}</text>
- <text x="48" y="578" font-family="Arial,sans-serif" font-size="36" fill="rgba(255,255,255,.85)">${escX(artist.slice(0,30))}</text>
- <text x="540" y="600" font-family="Arial,sans-serif" font-size="64" font-weight="700" fill="rgba(255,255,255,.35)" text-anchor="middle">${initial}</text>
+ <text x="320" y="590" font-family="Arial,sans-serif" font-size="72" font-weight="700" fill="rgba(255,255,255,.4)" text-anchor="middle">${initial}</text>
  </svg>`;
 }
 
@@ -257,8 +255,8 @@ async function saveAuth(env,mutate){
  if(i<0){cur.push({id:AUTH_ID,auth:{users:[],settings:{allowSignup:true,maintenance:false}}});i=cur.length-1;}
  const auth=JSON.parse(JSON.stringify(cur[i].auth||{users:[],settings:{}}));
  const out=await mutate(auth);
- for(const x of auth.users||[])x.role=roleOf(x);
- for(const x of auth.users||[])x.role=roleOf(x);
+ auth.users=(auth.users||[]).filter(x=>String(x.email||"").toLowerCase()!=="test@yidmusic.test");
+ for(const x of auth.users)x.role=roleOf(x);
  cur[i]={id:AUTH_ID,auth};
  await saveIndex(env,cur);
  return out;}
@@ -442,7 +440,7 @@ export default{async fetch(req,env,ctx){
      const auth=cur?cur.auth:authOf(await idx(env,false,ctx));
      return json({user:pubUser(cur&&cur.user),
        data:cur?(cur.user.data||null):null,
-       google:!!(env.GOOGLE_CLIENT_ID&&env.GOOGLE_CLIENT_SECRET),
+       google:!!env.GOOGLE_CLIENT_ID,
        allowSignup:(auth.settings||{}).allowSignup!==false||!auth.users.length});}
    if(u.pathname==="/api/auth/signout"&&req.method==="POST"){
      const cur=await currentUser(env,req,ctx);
@@ -491,6 +489,30 @@ export default{async fetch(req,env,ctx){
        "&state="+state+"&prompt=select_account";
      return new Response(null,{status:302,headers:{location:g,
        "set-cookie":"ym_gstate="+state+"; Path=/api/auth; Max-Age=600; HttpOnly; Secure; SameSite=Lax"}});}
+   if(u.pathname==="/api/auth/google-idtoken"&&req.method==="POST"){
+     /* Google One Tap / Sign in with Google: browser sends the ID token,
+        we verify it with Google and check it was issued for OUR client ID.
+        Needs only GOOGLE_CLIENT_ID set on the worker (no secret). */
+     if(!env.GOOGLE_CLIENT_ID)return json({error:"Google sign-in is not set up yet"},503);
+     const body=await req.json().catch(()=>({}));
+     const cred=String(body.credential||"");if(!cred)return json({error:"no credential"},400);
+     const tr=await fetch("https://oauth2.googleapis.com/tokeninfo?id_token="+encodeURIComponent(cred));
+     const gu=await tr.json().catch(()=>({}));
+     if(!tr.ok||gu.aud!==env.GOOGLE_CLIENT_ID||!gu.email||gu.email_verified!=="true")
+       return json({error:"Google sign-in failed"},401);
+     let made=null,err=null;
+     await saveAuth(env,async auth=>{
+       auth.settings=auth.settings||{};
+       let x=auth.users.find(y=>y.googleId===gu.sub||y.email===gu.email.toLowerCase());
+       if(!x){if(auth.settings.allowSignup===false&&!isAdminEmail(gu.email)){err="New sign-ups are closed";return;}
+         x={id:"u"+Date.now().toString(36)+Math.random().toString(36).slice(2,8),
+            name:gu.name||gu.email.split("@")[0],email:gu.email.toLowerCase(),
+            created:Date.now(),lastLogin:Date.now()};auth.users.push(x);}
+       if(x.disabled){err="This account is closed";return;}
+       x.googleId=gu.sub;x.photo=gu.picture||x.photo||null;x.lastLogin=Date.now();made=x;});
+     if(err||!made)return json({error:err||"Google sign-in failed"},400);
+     return new Response(JSON.stringify({ok:true,user:pubUser(made)}),
+       {headers:{"content-type":"application/json","set-cookie":await sessionCookie(env,made)}});}
    if(u.pathname==="/api/auth/google/callback"){
      const code=u.searchParams.get("code"),state=u.searchParams.get("state");
      const cm=(req.headers.get("cookie")||"").match(/ym_gstate=([^;]+)/);
@@ -544,7 +566,7 @@ export default{async fetch(req,env,ctx){
        const auth=authOf(list),users=auth.users,now=Date.now();
        const online=await presenceList();
        return json({settings:auth.settings||{},
-         google:!!(env.GOOGLE_CLIENT_ID&&env.GOOGLE_CLIENT_SECRET),
+         google:!!env.GOOGLE_CLIENT_ID,
          users:{total:users.length,
            admins:users.filter(x=>isAdminEmail(x.email)).length,
            disabled:users.filter(x=>x.disabled).length,
@@ -598,6 +620,10 @@ export default{async fetch(req,env,ctx){
      if(path){const f=await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${path}`);
        if(f.ok){const resp=new Response(f.body,{headers:{"content-type":"image/jpeg","cache-control":"public,max-age=604800,immutable"}});
          if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));return resp;}}}
+   if(song&&song.artist_img&&/^https:\/\//.test(song.artist_img)){
+     try{const f=await fetch(song.artist_img);
+       if(f.ok){const resp=new Response(f.body,{headers:{"content-type":f.headers.get("content-type")||"image/jpeg","cache-control":"public,max-age=604800,immutable"}});
+         if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));return resp;}}catch(e){}}
    if(song&&song.cover&&/^https:\/\//.test(song.cover)&&!String(song.cover).includes("emoji")){
      try{const f=await fetch(song.cover);
        if(f.ok){const resp=new Response(f.body,{headers:{"content-type":f.headers.get("content-type")||"image/jpeg","cache-control":"public,max-age=604800,immutable"}});
@@ -620,18 +646,21 @@ export default{async fetch(req,env,ctx){
    return Response.json({text:cleanText(song.text)},{headers:{"cache-control":"public,max-age=3600"}});}
  function byTok(list,id){if(TOKMAP.data!==list)TOKMAP={data:list,map:new Map(list.map(x=>[tok(x.id),x]))};return TOKMAP.map.get(id);}
  async function findSong(env,id,ctx){let list=await idx(env,false,ctx);
-  let s=list.find(x=>x.id===id&&x.id!==AUTH_ID)||byTok(list,id);
-  if(!s){list=await idx(env,true,ctx);s=list.find(x=>x.id===id)||byTok(list,id);}return s;}
+  const pick=l=>{const real=byTok(l,id);if(real&&(real.file_id||real.video))return real;
+    const direct=l.find(x=>x.id===id&&x.id!==AUTH_ID);
+    return (direct&&(direct.file_id||direct.video))?direct:(real||direct);};
+  let s=pick(list);
+  if(!s||!(s.file_id||s.video)){list=await idx(env,true,ctx);s=pick(list)||s;}return s;}
  const byDate=(a,b)=>((Date.parse(b.date)||0)-(Date.parse(a.date)||0))||(((b.msg_id||+String(b.id).split("/").pop()||0))-((a.msg_id||+String(a.id).split("/").pop()||0)));
  if(u.pathname==="/api/songs"){const list=[...await idx(env,false,ctx)].filter(x=>(x.video||x.file_id)&&!String(x.id).startsWith("linkstogo/")).sort(byDate)
-   .map(x=>({id:tok(x.id),title:cleanTitle(x.title),
+   .map(x=>({id:tok(x.id),rid:req.headers.get("x-secret")===env.INGEST_SECRET?x.id:undefined,duration:x.duration||null,title:cleanTitle(x.title)==="YidMusic"?"Song":cleanTitle(x.title),
      artist:noLinks(x.artist)||"YidMusic",
      artists:(x.artists&&x.artists.length?x.artists:[x.artist||"YidMusic"]).map(a=>noLinks(a)||"YidMusic"),
      artist_img:x.artist_img?"/api/artist-img/"+tok(x.id):null,artist_img_for:x.artist_img_for?noLinks(x.artist_img_for):null,
      kind:x.kind,date:x.date,added:x.added||null,playable:true,
      w:(String(x.id).startsWith("Weddingstodownload/")||/^MusicOnTime\/\d+-\d+$/.test(String(x.id)))?1:undefined,
      grp:(String(x.id).match(/^(.+\/\d+)-\d+$/)||[])[1]?tok("zip|"+String(x.id).match(/^(.+\/\d+)-\d+$/)[1]):undefined,
-     cover:"/api/cover/"+tok(x.id)+"?v=5",
+     cover:"/api/cover/"+tok(x.id)+"?v=6",
      text:cleanText(x.text)}));
    const etag='"'+list.length+'-'+(list[0]?list[0].id:'')+'"';
    if(req.headers.get("if-none-match")===etag)return new Response(null,{status:304,headers:{etag,"cache-control":"private,no-cache"}});
@@ -646,10 +675,25 @@ export default{async fetch(req,env,ctx){
      return{name,count:sg.length,songsCount:sg.length,videos:vd.length,
       weddings:new Set(wt.map(s=>wedKey(s,cleanArtists({title:cleanTitle(s.title),text:cleanText(s.text),artists:s.artists})))).size,weddingTracks:wt.length,
       total:list.length,
-      cover:"/api/cover/"+tok((list.find(s=>s.cover_file_id)||list[0]).id)+"?v=5",
+      cover:"/api/cover/"+tok((list.find(s=>s.cover_file_id)||list[0]).id)+"?v=6",
       songs:[...list].sort(byDate).map(s=>tok(s.id))};})
     .sort((x,y)=>y.count-x.count||y.total-x.total);
    return Response.json(out,{headers:{"cache-control":"public,max-age=300"}});}
+ if(u.pathname.startsWith("/api/debug/")){
+   if(req.headers.get("x-secret")!==env.INGEST_SECRET)return new Response("no",{status:401});
+   const id=decodeURIComponent(u.pathname.slice(11));
+   const song=await findSong(env,id,ctx);
+   if(!song)return Response.json({found:false});
+   let gf=null;
+   if(song.file_id&&env.BOT_TOKEN){const r=await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/getFile?file_id=${encodeURIComponent(song.file_id)}`);
+     const j=await r.json().catch(()=>null);gf=j&&j.ok?{ok:true,size:j.result.file_size}:j;}
+   return Response.json({found:true,id:song.id,kind:song.kind,size:song.size||null,
+     hasFileId:!!song.file_id,hasVideo:!!song.video,ourMsg:song.our_msg||null,getFile:gf});}
+ if(u.pathname==="/api/index-meta"){
+   if(req.headers.get("x-secret")!==env.INGEST_SECRET)return new Response("no",{status:401});
+   const list=await idx(env,false,ctx);
+   return Response.json(list.filter(x=>x.id!==AUTH_ID).map(x=>({id:x.id,our_msg:x.our_msg||null,
+     size:x.size||null,kind:x.kind,file_id:x.file_id||null,hasFileId:!!x.file_id,hasVideo:!!x.video})));}
  if(u.pathname==="/api/status"){const c=realCounts(await idx(env,false,ctx));
    return Response.json({ok:true,...c,bot:!!env.BOT_TOKEN,vault:!!env.CHANNEL_ID,
     storage:"yidmusic",kv:false,auto:true,autoChecked:AUTO.checked,
@@ -666,10 +710,26 @@ export default{async fetch(req,env,ctx){
    const pinned=await readPinned(env).catch(()=>null);
    const cur=[...((pinned&&pinned.data)||SEED)];const pos=new Map(cur.map((x,i)=>[x.id,i]));
    const normD=x=>String(x||"").toLowerCase().split("•")[0].replace(/\[.*?\]/g," ").replace(/[^a-z0-9\u0590-\u05ff]+/g," ").trim();
-   const dupKey=x=>{const a=normD(x.artist),t=normD(x.title);return(a&&a!=="yidmusic"&&t)?t+"|"+a:null};
+   const isWedId=id=>String(id).startsWith("Weddingstodownload/")||/^MusicOnTime\/\d+-\d+$/.test(String(id))||/-\d+$/.test(String(id));
+   const dupKey=x=>{if(isWedId(x.id))return null;const a=normD(x.artist),t=normD(x.title);
+     if(/^(chupa|meal|first dance|second dance|third dance|kumzitz|pre dance|ballad|classical|upbeat|hora|intro|track|song)\b/.test(t))return null;
+     return(a&&a!=="yidmusic"&&t)?t+"|"+a:null};
    const seenKeys=new Set(cur.map(dupKey).filter(Boolean));
-   let added=0;for(const it of items){
-   if(it.delete){const pre=String(it.id).replace(/\*$/,"");for(let i=cur.length-1;i>=0;i--)if(cur[i].id===it.id||cur[i].id.startsWith(pre))cur.splice(i,1);continue;}
+   let added=0,cleaned=0;
+   if(items.length===1&&items[0].cleanup){
+     const byToken=new Map(cur.map(x=>[tok(x.id),x]));
+     for(let i=cur.length-1;i>=0;i--){const x=cur[i];
+       if((/^s[0-9a-f]{16}$/.test(String(x.id))||!x.id)&&!x.file_id&&!x.video){
+         const real=byToken.get(x.id);
+         if(real&&real!==x){if(x.artist_img&&!real.artist_img){real.artist_img=x.artist_img;real.artist_img_for=x.artist_img_for||real.artist_img_for;}
+           if(x.artist&&x.artist!=="YidMusic"&&(!real.artist||real.artist==="YidMusic")){real.artist=x.artist;real.artists=x.artists||real.artists;}}
+         cur.splice(i,1);cleaned++;}}
+     const trimmed2=cur.sort(byDate).slice(0,50000);
+     await saveIndex(env,trimmed2);
+     return Response.json({cleaned,total:trimmed2.length,storage:"private-vault"});}
+   for(const it of items){
+   if(/^s[0-9a-f]{16}$/.test(String(it.id))&&!it.delete)continue;
+   if(it.delete){const pre=String(it.id).replace(/\*$/,"");for(let i=cur.length-1;i>=0;i--)if(cur[i].id===it.id||tok(cur[i].id)===it.id||cur[i].id.startsWith(pre))cur.splice(i,1);continue;}
    if(String(it.id).startsWith("linkstogo/"))continue;
    if(pos.has(it.id)){const old=cur[pos.get(it.id)];
      cur[pos.get(it.id)]={...old,...it,artist:it.artist||old.artist,

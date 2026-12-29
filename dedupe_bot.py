@@ -42,6 +42,9 @@ def score(s):
 
 def run_once(secret):
     songs = curl_json(WORKER + "/api/songs", secret=secret)
+    if not isinstance(songs, list):
+        print("dedupe: songs not a list", str(songs)[:120], flush=True); return 0
+    songs = [s for s in songs if not s.get("w")]  # wedding tracks are never duplicates
     groups = collections.defaultdict(list)
     for s in songs:
         k = key(s)
@@ -51,7 +54,7 @@ def run_once(secret):
         if len(lst) < 2: continue
         lst.sort(key=score, reverse=True)
         for extra in lst[1:]:
-            deletes.append({"id": extra["id"], "delete": True})
+            deletes.append({"id": extra.get("rid") or extra["id"], "delete": True})
     print(f"dedupe: songs={len(songs)} dup_groups={sum(1 for v in groups.values() if len(v)>1)} "
           f"deleting={len(deletes)}", flush=True)
     for i in range(0, len(deletes), 200):

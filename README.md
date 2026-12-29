@@ -600,3 +600,60 @@ same for albums and everything.
   supervisor still running, weddings still copying. Phone proof his:
   close/reopen once for SW v24, sign in with avrumy5872877@gmail.com
   (Admin settings appears; any other email gets no Admin).
+
+## 2026-12-29 — player/video issues + slow upload + Artists place (SW v26)
+Owner video 00:58 EST: many songs "Couldn't play", player 0:00/0:00, not
+like YouTube Music, "YidMusic" as title/singer, note-only covers with text
+overlapping, Samples old/non-music, history counted unplayed songs, test
+account in Admin. Then: why is music upload terrible slow; small x close;
+proper Artists place with all artists; Google sign-in.
+ROOT CAUSE broken songs (measured: 32/40 random streams 409): zing_match.py
+(hourly watchdog) fetched /api/songs (opaque token ids) and ingested updates
+under the TOKEN as id, creating 1,140 phantom index entries with no file_id
+that shadowed the real songs in findSong. Fix: findSong prefers the real
+playable entry; ingest rejects token-pattern ids; one-time cleanup merged
+phantom artist/photo info into real entries and deleted 1,140 phantoms
+(index 3731 -> 2591); zing_match/dedupe/forwarder now use rid (real id,
+x-secret only). After: 30/40 random streams 206, top songs all 206.
+Remaining 409s: file too big (>20MB Bot API getFile limit) and wrong
+file_id (old recover.py packed ids). repair_broken.py recaptures wrong
+file_ids via Bot API copyMessage in the vault (fast, no MTProto session);
+fix_big_videos.py now finds songs by our_msg via /api/index-meta (wedding
+zip tracks included, were skipped forever), 3 repairs at once, FIX_LIMIT=10.
+Wedding tracks were also being deduped away (every wedding has "01 Chupa"):
+ingest + forwarder + dedupe now never dedupe wedding/zip/generic titles.
+SLOW UPLOAD root causes: one track at a time (zip download ~150MB through
+proxy, then 13 sequential uploads), same album cover uploaded per track,
+existing-id check compared real ids to opaque tokens (never matched ->
+recopying), a redundant full all-sources pass every loop, dedupe deletes
+sent token ids that never matched. Fix: 4 zip tracks upload at once
+(part_size 512KB), one cover upload per album reused, rid existing check,
+loop = watch -> weddings -> new channels -> singles (no overlap pass),
+dedupe guards non-list + wedding exempt + rid deletes.
+Player like YouTube Music: Song/Video toggle in the head, cover smaller
+(min(100%-32px,340px,40dvh)) so title/artist/actions/seek/controls/tabs
+fit one screen, order cover->title->artist->Like/Dislike/Comments/Save/
+Download/Radio->seek->controls->UP NEXT/LYRICS/RELATED, small x close in
+player head and mini-player. Duration shows on loadedmetadata (throttle
+was hiding it), broken song retries once fresh before skipping, history
+only when a song really plays. No "YidMusic" title/singer (derived or
+Unknown artist, excluded from artist counts). Generated covers have NO
+text printed on them; singer photo is the cover fallback. Samples: music
+videos from 2023+ only. Test account purged from Admin on auth save.
+Artists place: Explore>Artists and Library>Artists = every artist
+(1,156) in one place, search artists, sort Most songs/A-Z/Following,
+60 at a time with More (past the old 96 cap), follow button per row.
+Google sign-in: /api/auth/google-idtoken added (ID-token verify, aud
+check) so only GOOGLE_CLIENT_ID is needed on the worker, no secret.
+STILL NOT LIVE: no Google client ID exists yet — parent/owner browser
+step: Google console OAuth client (Web) with redirect URIs
+https://yidmusic.dispatch-avrumy500.workers.dev/api/auth/google/callback
+and https://yidmusic.yeshiva315.workers.dev/api/auth/google/callback,
+then set GOOGLE_CLIENT_ID (+SECRET for the redirect flow) on the worker.
+Until then the Google button says not set up; email sign-in works, only
+avrumy5872877@gmail.com is admin. Do not claim Google works.
+Proof: worker + 5 app scripts node --check clean, deploy 200 secrets kept,
+SW v26 live, served HTML has artistsPlace/smallx, status 2083 songs /
+1156 artists / kv:false, copier+dedupe+supervisor running (one orphan
+forwarder from the restart was killed; single session again).
+Phone proof his: close/reopen once for SW v26.

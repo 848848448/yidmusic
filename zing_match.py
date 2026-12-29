@@ -89,7 +89,7 @@ if __name__ == "__main__":
                 canon.append(p)
         if img or canon != parts:
             matched_songs += 1 if img else 0
-            u = {"id": s["id"], "artist": canon[0] if canon else s.get("artist"),
+            u = {"id": s.get("rid") or s["id"], "artist": canon[0] if canon else s.get("artist"),
                  "artists": canon or parts}
             if img:
                 u["artist_img"] = img; u["artist_img_for"] = img_for; u["zing_id"] = zing_id

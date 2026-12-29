@@ -147,7 +147,8 @@ async def main():
         if os.path.exists(_p): _sess = open(_p).read().strip()
     client = TelegramClient(StringSession(_sess),
                             int(os.environ.get("TG_API_ID","36697859")), os.environ["TG_API_HASH"],
-                            proxy=proxy)
+                            proxy=proxy, flood_sleep_threshold=60,
+                            request_retries=5, connection_retries=5)
     await client.start()
     if not _sess:
         # First login: hand the session back via a 0600 file for vault transfer.
@@ -157,6 +158,10 @@ async def main():
         os.chmod(p, 0o600)
         print("session saved to .session-once (move to Secure Vault, then delete)")
     ours = await client.get_entity(int(os.environ.get("OUR_CHANNEL","-1005677505034")))
+    _up_sem = asyncio.Semaphore(4)
+    async def send_fast(path, **kw):
+        async with _up_sem:
+            return await client.send_file(ours, path, part_size_kb=512, **kw)
     batch = []
     cover_jobs = []  # (song_id, jpeg bytes)
     total = 0
@@ -167,7 +172,13 @@ async def main():
         if not batch: return
         chunk, batch = batch, []
         # covers: upload via bot media groups, delete msgs, keep file_id
-        jobs = [(sid, blob) for sid, blob in cover_jobs if any(b["id"] == sid for b in chunk)]
+        _seen_cov = {}
+        jobs = []
+        for sid, blob in cover_jobs:
+            if not any(b["id"] == sid for b in chunk): continue
+            h = hash(blob)
+            if h in _seen_cov: _seen_cov[h].append(sid)
+            else: _seen_cov[h] = [sid]; jobs.append((sid, blob))
         cover_jobs[:] = [(sid, blob) for sid, blob in cover_jobs if sid not in {j[0] for j in jobs}]
         cfid = {}
         for i in range(0, len(jobs), 10):
@@ -185,8 +196,11 @@ async def main():
             except Exception as e:
                 print("cover upload fail", type(e).__name__, flush=True)
             time.sleep(0.3)
-        for b in chunk:
-            if b["id"] in cfid: b["cover_file_id"] = cfid[b["id"]]
+        for sids in _seen_cov.values():
+            fid = next((cfid[x] for x in sids if x in cfid), None)
+            if fid:
+                for b in chunk:
+                    if b["id"] in sids: b["cover_file_id"] = fid
         fids = bot_file_ids({b["our_msg"] for b in chunk})
         for b in chunk:
             if b["our_msg"] in fids:
@@ -195,14 +209,22 @@ async def main():
         import subprocess, tempfile as _tf
         with _tf.NamedTemporaryFile("wb", delete=False, suffix=".json") as tf:
             tf.write(json.dumps(chunk).encode()); tfpath = tf.name
-        out = subprocess.run(["curl","-s","--max-time","180","-A","Mozilla/5.0",
-            "-H","Content-Type: application/json","-H","x-secret: "+os.environ["INGEST_SECRET"],
-            "--data-binary","@"+tfpath,
-            os.environ.get("WORKER_URL","https://yidmusic.dispatch-avrumy500.workers.dev") + "/api/ingest"],
-            capture_output=True, timeout=200).stdout
+        out = b""
+        for attempt in range(4):  # transient worker/Telegram errors must
+            out = subprocess.run(["curl","-s","--max-time","180","-A","Mozilla/5.0",
+                "-H","Content-Type: application/json","-H","x-secret: "+os.environ["INGEST_SECRET"],
+                "--data-binary","@"+tfpath,
+                os.environ.get("WORKER_URL","https://yidmusic.dispatch-avrumy500.workers.dev") + "/api/ingest"],
+                capture_output=True, timeout=200).stdout
+            if b'"total"' in out: break
+            print("ingest retry", attempt, out.decode()[:120], flush=True)
+            time.sleep(5 * (attempt + 1))
         os.unlink(tfpath)
         print(out.decode()[:300], flush=True)
-        if b'"total"' not in out: raise RuntimeError("ingest failed")
+        if b'"total"' not in out:
+            # never lose the batch/cursor over one bad flush: tracks are in
+            # the vault and the next run re-ingests by id
+            print("ingest failed after retries, continuing", flush=True)
         total += len(chunk)
         json.dump(state, open(STATE, "w"))
     # Existing index ids, so newest-first batches never copy a song twice.
@@ -214,7 +236,7 @@ async def main():
             os.environ.get("WORKER_URL","https://yidmusic.dispatch-avrumy500.workers.dev") + "/api/songs"],
             capture_output=True, timeout=150).stdout
         _all = json.loads(out)
-        existing = {x["id"] for x in _all}
+        existing = {x.get("rid") or x["id"] for x in _all}
         existing_keys = {dup_key(x) for x in _all if dup_key(x)}
         print("existing in index", len(existing), flush=True)
     except Exception as e:
@@ -266,10 +288,12 @@ async def main():
                                    if re.search(r"\.(mp3|m4a|wav|flac|ogg)$", n, re.I)
                                    and not n.startswith("__MACOSX"))
                     print("zip", src, msg.id, len(names), "tracks", flush=True)
+                    jobs = []
                     for n_i, name in enumerate(names, 1):
                         sid = f"{src}/{msg.id}-{n_i}"
                         if sid in existing: continue
-                        tpath = zf.extract(name, td)
+                        jobs.append((sid, zf.extract(name, td), name))
+                    async def _zip_track(sid, tpath, name):
                         t_title, t_artist, t_cover = id3_parse(tpath)
                         base = clean_title(os.path.basename(name))
                         title = clean_title(t_title) or base
@@ -278,20 +302,22 @@ async def main():
                             a, t = base.split(" - ", 1)
                             if 1 < len(a) < 40: artists, title = split_artists(clean_artist(a)), title if t_title else t.strip()
                         if not artists: artists = ["YidMusic"]
-                        if dup_key({"title": title, "artist": artists[0]}) in existing_keys:
-                            print("dup skip", sid, title, flush=True); continue
                         attrs = [DocumentAttributeAudio(duration=0, title=title, performer=artists[0])]
-                        copied = await client.send_file(ours, tpath, attributes=attrs, force_document=False)
+                        copied = await send_fast(tpath, attributes=attrs, force_document=False)
                         if isinstance(copied, list): copied = copied[0]
                         batch.append({"id": sid, "channel": src, "msg_id": msg.id,
                                       "date": msg.date.isoformat() if msg.date else None,
                                       "artist": artists[0], "artists": artists, "title": title[:120],
-                                      "text": (msg.message or "")[:900], "kind": "audio",
-                                      "size": (msg.file.size if msg.file else None), "our_msg": copied.id, "src": f"https://t.me/{src}/{msg.id}"})
+                                      "text": (msg.message or "")[:900], "kind": "audio", "duration": None,
+                                      "size": os.path.getsize(tpath), "our_msg": copied.id, "src": f"https://t.me/{src}/{msg.id}"})
                         cov = t_cover or album_cover
                         if cov: cover_jobs.append((sid, cov))
-                        existing.add(sid); existing_keys.add(dup_key({"title": title, "artist": artists[0]}))
+                        existing.add(sid)
                         print("zip track", sid, title, "->", copied.id, flush=True)
+                    # 4 tracks upload at once (semaphore in send_fast):
+                    # a wedding no longer waits track-by-track
+                    await asyncio.gather(*[_zip_track(*job) for job in jobs],
+                                         return_exceptions=True)
                     await flush()  # whole wedding ingested at once; crash cannot lose it
                 continue
             if f"{src}/{msg.id}" in existing:
@@ -313,6 +339,8 @@ async def main():
             except Exception:
                 copied = None
             if copied is None:
+                print("downloading big media", src, msg.id,
+                      msg.file.size if msg.file else None, flush=True)
                 with tempfile.TemporaryDirectory(dir=os.path.expanduser("~/workspace/yidmusic")) as td:
                     path = await client.download_media(msg, file=td)
                     if not path:
@@ -328,7 +356,7 @@ async def main():
                         attrs = [DocumentAttributeAudio(
                             duration=getattr(aa, "duration", 0) or 0,
                             title=title, performer=artists[0])]
-                    copied = await client.send_file(ours, path,
+                    copied = await send_fast(path,
                         caption=(msg.message or None), attributes=attrs or None,
                         force_document=False)
                     if isinstance(copied, list): copied = copied[0]
@@ -338,6 +366,7 @@ async def main():
                           "artist": artists[0], "artists": artists, "title": title,
                           "text": (msg.message or "")[:900],
                           "kind": "audio" if (msg.audio or msg.voice) else "video",
+                          "duration": getattr(aa, "duration", None) or getattr(getattr(msg, "video", None), "duration", None),
                           "size": (msg.file.size if msg.file else None), "our_msg": copied.id, "src": f"https://t.me/{src}/{msg.id}"})
             cov = await cover_bytes(client, msg, neighbor)
             if cov: cover_jobs.append((sid, cov))
