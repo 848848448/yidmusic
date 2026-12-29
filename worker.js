@@ -36,7 +36,7 @@ async function readPinned(env){
 // content: Yiddish_Music_Playlist, ExpressMusicDrops at 2026-12-28 check)
 // return 0 posts publicly; they are still polled so if preview opens, or
 // vault copier later runs, new songs flow in with no code change.
-const PREVIEW=["Yiddish_Music_Videos","YiddisheMusic","Yiddish_Music_Lyrics","Yiddish_Music_Playlist","ExpressMusicDrops","JewasityMusic","Weddingstodownload","MusicOnTime"];
+const PREVIEW=["Yiddish_Music_Videos","YiddisheMusic","Yiddish_Music_Lyrics","Yiddish_Music_Playlist","ExpressMusicDrops","JewasityMusic","Weddingstodownload","MusicOnTime","YnMusic3","YnMusicGroup2","YnRemix","danielrmusic4"];
 let AUTO={t:0,items:null,checked:null,counts:{}};
 const PREVIEW_KEY="https://yidmusic-index.internal/preview.json";
 function cleanText(t){let s=String(t||"").replace(/@[A-Za-z0-9_]+/g,"").replace(/https?:\/\/\S+/g,"").replace(/t\.me\/\S+/g,"").trim();return s.length>40?s.slice(0,900):"";}

@@ -10,6 +10,7 @@ while true; do
   MODE=watch LIMIT=200 .venv/bin/python forwarder.py >> backfill.log 2>&1 9>&-
   echo "=== backfill batch $(date -Is) ===" >> backfill.log
   SOURCES=Weddingstodownload,MusicOnTime LIMIT=120 .venv/bin/python forwarder.py >> backfill.log 2>&1 9>&-
+  SOURCES=YnMusic3,YnMusicGroup2,YnRemix,danielrmusic4 LIMIT=400 .venv/bin/python forwarder.py >> backfill.log 2>&1 9>&-
   LIMIT=400 .venv/bin/python forwarder.py >> backfill.log 2>&1 9>&-
   echo "=== fix big videos $(date -Is) ===" >> backfill.log
   FIX_LIMIT=5 .venv/bin/python fix_big_videos.py >> backfill.log 2>&1 9>&-

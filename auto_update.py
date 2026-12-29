@@ -35,6 +35,10 @@ CHANNELS = {
     "JewasityMusic": "JewasityMusic",
     "Weddingstodownload": "Weddingstodownload",
     "MusicOnTime": "MusicOnTime",
+    "YnMusic3": "מוזיקה דתית",
+    "YnMusicGroup2": "מוזיקה דתית הקבוצה",
+    "YnRemix": "מוזיקה דתית רמיקסים",
+    "danielrmusic4": "מוזיקה דתית קליפים",
 }
 DRY = "--dry-run" in sys.argv
 FORCE = "--force-deploy" in sys.argv

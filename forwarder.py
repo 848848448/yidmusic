@@ -15,7 +15,7 @@ from telethon.tl.types import DocumentAttributeAudio
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 
-SOURCES = os.environ.get("SOURCES", "Yiddish_Music_Playlist,Yiddish_Music_Lyrics,Yiddish_Music_Videos,YiddisheMusic,ExpressMusicDrops,JewasityMusic,Weddingstodownload,MusicOnTime").split(",")
+SOURCES = os.environ.get("SOURCES", "Yiddish_Music_Playlist,Yiddish_Music_Lyrics,Yiddish_Music_Videos,YiddisheMusic,ExpressMusicDrops,JewasityMusic,Weddingstodownload,MusicOnTime,YnMusic3,YnMusicGroup2,YnRemix,danielrmusic4").split(",")
 STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json")
 LIMIT = int(os.environ.get("LIMIT", "200"))
 
@@ -103,6 +103,16 @@ def compress_video(path, td):
         r = _sp.run(["ffmpeg","-y","-i",path,"-vf",f"scale={scale}","-c:v","libx264",
                      "-crf",str(crf),"-preset","veryfast","-c:a","aac","-b:a","96k",
                      "-movflags","+faststart",out], capture_output=True, timeout=900)
+        if r.returncode == 0 and os.path.exists(out) and os.path.getsize(out) < 19_000_000:
+            return out
+    return out if os.path.exists(out) else path
+
+def compress_audio(path, td):
+    """Bot API cannot stream >20MB audio either (409). Re-encode to 128k mp3."""
+    out = os.path.join(td, "playable.mp3")
+    for br in ("128k", "96k", "64k"):
+        r = _sp.run(["ffmpeg","-y","-i",path,"-vn","-c:a","libmp3lame","-b:a",br,out],
+                    capture_output=True, timeout=900)
         if r.returncode == 0 and os.path.exists(out) and os.path.getsize(out) < 19_000_000:
             return out
     return out if os.path.exists(out) else path
@@ -294,8 +304,9 @@ async def main():
                 continue
             copied = None
             big_video = bool(msg.video and msg.file and (msg.file.size or 0) > 19_000_000)
+            big_audio = bool((msg.audio or msg.voice) and msg.file and (msg.file.size or 0) > 19_000_000)
             try:
-                if big_video: raise RuntimeError("big video: compress")
+                if big_video or big_audio: raise RuntimeError("big media: compress")
                 copied = await client.forward_messages(ours, msg)
                 if isinstance(copied, list): copied = copied[0]
             except Exception:
@@ -308,6 +319,9 @@ async def main():
                     if big_video:
                         path = compress_video(path, td)
                         print("compressed big video", src, msg.id, os.path.getsize(path), flush=True)
+                    if big_audio:
+                        path = compress_audio(path, td)
+                        print("compressed big audio", src, msg.id, os.path.getsize(path), flush=True)
                     attrs = []
                     if msg.audio:
                         attrs = [DocumentAttributeAudio(

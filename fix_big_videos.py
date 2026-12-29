@@ -5,7 +5,7 @@ copier loop (same session, sequential — never parallel with forwarder)."""
 import os, json, asyncio, tempfile, subprocess, urllib.request
 from telethon import TelegramClient
 from telethon.sessions import StringSession
-from forwarder import bot_file_ids, compress_video
+from forwarder import bot_file_ids, compress_video, compress_audio
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(BASE, "fixed_videos.json")
@@ -29,7 +29,7 @@ async def main():
     async for msg in client.iter_messages(ours, limit=4000):
         if done >= LIMIT:
             break
-        if not msg.video or not msg.file or (msg.file.size or 0) <= 19_000_000:
+        if not (msg.video or msg.audio) or not msg.file or (msg.file.size or 0) <= 19_000_000:
             continue
         if msg.id in fixed:
             continue
@@ -45,12 +45,12 @@ async def main():
                 pass
         if not sid:
             fixed.add(msg.id); continue
-        print("fixing big video", sid, msg.file.size, flush=True)
+        print("fixing big media", sid, msg.file.size, flush=True)
         with tempfile.TemporaryDirectory(dir=BASE) as td:
             path = await client.download_media(msg, file=td)
             if not path:
                 fixed.add(msg.id); continue
-            small = compress_video(path, td)
+            small = compress_video(path, td) if msg.video else compress_audio(path, td)
             print("compressed to", os.path.getsize(small), flush=True)
             copied = await client.send_file(ours, small, force_document=False)
             if isinstance(copied, list):
@@ -58,7 +58,7 @@ async def main():
         fids = bot_file_ids({copied.id})
         if copied.id not in fids:
             print("no file_id captured", sid, flush=True); continue
-        item = [{"id": sid, "kind": "video", "file_id": fids[copied.id], "our_msg": copied.id}]
+        item = [{"id": sid, "kind": "video" if msg.video else "audio", "file_id": fids[copied.id], "our_msg": copied.id}]
         req = urllib.request.Request(
             os.environ.get("WORKER_URL", "https://yidmusic.dispatch-avrumy500.workers.dev") + "/api/ingest",
             data=json.dumps(item).encode(), method="POST",

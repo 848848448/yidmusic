@@ -394,3 +394,39 @@ Proof: deploy 200, served SW v15 + Just added in HTML, status ~1894-1994
 from VM (proxy hops DEN/EWR/LAX colos, cache is per-colo; phone stays on
 one colo). Just-added rows appear after next copier ingest flush (every 50
 copies). Phone proof: close/reopen once for SW v15.
+
+## 2026-12-28 late — "do everything missing" pass (SW v17)
+- Copier had died again (VM restart, ~11 min); supervisor restarted, verified copying.
+- ROOT wedding slowness: zip albums were copied track-by-track but only ingested
+  every 50, so a crash/proxy drop lost the whole wedding and it recopied forever.
+  Now flush after EVERY zip album, batch threshold 25, wedding batch LIMIT 120.
+- Ingest secret literal removed from backfill_all.sh (reads .ingest_secret 0600).
+- App: promo/news videos hidden everywhere; "YidMusic" no longer listed as a
+  singer; weddings grouped by the real wedding (zip msg) with caption name;
+  Just added = singles only (weddings stay separate); artist page works for
+  wedding-only singers; Library sort A-Z/Most songs really works; Explore
+  Artists More; Settings Restricted mode (wired).
+- zing_match: singer named in title (no singer in source) -> that singer's page
+  + photo. Ran live: 1028 songs with Zing photo.
+- Big-video repair raised to 5/loop. Old crashed tmp zip dirs cleaned.
+- Honest: backfill NOT complete (Express/MusicOnTime/Wedding thousands of msgs,
+  hours, resumable; supervisor 30s + hourly watchdog restart it). ~273 songs
+  still artist "YidMusic" (mostly non-music/no singer in source). Count read
+  1894-1971 depending on colo cache while weddings ingest.
+
+## 2026-12-28 23:14 EST — 3 more channels joined by owner, added
+Owner joined (join times 23:11-23:13 EST): YnRemix (מוזיקה דתית - איכות יוטיוב
+ורמיקסים, head 1092), YnMusicGroup2 (מוזיקה דתית הקבוצה, group, head 28750),
+danielrmusic4 (מוזיקה דתית - קליפים, head 1537), YnMusic3 (מוזיקה דתית, head
+15613) — 3 channels + their group, all four added as sources (forwarder
+SOURCES, build PREVIEW, auto_update CHANNELS, backfill priority batch
+LIMIT=400). YnMusic3/YnMusicGroup2 are mirrors; dedupe keeps one copy.
+First batch: YnMusic3 100 + YnRemix ~100 ingested, live total 1894->2044,
+stream 206 + real cover 200 verified. Full backfill is thousands of songs
+(YnMusic3 ~7.8k, group ~14k msgs, clips 1537 videos many >19MB compressed)
+— hours, resumable cursors, supervisor+dedupe running.
+Fixes in this pass: backfill_all.sh INGEST_SECRET literal was stale (ingest
+"no") — now reads .ingest_secret; watch watermarks seeded for new sources
+so watch does not copy oldest-first; big AUDIO >19MB now re-encoded 128k
+in forwarder + fix_big_videos (was 409 on stream, e.g. YnMusic3/15612).
+Worker redeployed with new PREVIEW list, secrets preserved, no KV.
