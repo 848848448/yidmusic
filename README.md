@@ -530,3 +530,30 @@ cannot enter at all; admin sees who is online now, how many signed up, all stats
   Cross-colo note: a brand-new session can 401 for a few seconds on a stale
   colo; currentUser force-refreshes the pinned index once on user-not-found.
   Copier/dedupe/supervisor kept running through deploy (weddings copying).
+
+## 2026-12-29 — site froze, could not scroll (SW v23, deployed)
+Owner: almost whole site freezes terrible, cannot scroll to see everything
+down/up. Root causes: infinite-scroll handler rebuilt the WHOLE view
+innerHTML near the bottom with moreOpen multiplying every section
+(24->96->168+ cards/rows, all covers re-decoded), and that huge moreOpen
+was saved/restored on refresh; /api/songs 742KB re-downloaded no-store
+every 30s, all 2070 re-cleaned/re-sorted (Date.parse per comparison)
+before the unchanged check; byId linear scans; albums()/weddings()
+recomputed per render/keystroke; search re-normalized every song per
+keystroke; artist/album imgs not lazy; video probing (80 warm fetches)
+re-ran every Home render; overflow-x:hidden + scroll-snap shelves fought
+vertical scroll; long-press could fire mid-scroll.
+Fix (patch_perf.py): scrolling APPENDS 20 rows at bottom, never rebuilds;
+More capped (one page, max 96); expanded state not restored; smaller
+first paint (home 26 rows/29 cards/819 DOM); per-song _ts/_nn/_na/_nx/_fmt
+precomputed; byId Map; albums/weddings/singles caches; search debounce
+160ms; lazy imgs; video list probed once/session (40 candidates);
+overflow-x:clip, no snap shelves, no permanent will-change; songs ETag
+revalidation (private,no-cache; conditional = 304 0B verified live),
+poll 60s, unchanged poll = 0ms no-op; saveState throttled 2.5s.
+Proof headless Chrome, local mirror, live 2070 songs, 390px: home/
+explore/library render 7ms, 6 bottom-scrolls appended 20 rows each
+(page grew, place kept), scroll back to top y=0, search 7ms.
+Deployed dispatch (yeshiva315 proxy), SW v23 live, status 2070,
+stream 206, copier/dedupe/supervisor still running. Phone proof his:
+close/reopen once for SW v23, scroll down/up.
