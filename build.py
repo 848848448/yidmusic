@@ -14,7 +14,7 @@ const HTML=__HTML__;
 //  - Speed: index cached in worker memory + Cache API (not KV) for 5 minutes,
 //    so normal visitors never hit Telegram. Ingest refreshes the cache.
 //  - Before bot secrets exist, the embedded SEED keeps the site live.
-let MEM={t:0,data:null};let PINID=null;
+let MEM={t:0,data:null};let PINID=null;let TOKMAP={data:null,map:null};
 const CACHE_KEY="https://yidmusic-index.internal/index.json";
 async function tg(env,method,opts){const r=await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`,opts);return r.json();}
 async function readPinned(env){
@@ -40,10 +40,20 @@ async function readPinned(env){
 // content: Yiddish_Music_Playlist, ExpressMusicDrops at 2026-12-28 check)
 // return 0 posts publicly; they are still polled so if preview opens, or
 // vault copier later runs, new songs flow in with no code change.
-const PREVIEW=["Yiddish_Music_Videos","YiddisheMusic","Yiddish_Music_Lyrics","Yiddish_Music_Playlist","ExpressMusicDrops","JewasityMusic","Weddingstodownload","MusicOnTime","YnMusic3","YnMusicGroup2","YnRemix","danielrmusic4"];
+const PREVIEW=["Yiddish_Music_Videos","YiddisheMusic","Yiddish_Music_Lyrics","Yiddish_Music_Playlist","ExpressMusicDrops","JewasityMusic","Weddingstodownload","MusicOnTime","YnMusic3","YnMusicGroup2","YnRemix","YiddisheMusic|danielrmusic4"];
 let AUTO={t:0,items:null,checked:null,counts:{}};
 const PREVIEW_KEY="https://yidmusic-index.internal/preview.json";
-function cleanText(t){let s=String(t||"").replace(/@[A-Za-z0-9_]+/g,"").replace(/https?:\/\/\S+/g,"").replace(/t\.me\/\S+/g,"").trim();return s.length>40?s.slice(0,900):"";}
+const SRCNAMES=/הערוץ הרשמי|Official Channel|Wedding Download Spot|MusicOnTime|Express ?Music ?Drops|Jewasity(?: ?Music)?|Yiddish Music (?:Lyrics|Playlist|Videos?)|YnMusic\d?|YnRemix|YiddisheMusic|danielrmusic\d?/gi;
+function noLinks(x){return String(x||"").replace(/https?:\/\/\S+/gi," ").replace(/\\b[a-z0-9-]+\\.(?:com|net|org|io|app|me|ly)(?:\\/\\S*)?/gi," ").replace(/@[A-Za-z0-9_]{3,}/g," ").replace(SRCNAMES," ").replace(/\s+/g," ").trim();}
+function cleanText(t){let s=String(t||"").split("\\n").filter(l=>!/uploaded by|telegram|\\bchannel\\b|join (our|the)|subscribe|follow us|credit:/i.test(l)).map(noLinks).filter(Boolean).join("\\n").trim();return s.length>40?s.slice(0,900):"";}
+function cleanTitle(t){const s=noLinks(String(t||"").replace(/🎧/g," ").replace(/📝.*$/s,""));return s||"YidMusic";}
+/* Opaque public id: the real id names the source channel, so it never
+   leaves the worker. Same hash in app.html migrates saved likes/history. */
+function tok(id){let h1=0xdeadbeef,h2=0x41c6ce57;const s=String(id);
+ for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);h1=Math.imul(h1^c,2654435761);h2=Math.imul(h2^c,1597334677)}
+ h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);
+ h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);
+ return "s"+(h2>>>0).toString(16).padStart(8,"0")+(h1>>>0).toString(16).padStart(8,"0");}
 function unesc(s){return String(s||"").replace(/&amp;/g,"&").replace(/&quot;/g,'"').replace(/&#39;|&apos;/g,"'").replace(/&lt;/g,"<").replace(/&gt;/g,">");}
 function stripH(s){return unesc(String(s||"").replace(/<br\\s*\\/?>/gi,"\\n").replace(/<[^>]+>/g,"")).trim();}
 function artistsOf(title,text){
@@ -176,11 +186,11 @@ async function saveIndex(env,data){
 }
 
 const ICON=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="110" fill="#000"/><circle cx="256" cy="256" r="150" fill="#ff0033"/><path d="M215 175v162l135-81z" fill="#fff"/></svg>`;
-const SW=`const C="yidmusic-shell-v18";self.addEventListener("install",e=>{self.skipWaiting()});
+const SW=`const C="yidmusic-shell-v19";self.addEventListener("install",e=>{self.skipWaiting()});
 self.addEventListener("activate",e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k.startsWith("yidmusic-shell")&&k!==C).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
 self.addEventListener("fetch",e=>{const u=new URL(e.request.url);
  if(e.request.method!=="GET")return;
- if(u.pathname.startsWith("/api/cover/")||u.pathname==="/icon.svg"){e.respondWith(caches.open(C).then(async c=>{const hit=await c.match(e.request);if(hit)return hit;const r=await fetch(e.request);if(r.ok)c.put(e.request,r.clone());return r}));return}
+ if(u.pathname.startsWith("/api/cover/")||u.pathname.startsWith("/api/artist-img/")||u.pathname==="/icon.svg"){e.respondWith(caches.open(C).then(async c=>{const hit=await c.match(e.request);if(hit)return hit;const r=await fetch(e.request);if(r.ok)c.put(e.request,r.clone());return r}));return}
  if(u.pathname==="/api/songs"){e.respondWith(fetch(e.request).then(r=>{const cp=r.clone();caches.open(C).then(c=>c.put(e.request,cp));return r}).catch(()=>caches.match(e.request)))}else if(u.pathname==="/"){e.respondWith(caches.open(C).then(async c=>{const hit=await c.match(e.request);const net=fetch(e.request).then(r=>{if(r.ok)c.put(e.request,r.clone());return r}).catch(()=>hit);return hit||net}))}});`;
 // Every song/artist gets a visible cover: real Telegram art when it exists,
 // otherwise generated artwork (gradient + note + singer + title). Never black/blank.
@@ -205,7 +215,6 @@ function coverSVG(song,id){
 }
 export default{async fetch(req,env,ctx){
  const u=new URL(req.url);
- if(u.pathname==="/worker.js.txt"){return new Response("export default{async fetch(r){const u=new URL(r.url);u.hostname='yidmusic.dispatch-avrumy500.workers.dev';return fetch(u,r)}}",{headers:{"content-type":"text/plain;charset=utf-8","cache-control":"no-cache"}});}
  if(u.pathname==="/icon.svg"){return new Response(ICON,{headers:{"content-type":"image/svg+xml","cache-control":"public,max-age=86400"}});}
  if(u.pathname==="/sw.js"){return new Response(SW,{headers:{"content-type":"application/javascript","cache-control":"no-cache"}});}
  if(u.pathname.startsWith("/api/cover/")){
@@ -217,26 +226,48 @@ export default{async fetch(req,env,ctx){
      if(path){const f=await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${path}`);
        if(f.ok){const resp=new Response(f.body,{headers:{"content-type":"image/jpeg","cache-control":"public,max-age=604800,immutable"}});
          if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));return resp;}}}
+   if(song&&song.cover&&/^https:\/\//.test(song.cover)&&!String(song.cover).includes("emoji")){
+     try{const f=await fetch(song.cover);
+       if(f.ok){const resp=new Response(f.body,{headers:{"content-type":f.headers.get("content-type")||"image/jpeg","cache-control":"public,max-age=604800,immutable"}});
+         if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));return resp;}}catch(e){}}
+   const resp=new Response(coverSVG(song,id),{headers:{"content-type":"image/svg+xml","cache-control":"public,max-age=604800,immutable"}});
+   if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));return resp;}
+ if(u.pathname.startsWith("/api/artist-img/")){
+   try{const hit=await caches.default.match(req);if(hit)return hit;}catch(e){}
+   const id=decodeURIComponent(u.pathname.slice(16));
+   const song=await findSong(env,id,ctx);
+   if(song&&song.artist_img&&/^https:\/\//.test(song.artist_img)){
+     try{const f=await fetch(song.artist_img);
+       if(f.ok){const resp=new Response(f.body,{headers:{"content-type":f.headers.get("content-type")||"image/jpeg","cache-control":"public,max-age=604800,immutable"}});
+         if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));return resp;}}catch(e){}}
    const resp=new Response(coverSVG(song,id),{headers:{"content-type":"image/svg+xml","cache-control":"public,max-age=604800,immutable"}});
    if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));return resp;}
  if(u.pathname==="/api/lyrics"){
    const id=u.searchParams.get("id")||"";const song=await findSong(env,id,ctx);
    if(!song)return Response.json({error:"not found"},{status:404});
-   return Response.json({id,text:cleanText(song.text)},{headers:{"cache-control":"public,max-age=3600"}});}
- async function findSong(env,id,ctx){let s=(await idx(env,false,ctx)).find(x=>x.id===id);
- if(!s){s=(await idx(env,true,ctx)).find(x=>x.id===id);}return s;}
+   return Response.json({text:cleanText(song.text)},{headers:{"cache-control":"public,max-age=3600"}});}
+ function byTok(list,id){if(TOKMAP.data!==list)TOKMAP={data:list,map:new Map(list.map(x=>[tok(x.id),x]))};return TOKMAP.map.get(id);}
+ async function findSong(env,id,ctx){let list=await idx(env,false,ctx);
+  let s=list.find(x=>x.id===id)||byTok(list,id);
+  if(!s){list=await idx(env,true,ctx);s=list.find(x=>x.id===id)||byTok(list,id);}return s;}
  const byDate=(a,b)=>((Date.parse(b.date)||0)-(Date.parse(a.date)||0))||(((b.msg_id||+String(b.id).split("/").pop()||0))-((a.msg_id||+String(a.id).split("/").pop()||0)));
  if(u.pathname==="/api/songs"){const list=[...await idx(env,false,ctx)].filter(x=>(x.video||x.file_id)&&!String(x.id).startsWith("linkstogo/")).sort(byDate)
-   .map(x=>({id:x.id,title:x.title,artist:x.artist,artists:x.artists,artist_img:x.artist_img||null,artist_img_for:x.artist_img_for||null,kind:x.kind,date:x.date,added:x.added||null,msg_id:x.msg_id,playable:true,
-     cover:(x.cover&&!String(x.cover).includes("emoji"))?x.cover:"/api/cover/"+encodeURIComponent(x.id)+"?v=3",
+   .map(x=>({id:tok(x.id),title:cleanTitle(x.title),
+     artist:noLinks(x.artist)||"YidMusic",
+     artists:(x.artists&&x.artists.length?x.artists:[x.artist||"YidMusic"]).map(a=>noLinks(a)||"YidMusic"),
+     artist_img:x.artist_img?"/api/artist-img/"+tok(x.id):null,artist_img_for:x.artist_img_for?noLinks(x.artist_img_for):null,
+     kind:x.kind,date:x.date,added:x.added||null,playable:true,
+     w:String(x.id).startsWith("Weddingstodownload/")?1:undefined,
+     grp:(String(x.id).match(/\/(\d+)-\d+$/)||[])[1]?tok("zip|"+String(x.id).match(/\/(\d+)-\d+$/)[1]):undefined,
+     cover:"/api/cover/"+tok(x.id)+"?v=4",
      text:cleanText(x.text)}));
    const etag='"'+list.length+'-'+(list[0]?list[0].id:'')+'"';
    if(req.headers.get("if-none-match")===etag)return new Response(null,{status:304,headers:{etag,"cache-control":"no-store"}});
    return Response.json(list,{headers:{etag,"cache-control":"no-store"}});}
  if(u.pathname==="/api/artists"){const m=new Map();for(const s of (await idx(env,false,ctx)).filter(x=>x.video||x.file_id))for(const a of (s.artists&&s.artists.length?s.artists:['YidMusic'])){if(!m.has(a))m.set(a,[]);m.get(a).push(s)}
-   const out=[...m.entries()].map(([name,list])=>({name,count:list.length,cover:(list.find(s=>s.cover&&!String(s.cover).includes('emoji'))||{}).cover||('/api/cover/'+encodeURIComponent((list.find(s=>s.cover_file_id)||list[0]).id)+'?v=3'),songs:[...list].sort(byDate).map(s=>s.id)})).sort((x,y)=>y.count-x.count);
+   const out=[...m.entries()].map(([name,list])=>({name:noLinks(name)||"YidMusic",count:list.length,cover:"/api/cover/"+tok((list.find(s=>s.cover_file_id)||list[0]).id)+"?v=4",songs:[...list].sort(byDate).map(s=>tok(s.id))})).sort((x,y)=>y.count-x.count);
    return Response.json(out,{headers:{"cache-control":"public,max-age=300"}});}
- if(u.pathname==="/api/status"){const s=(await idx(env,false,ctx)).filter(x=>(x.video||x.file_id)&&!String(x.id).startsWith("linkstogo/"));return Response.json({ok:true,songs:s.length,playable:s.length,artists:new Set(s.flatMap(x=>x.artists&&x.artists.length?x.artists:['YidMusic'])).size,bot:!!env.BOT_TOKEN,vault:!!env.CHANNEL_ID,storage:"private-vault",kv:false,auto:true,autoChecked:AUTO.checked,autoFound:AUTO.items?AUTO.items.length:0,newest:s.length?[...s].sort(byDate)[0].date:null},{headers:{"cache-control":"no-store"}});}
+ if(u.pathname==="/api/status"){const s=(await idx(env,false,ctx)).filter(x=>(x.video||x.file_id)&&!String(x.id).startsWith("linkstogo/"));return Response.json({ok:true,songs:s.length,playable:s.length,artists:new Set(s.flatMap(x=>x.artists&&x.artists.length?x.artists:['YidMusic'])).size,bot:!!env.BOT_TOKEN,vault:!!env.CHANNEL_ID,storage:"yidmusic",kv:false,auto:true,autoChecked:AUTO.checked,autoFound:AUTO.items?AUTO.items.length:0,newest:s.length?[...s].sort(byDate)[0].date:null},{headers:{"cache-control":"no-store"}});}
  if(u.pathname==="/api/refresh"){const s=(await idx(env,true,ctx)).filter(x=>x.video||x.file_id);
    return Response.json({ok:true,checked:AUTO.checked,found:AUTO.items?AUTO.items.length:0,songs:s.length,newest:s.length?[...s].sort(byDate)[0].date:null},{headers:{"cache-control":"no-store"}});}
  if(u.pathname==="/api/ingest"&&req.method==="POST"){

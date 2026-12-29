@@ -430,3 +430,26 @@ Fixes in this pass: backfill_all.sh INGEST_SECRET literal was stale (ingest
 so watch does not copy oldest-first; big AUDIO >19MB now re-encoded 128k
 in forwarder + fix_big_videos (was 409 on stream, e.g. YnMusic3/15612).
 Worker redeployed with new PREVIEW list, secrets preserved, no KV.
+
+## 2026-12-28 late — refresh stays put + no links/source anywhere (SW v19)
+- Refresh: whole place saved on every change (page, tabs, search, artist/
+  wedding/list, scroll, queue, song, second, playing, player open, shuffle/
+  repeat/rate) in sessionStorage; on load it restores that exact place
+  instead of the front page and resumes the song at the same second,
+  playing again if it was playing (one tap if the phone blocks autoplay —
+  a browser cannot literally keep audio running through a reload).
+  Address bar is cleaned to "/" on load.
+- No links/source visible anywhere: Share buttons + share()/openSrc removed;
+  public song ids are now opaque hashes (real id names the source channel
+  and never leaves the worker; saved likes/history/playlists/downloads are
+  migrated by the same hash in app.html); covers and artist photos are
+  proxied through /api/cover + /api/artist-img (no external image URLs);
+  titles/artists/lyrics/wedding captions stripped of URLs, @handles,
+  "uploaded by", channel names, "Official Channel"; /api/songs leak scan
+  clean (0 channel names, t.me, telegram, http, @); /worker.js.txt removed.
+- Proof: headless Chrome on a local mirror with live data — Explore/Weddings
+  + player open + song at 0:42 -> reload -> same page/tab, same song
+  playing past 0:50; Library/Songs scroll 900 -> reload -> scroll 900,
+  music still playing. Live: stream 206, cover/artist-img 200 JPEG,
+  lyrics clean, status 2056 songs, SW v19. Phone proof still his:
+  close/reopen once, play a song, refresh.
