@@ -53,7 +53,8 @@ def match(name):
     return by_name.get(norm(name))
 
 if __name__ == "__main__":
-    songs = curl_json(WORKER + "/api/songs")
+    _sec = open("/home/hatch/workspace/yidmusic/.ingest_secret").read().strip()
+    songs = curl_json(WORKER + "/api/songs", secret=_sec)
     updates, matched_songs, matched_names = [], 0, collections.Counter()
     title_names = []
     for a in zing:

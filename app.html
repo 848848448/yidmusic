@@ -232,7 +232,7 @@ body.light #mini{background:#f9f9f9}body.light #sheet{background:#fff}body.light
  <button class="tbtn" data-act="cast" aria-label="Cast" id="castBtn"></button>
  <button class="tbtn" data-act="notif" aria-label="New releases" id="bellBtn"></button>
  <button class="tbtn" data-act="go" data-v="search" aria-label="Search" id="searchBtn"></button>
- <button class="avatar" data-act="account" aria-label="Account">A</button>
+ <button class="avatar" data-act="account" aria-label="Account" id="acctBtn">A</button>
 </header>
 <nav id="side"></nav>
 <main id="main"><div class="skel"><i style="height:34px;width:55%"></i><i style="height:170px"></i><i style="height:34px;width:40%"></i><i style="height:220px"></i></div></main>
@@ -326,10 +326,21 @@ let liked=new Set(store.get('liked',[])),disliked=new Set(store.get('disliked',[
  downloads=new Set(store.get('downloads',[])),followed=new Set(store.get('followed',[])),
  comments=store.get('comments',{}),settings=Object.assign({autoplay:true,bg:true,dontVideo:false,wifiOnly:false,smartDl:false,notif:true,pauseHist:false,theme:'dark',quality:'High'},store.get('settings',{}));
 let notInterested=new Set(store.get('notInterested',[])),savedLib=new Set(store.get('savedLib',[])),libSort='Recent',queueAdds=[];
-const saveAll=()=>{store.set('liked',[...liked]);store.set('disliked',[...disliked]);store.set('history',history);
+let saveAll=()=>{store.set('liked',[...liked]);store.set('disliked',[...disliked]);store.set('history',history);
  store.set('playlists',playlists);store.set('recent',recent);store.set('downloads',[...downloads]);
  store.set('followed',[...followed]);store.set('comments',comments);store.set('settings',settings);
  store.set('notInterested',[...notInterested]);store.set('savedLib',[...savedLib])};
+/* signed-in account: library syncs to the account, presence heartbeat
+   lets the admin see who is online now */
+let ME=null,_syncT=0,_syncing=false;
+function syncAccount(){if(!ME||_syncing)return;clearTimeout(_syncT);
+ _syncT=setTimeout(()=>{fetch('/api/me/data',{method:'POST',
+  headers:{'content-type':'application/json'},
+  body:JSON.stringify({liked:[...liked],disliked:[...disliked],history,playlists,
+   followed:[...followed],savedLib:[...savedLib],notInterested:[...notInterested],
+   settings,comments})}).catch(()=>{})},2500);}
+const _saveAllLocal=saveAll;
+saveAll=()=>{_saveAllLocal();syncAccount()};
 function tok(id){let h1=0xdeadbeef,h2=0x41c6ce57;const s=String(id);
  for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);h1=Math.imul(h1^c,2654435761);h2=Math.imul(h2^c,1597334677)}
  h1=Math.imul(h1^(h1>>>16),2246822507)^Math.imul(h2^(h2>>>13),3266489909);
@@ -950,6 +961,10 @@ function commentsSheet(id){const s=byId(id),list=comments[id]||[];
 function setRow(k,label,sub){return `<button class="srow" data-act="setToggle" data-k="${k}"><span>${label}<div class="mut">${sub||''}</div></span><span class="switch ${settings[k]?'on':''}"></span></button>`}
 function settingsSheet(){
  sheet(`<div class="setpage"><h3 style="font-size:20px;color:#fff;text-transform:none;letter-spacing:0">Settings</h3>`
+ +`<h3>Account</h3>`
+ +(ME?srow('person',ME.name,'account','',ME.email+(ME.role==='admin'?' • Admin':'')):'')
+ +(ME&&ME.role==='admin'?srow('chart','Admin settings','admin','','Online now, sign-ups, all stats'):'')
+ +srow('close','Sign out','signOut','')
  +`<h3>General</h3>`
  +`<button class="srow" data-act="themeMenu"><span>Appearance<div class="mut">${settings.theme==='light'?'Light':'Dark'}</div></span></button>`
  +`<button class="srow" data-act="about"><span>Language<div class="mut">English / Yiddish names</div></span></button>`
@@ -980,15 +995,51 @@ function settingsSheet(){
  +`</div>`);
 }
 function accountSheet(){
- sheet(`<div class="shead"><span class="avatar" style="width:56px;height:56px;font-size:24px">A</span>
-  <div><div class="t">Avrumy</div><div class="a">YidMusic • ${SONGS.length} songs • ${playable().length} playable</div></div></div>`
+ const nm=ME?ME.name:'Avrumy',em=ME?ME.email:'';
+ sheet(`<div class="shead">${ME&&ME.photo?`<img src="${esc(ME.photo)}" style="width:56px;height:56px;border-radius:50%;object-fit:cover" alt="">`:`<span class="avatar" style="width:56px;height:56px;font-size:24px">${esc((nm[0]||'A').toUpperCase())}</span>`}
+  <div><div class="t">${esc(nm)}${ME&&ME.role==='admin'?' • Admin':''}</div><div class="a">${esc(em)}</div></div></div>`
  +srow('library','Your library','go','data-v="library"')
  +srow('up','Liked music','openList','data-k="liked"',liked.size+' songs')
  +srow('download','Downloads','openList','data-k="downloads"',downloads.size+' songs')
  +srow('history','History','openList','data-k="history"',history.length+' songs')
  +srow('settings','Settings','settings','')
+ +(ME&&ME.role==='admin'?srow('chart','Admin settings','admin','', 'Online now, sign-ups, all stats'):'')
  +srow('comment','Help & feedback','feedback','')
- +srow('note','About','about',''));
+ +srow('note','About','about','')
+ +srow('close','Sign out','signOut',''));
+}
+async function adminSheet(){
+ sheet('<h3>Admin settings</h3><div class="empty">Loading…</div>');
+ let d;try{const r=await fetch('/api/admin/stats');d=await r.json();
+  if(!r.ok)throw new Error(d.error||r.status);}catch(e){
+  sheet('<h3>Admin settings</h3><div class="empty">'+esc(e.message)+'</div>');return;}
+ const u=d.users,m=d.music,st=d.settings||{};
+ const stat=(label,val)=>`<div style="flex:1;min-width:30%;background:#1a1a1a;border-radius:14px;padding:14px">
+   <div style="font-size:24px;font-weight:700">${val}</div><div class="mut">${label}</div></div>`;
+ const when=t=>t?new Date(t).toLocaleDateString():'—';
+ sheet(`<div class="setpage"><h3 style="font-size:20px;color:#fff;text-transform:none;letter-spacing:0">Admin settings</h3>
+ <h3>Online now (${u.onlineNow})</h3>`
+ +(d.online.length?d.online.map(o=>`<div class="srow"><span style="width:10px;height:10px;border-radius:50%;background:#2ecc71;flex:none"></span>
+   <span>${esc(o.name)}<div class="mut">${esc(o.email)}</div></span></div>`).join('')
+  :'<div class="empty" style="padding:18px">Nobody online right now</div>')
+ +`<h3>Sign-ups</h3><div style="display:flex;flex-wrap:wrap;gap:10px;padding:6px 20px">
+   ${stat('Signed up',u.total)}${stat('Today',u.today)}${stat('This week',u.week)}
+   ${stat('This month',u.month)}${stat('With Google',u.google)}${stat('Admins',u.admins)}</div>
+ <h3>Music</h3><div style="display:flex;flex-wrap:wrap;gap:10px;padding:6px 20px">
+   ${stat('Songs',m.songs)}${stat('Artists',m.artists)}${stat('Videos',m.videos)}
+   ${stat('Weddings',m.weddings)}${stat('Wedding tracks',m.weddingTracks)}${stat('Audio',m.audio)}</div>
+ <h3>Settings</h3>`
+ +`<button class="srow" data-act="adminToggle" data-k="allowSignup"><span>Allow new sign-ups<div class="mut">People can create an account</div></span><span class="switch ${st.allowSignup!==false?'on':''}"></span></button>`
+ +`<button class="srow" data-act="adminToggle" data-k="maintenance"><span>Close YidMusic<div class="mut">Only admin can enter</div></span><span class="switch ${st.maintenance?'on':''}"></span></button>`
+ +`<div class="srow"><span>Google sign-in<div class="mut">${d.google?'On':'Not set up yet'}</div></span></div>`
+ +`<h3>People (${d.people.length})</h3>`
+ +d.people.map(p=>`<div class="srow" style="align-items:flex-start">
+   <span style="width:10px;height:10px;border-radius:50%;margin-top:6px;flex:none;background:${p.online?'#2ecc71':'#444'}"></span>
+   <span style="flex:1">${esc(p.name)}${p.role==='admin'?' • Admin':''}${p.disabled?' • Closed':''}
+   <div class="mut">${esc(p.email)}${p.google?' • Google':''} • joined ${when(p.created)} • last in ${when(p.lastLogin)}</div></span>
+   <button class="dots" data-act="adminUser" data-id="${esc(p.id)}" data-n="${esc(p.name)}">${ic('dots')}</button></div>`).join('')
+ +'</div>');
+ window._adminSettings=st;
 }
 function notifSheet(){
  const list=sorted(SONGS).slice(0,12);
@@ -1328,6 +1379,27 @@ document.addEventListener('click',e=>{
   case 'cast':cast();break;
   case 'notif':notifSheet();break;
   case 'account':accountSheet();break;
+  case 'admin':adminSheet();break;
+  case 'adminToggle':{const st=Object.assign({},window._adminSettings);
+    st[el.dataset.k]=!(st[el.dataset.k]!==false&&el.dataset.k==='allowSignup'?true:!!st[el.dataset.k]);
+    if(el.dataset.k==='allowSignup')st.allowSignup=!(window._adminSettings.allowSignup!==false);
+    fetch('/api/admin/settings',{method:'POST',headers:{'content-type':'application/json'},
+     body:JSON.stringify(st)}).then(()=>adminSheet()).catch(()=>toast('Could not save'));break}
+  case 'adminUser':{const uid=id,un=el.dataset.n;
+    sheet(`<h3>${esc(un)}</h3>`
+     +srow('check','Make admin','adminUserDo',`data-id="${esc(uid)}" data-v="admin"`)
+     +srow('person','Remove admin','adminUserDo',`data-id="${esc(uid)}" data-v="user"`)
+     +srow('close','Close account','adminUserDo',`data-id="${esc(uid)}" data-v="disable"`)
+     +srow('check','Open account','adminUserDo',`data-id="${esc(uid)}" data-v="enable"`)
+     +srow('trash','Delete account','adminUserDo',`data-id="${esc(uid)}" data-v="delete"`));break}
+  case 'adminUserDo':fetch('/api/admin/user',{method:'POST',
+    headers:{'content-type':'application/json'},
+    body:JSON.stringify({id,action:v})}).then(async r=>{const j=await r.json().catch(()=>({}));
+     if(!r.ok)toast(j.error||'Could not save');adminSheet()}).catch(()=>toast('Could not save'));break;
+  case 'signOut':fetch('/api/auth/signout',{method:'POST'}).catch(()=>{}).finally(async()=>{
+    try{if(window.caches){for(const k of await caches.keys())
+      if(k.startsWith('yidmusic-shell'))await caches.delete(k);}}catch(e){}
+    location.replace('/')});break;
   case 'settings':settingsSheet();break;
   case 'setToggle':settings[el.dataset.k]=!settings[el.dataset.k];_playCache=null;saveAll();settingsSheet();break;
   case 'sleepMenu':sheet(`<h3>Sleep timer</h3>`
@@ -1377,6 +1449,25 @@ document.body.classList.toggle('light',settings.theme==='light');
   else{const c={name:p.name,ids:[...(p.ids||[])]};seen.set(k,c);out.push(c)}}
  if(out.length!==playlists.length){playlists=out;saveAll()}})();
 buildPlayer();nav();initGestures();
+fetch('/api/auth/me').then(r=>r.json()).then(j=>{
+ if(!j.user){location.replace('/');return;}
+ ME=j.user;
+ const btn=$('#acctBtn');
+ if(ME.photo)btn.innerHTML='<img src="'+esc(ME.photo)+'" style="width:32px;height:32px;border-radius:50%;object-fit:cover" alt="">';
+ else btn.textContent=(ME.name[0]||'A').toUpperCase();
+ if(j.data){_syncing=true;const d=j.data;
+  const uni=(set,arr)=>{for(const x of (arr||[]))set.add(x)};
+  uni(liked,d.liked);uni(disliked,d.disliked);uni(followed,d.followed);
+  uni(savedLib,d.savedLib);uni(notInterested,d.notInterested);
+  for(const p of (d.playlists||[])){const ex=playlists.find(x=>x.name===p.name);
+   if(ex)ex.ids=[...new Set([...ex.ids,...(p.ids||[])])];else playlists.push(p);}
+  if(d.settings)Object.assign(settings,d.settings);
+  if(d.comments)Object.assign(comments,d.comments);
+  _saveAllLocal();_syncing=false;nav();}
+ const beat=()=>fetch('/api/presence',{method:'POST'}).catch(()=>{});
+ beat();setInterval(beat,30000);
+ document.addEventListener('visibilitychange',()=>{if(!document.hidden)beat()});
+}).catch(()=>{});
 let songsSig='';
 
 function restorePlace(){

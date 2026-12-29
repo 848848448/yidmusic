@@ -41,7 +41,7 @@ def score(s):
             s.get("date") or "")
 
 def run_once(secret):
-    songs = curl_json(WORKER + "/api/songs")
+    songs = curl_json(WORKER + "/api/songs", secret=secret)
     groups = collections.defaultdict(list)
     for s in songs:
         k = key(s)

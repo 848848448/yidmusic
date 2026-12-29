@@ -210,6 +210,7 @@ async def main():
     try:
         import subprocess
         out = subprocess.run(["curl","-s","--max-time","120","-A","Mozilla/5.0",
+            "-H","x-secret: "+os.environ.get("INGEST_SECRET",""),
             os.environ.get("WORKER_URL","https://yidmusic.dispatch-avrumy500.workers.dev") + "/api/songs"],
             capture_output=True, timeout=150).stdout
         _all = json.loads(out)

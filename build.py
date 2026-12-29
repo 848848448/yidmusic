@@ -186,7 +186,7 @@ async function saveIndex(env,data){
 }
 
 const ICON=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="110" fill="#000"/><circle cx="256" cy="256" r="150" fill="#ff0033"/><path d="M215 175v162l135-81z" fill="#fff"/></svg>`;
-const SW=`const C="yidmusic-shell-v21";self.addEventListener("install",e=>{self.skipWaiting()});
+const SW=`const C="yidmusic-shell-v22";self.addEventListener("install",e=>{self.skipWaiting()});
 self.addEventListener("activate",e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k.startsWith("yidmusic-shell")&&k!==C).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
 self.addEventListener("fetch",e=>{const u=new URL(e.request.url);
  if(e.request.method!=="GET")return;
@@ -213,8 +213,328 @@ function coverSVG(song,id){
  <text x="540" y="600" font-family="Arial,sans-serif" font-size="64" font-weight="700" fill="rgba(255,255,255,.35)" text-anchor="middle">${initial}</text>
  </svg>`;
 }
+
+/* ---------- accounts: sign in / sign up / Google / admin ----------
+   NO KV, NO D1: users + admin settings live in a special __auth__ entry
+   inside the same pinned Telegram-vault index (ingest preserves it,
+   /api/songs filters it out). Passwords are PBKDF2 hashes, never plain.
+   Session cookie is HMAC-signed with the worker secrets. Without sign-in
+   nobody enters: / serves only the sign-in page and every /api/* except
+   auth + status (counts only, for the watchdog) answers 401. Internal
+   scripts (copier/dedupe) pass x-secret and keep working. */
+const AUTH_ID="__auth__";
+const OWNER_EMAILS=["yeshiva315@gmail.com","avrumy5872877@gmail.com","avrumy500@gmail.com"];
+const b64u=buf=>btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+const ub64u=s=>{s=String(s).replace(/-/g,"+").replace(/_/g,"/");while(s.length%4)s+="=";
+ return Uint8Array.from(atob(s),c=>c.charCodeAt(0));};
+async function hmacKey(env){return crypto.subtle.importKey("raw",
+ new TextEncoder().encode("yidmusic|"+(env.INGEST_SECRET||"")+"|"+(env.BOT_TOKEN||"")),
+ {name:"HMAC",hash:"SHA-256"},false,["sign","verify"]);}
+async function hashPw(pw,saltB64){
+ const salt=saltB64?ub64u(saltB64):crypto.getRandomValues(new Uint8Array(16));
+ const km=await crypto.subtle.importKey("raw",new TextEncoder().encode(pw),"PBKDF2",false,["deriveBits"]);
+ const bits=await crypto.subtle.deriveBits({name:"PBKDF2",salt,iterations:100000,hash:"SHA-256"},km,256);
+ return{salt:b64u(salt),hash:b64u(bits)};}
+async function sessionCookie(env,user){
+ const payload=b64u(new TextEncoder().encode(JSON.stringify(
+  {uid:user.id,exp:Date.now()+180*86400000})));
+ const sig=b64u(await crypto.subtle.sign("HMAC",await hmacKey(env),new TextEncoder().encode(payload)));
+ return "ym_session="+payload+"."+sig+"; Path=/; Max-Age="+(180*86400)+
+  "; HttpOnly; Secure; SameSite=Lax";}
+function authOf(list){const e=(list||[]).find(x=>x.id===AUTH_ID);
+ return (e&&e.auth)||{users:[],settings:{allowSignup:true,maintenance:false}};}
+async function saveAuth(env,mutate){
+ /* merge over the FRESHEST pinned index, like ingest, so a copier flush
+    in between does not lose songs and this does not lose users */
+ const pinned=await readPinned(env).catch(()=>null);
+ const cur=[...((pinned&&pinned.data)||SEED)];
+ let i=cur.findIndex(x=>x.id===AUTH_ID);
+ if(i<0){cur.push({id:AUTH_ID,auth:{users:[],settings:{allowSignup:true,maintenance:false}}});i=cur.length-1;}
+ const auth=JSON.parse(JSON.stringify(cur[i].auth||{users:[],settings:{}}));
+ const out=await mutate(auth);
+ cur[i]={id:AUTH_ID,auth};
+ await saveIndex(env,cur);
+ return out;}
+async function currentUser(env,req,ctx){
+ const m=(req.headers.get("cookie")||"").match(/ym_session=([^;]+)/);
+ if(!m)return null;
+ const [payload,sig]=m[1].split(".");if(!payload||!sig)return null;
+ try{const ok=await crypto.subtle.verify("HMAC",await hmacKey(env),ub64u(sig),
+   new TextEncoder().encode(payload));if(!ok)return null;
+  const d=JSON.parse(new TextDecoder().decode(ub64u(payload)));
+  if(!d.uid||d.exp<Date.now())return null;
+  let auth=authOf(await idx(env,false,ctx));
+  let user=auth.users.find(x=>x.id===d.uid);
+  if(!user){/* another colo may hold a stale index without this new user:
+     force one fresh pinned read before rejecting the session */
+    auth=authOf(await idx(env,true,ctx));
+    user=auth.users.find(x=>x.id===d.uid);}
+  return (user&&!user.disabled)?{user,auth}:null;
+ }catch(e){return null;}}
+const pubUser=u=>u?{id:u.id,name:u.name,email:u.email,role:u.role||"user",
+ photo:u.photo||null,google:!!u.googleId}:null;
+/* who is online now: app heartbeats every 30s; presence kept in worker
+   memory + Cache API (per colo, no KV/D1), online = seen in last 2 min */
+let ONLINE=new Map();
+const PRES_KEY="https://yidmusic-index.internal/presence.json";
+async function presenceBeat(ctx,user){
+ const now=Date.now();ONLINE.set(user.id,{id:user.id,name:user.name,email:user.email,t:now});
+ for(const[k,v]of ONLINE)if(now-v.t>180000)ONLINE.delete(k);
+ if(ctx)ctx.waitUntil(caches.default.put(PRES_KEY,new Response(
+  JSON.stringify([...ONLINE.values()]),{headers:{"cache-control":"max-age=180"}})).catch(()=>{}));}
+async function presenceList(){
+ const now=Date.now();const map=new Map(ONLINE);
+ try{const c=await caches.default.match(PRES_KEY);
+  if(c)for(const v of await c.json())if(!map.has(v.id)||map.get(v.id).t<v.t)map.set(v.id,v);}catch(e){}
+ return [...map.values()].filter(v=>now-v.t<120000).sort((x,y)=>y.t-x.t);}
+const LOGIN_HTML=`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>YidMusic — Sign in</title><link rel="icon" href="/icon.svg">
+<style>*{box-sizing:border-box}body{margin:0;background:#000;color:#fff;
+font-family:Roboto,Arial,sans-serif;min-height:100dvh;display:grid;place-items:center;padding:24px}
+.card{width:100%;max-width:400px}.logo{display:flex;align-items:center;gap:10px;font-size:26px;margin-bottom:8px}
+.play{width:38px;height:38px;border-radius:50%;background:#ff0033;display:grid;place-items:center}
+.play svg{width:20px;height:20px;fill:#fff}h1{font-size:30px;margin:18px 0 6px}
+.sub{color:#aaa;margin:0 0 26px;line-height:1.5}
+.tabs{display:flex;background:#1a1a1a;border-radius:999px;padding:4px;margin-bottom:20px}
+.tabs button{flex:1;border:0;background:none;color:#aaa;padding:11px;border-radius:999px;font-size:15px;font-weight:600;cursor:pointer}
+.tabs button.on{background:#fff;color:#000}
+label{display:block;font-size:13px;color:#aaa;margin:14px 2px 6px}
+input{width:100%;background:#1a1a1a;border:1px solid #333;border-radius:12px;color:#fff;
+padding:15px 16px;font-size:16px;outline:0}input:focus{border-color:#fff}
+.go{width:100%;border:0;background:#fff;color:#000;border-radius:999px;padding:15px;
+font-size:16px;font-weight:700;margin-top:24px;cursor:pointer}
+.google{width:100%;border:1px solid #333;background:#fff;color:#1f1f1f;border-radius:999px;
+padding:14px;font-size:15.5px;font-weight:600;margin-top:14px;cursor:pointer;
+display:flex;align-items:center;justify-content:center;gap:10px;text-decoration:none}
+.or{display:flex;align-items:center;gap:12px;color:#777;margin:20px 0 4px;font-size:13px}
+.or:before,.or:after{content:"";flex:1;border-top:1px solid #2a2a2a}
+#err{display:none;background:#3a0d14;color:#ffb4c0;border-radius:12px;padding:12px 14px;margin-top:16px;line-height:1.45}
+.hide{display:none}</style></head><body><div class="card">
+<div class="logo"><span class="play"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></span>
+<span><b>Yid</b> Music</span></div>
+<h1 id="ttl">Sign in</h1><p class="sub">Sign in to listen. Without sign-in you cannot enter YidMusic.</p>
+<div class="tabs"><button id="tIn" class="on" type="button">Sign in</button>
+<button id="tUp" type="button">Create account</button></div>
+<form id="f">
+<div id="nameWrap" class="hide"><label>Your name</label>
+<input id="name" autocomplete="name" maxlength="60" placeholder="Name"></div>
+<label>Email</label><input id="email" type="email" autocomplete="email" required placeholder="you@example.com">
+<label>Password</label><input id="pw" type="password" autocomplete="current-password" required minlength="6" placeholder="Password">
+<button class="go" id="goBtn" type="submit">Sign in</button></form>
+<div class="or">or</div>
+<a class="google" href="/api/auth/google"><svg width="19" height="19" viewBox="0 0 48 48"><path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.9 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C41 35.1 44 30 44 24c0-1.3-.1-2.6-.4-3.9z"/></svg>
+Continue with Google</a>
+<div id="err"></div></div>
+<script>
+let mode="in";const $=s=>document.querySelector(s);
+function setMode(m){mode=m;$("#tIn").classList.toggle("on",m==="in");
+ $("#tUp").classList.toggle("on",m==="up");
+ $("#nameWrap").classList.toggle("hide",m==="in");
+ $("#ttl").textContent=m==="in"?"Sign in":"Create account";
+ $("#goBtn").textContent=m==="in"?"Sign in":"Create account";
+ $("#pw").autocomplete=m==="in"?"current-password":"new-password";showErr("");}
+function showErr(t){const e=$("#err");e.textContent=t;e.style.display=t?"block":"none";}
+$("#tIn").onclick=()=>setMode("in");$("#tUp").onclick=()=>setMode("up");
+if(new URLSearchParams(location.search).get("google")==="notsetup")
+ showErr("Google sign-in is not set up yet. Sign in with email for now.");
+if(new URLSearchParams(location.search).get("google")==="failed")
+ showErr("Google sign-in failed. Please try again.");
+$("#f").onsubmit=async e=>{e.preventDefault();showErr("");
+ $("#goBtn").disabled=true;$("#goBtn").textContent="Please wait…";
+ try{const r=await fetch("/api/auth/"+(mode==="in"?"signin":"signup"),
+  {method:"POST",headers:{"content-type":"application/json"},
+   body:JSON.stringify({name:$("#name").value,email:$("#email").value,password:$("#pw").value})});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(j.error||"Something went wrong. Try again.");
+  location.replace("/");
+ }catch(x){showErr(x.message);$("#goBtn").disabled=false;
+  $("#goBtn").textContent=mode==="in"?"Sign in":"Create account";}};
+</script></body></html>`;
+
 export default{async fetch(req,env,ctx){
  const u=new URL(req.url);
+
+ /* sign-in gate: without sign-in nobody enters at all */
+ const internal=!!env.INGEST_SECRET&&req.headers.get("x-secret")===env.INGEST_SECRET;
+ const openPath=u.pathname==="/icon.svg"||u.pathname==="/manifest.json"||u.pathname==="/sw.js"||
+  u.pathname==="/api/status"||u.pathname.startsWith("/api/auth/");
+ let me=null;
+ if(!openPath&&!internal){
+   me=await currentUser(env,req,ctx);
+   if(!me){
+     if(u.pathname.startsWith("/api/"))
+       return Response.json({error:"sign in required"},{status:401,headers:{"cache-control":"no-store"}});
+     return new Response(LOGIN_HTML,{headers:{"content-type":"text/html;charset=utf-8","cache-control":"no-store"}});}
+   const st=me.auth.settings||{};
+   if(st.maintenance&&me.user.role!=="admin"&&u.pathname!=="/api/auth/me")
+     return Response.json({error:"YidMusic is closed for a short time. Please try again later."},
+      {status:503,headers:{"cache-control":"no-store"}});
+ }
+ if(u.pathname.startsWith("/api/auth/")||u.pathname==="/api/me/data"||
+    u.pathname==="/api/presence"||u.pathname.startsWith("/api/admin/")){
+   const json=(o,s=200,h={})=>Response.json(o,{status:s,headers:{"cache-control":"no-store",...h}});
+   if(u.pathname==="/api/auth/me"){
+     const cur=me||await currentUser(env,req,ctx);
+     const auth=cur?cur.auth:authOf(await idx(env,false,ctx));
+     return json({user:pubUser(cur&&cur.user),
+       data:cur?(cur.user.data||null):null,
+       google:!!(env.GOOGLE_CLIENT_ID&&env.GOOGLE_CLIENT_SECRET),
+       allowSignup:(auth.settings||{}).allowSignup!==false||!auth.users.length});}
+   if(u.pathname==="/api/auth/signout"&&req.method==="POST"){
+     const cur=await currentUser(env,req,ctx);
+     if(cur)ONLINE.delete(cur.user.id);
+     return json({ok:true},200,{"set-cookie":
+       "ym_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"});}
+   if((u.pathname==="/api/auth/signup"||u.pathname==="/api/auth/signin")&&req.method==="POST"){
+     const body=await req.json().catch(()=>({}));
+     const email=String(body.email||"").trim().toLowerCase();
+     const pw=String(body.password||"");
+     if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))return json({error:"Enter a real email address."},400);
+     if(pw.length<6)return json({error:"Password must be at least 6 characters."},400);
+     if(u.pathname==="/api/auth/signup"){
+       const name=String(body.name||"").trim().slice(0,60)||email.split("@")[0];
+       const hp=await hashPw(pw);
+       let made=null,err=null;
+       await saveAuth(env,auth=>{
+         if(auth.users.some(x=>x.email===email)){err="This email already has an account. Sign in instead.";return;}
+         if((auth.settings||{}).allowSignup===false&&auth.users.length){
+           err="New accounts are closed right now.";return;}
+         made={id:"u"+Date.now().toString(36)+Math.random().toString(36).slice(2,8),
+           name,email,salt:hp.salt,hash:hp.hash,created:Date.now(),lastLogin:Date.now(),
+           role:(!auth.users.length||OWNER_EMAILS.includes(email))?"admin":"user"};
+         auth.users.push(made);});
+       if(err)return json({error:err},400);
+       return json({ok:true,user:pubUser(made)},200,
+         {"set-cookie":await sessionCookie(env,made)});}
+     const auth=authOf(await idx(env,true,ctx));
+     const user=auth.users.find(x=>x.email===email);
+     if(!user||!user.hash)return json({error:"Email or password is wrong."},401);
+     const hp=await hashPw(pw,user.salt);
+     if(hp.hash!==user.hash)return json({error:"Email or password is wrong."},401);
+     if(user.disabled)return json({error:"This account is closed. Ask the admin."},403);
+     saveAuth(env,a2=>{const x=a2.users.find(y=>y.id===user.id);
+       if(x)x.lastLogin=Date.now();}).catch(()=>{});
+     return json({ok:true,user:pubUser(user)},200,
+       {"set-cookie":await sessionCookie(env,user)});}
+   if(u.pathname==="/api/auth/google"){
+     if(!env.GOOGLE_CLIENT_ID||!env.GOOGLE_CLIENT_SECRET)
+       return Response.redirect(u.origin+"/?google=notsetup",302);
+     const state=b64u(crypto.getRandomValues(new Uint8Array(18)));
+     const redir=u.origin+"/api/auth/google/callback";
+     const g="https://accounts.google.com/o/oauth2/v2/auth?client_id="+
+       encodeURIComponent(env.GOOGLE_CLIENT_ID)+"&redirect_uri="+encodeURIComponent(redir)+
+       "&response_type=code&scope="+encodeURIComponent("openid email profile")+
+       "&state="+state+"&prompt=select_account";
+     return new Response(null,{status:302,headers:{location:g,
+       "set-cookie":"ym_gstate="+state+"; Path=/api/auth; Max-Age=600; HttpOnly; Secure; SameSite=Lax"}});}
+   if(u.pathname==="/api/auth/google/callback"){
+     const code=u.searchParams.get("code"),state=u.searchParams.get("state");
+     const cm=(req.headers.get("cookie")||"").match(/ym_gstate=([^;]+)/);
+     if(!code||!state||!cm||cm[1]!==state)
+       return Response.redirect(u.origin+"/?google=failed",302);
+     try{
+       const tr=await fetch("https://oauth2.googleapis.com/token",{method:"POST",
+         headers:{"content-type":"application/x-www-form-urlencoded"},
+         body:new URLSearchParams({code,client_id:env.GOOGLE_CLIENT_ID,
+           client_secret:env.GOOGLE_CLIENT_SECRET,
+           redirect_uri:u.origin+"/api/auth/google/callback",
+           grant_type:"authorization_code"})});
+       const tj=await tr.json();if(!tj.access_token)throw new Error("token");
+       const ur=await fetch("https://openidconnect.googleapis.com/v1/userinfo",
+         {headers:{authorization:"Bearer "+tj.access_token}});
+       const gu=await ur.json();
+       if(!gu.email||gu.email_verified===false)throw new Error("email");
+       const email=String(gu.email).toLowerCase();let made=null,err=null;
+       await saveAuth(env,auth=>{
+         let x=auth.users.find(y=>y.email===email);
+         if(!x){
+           if((auth.settings||{}).allowSignup===false&&auth.users.length){
+             err="closed";return;}
+           x={id:"u"+Date.now().toString(36)+Math.random().toString(36).slice(2,8),
+             name:gu.name||email.split("@")[0],email,created:Date.now(),
+             role:(!auth.users.length||OWNER_EMAILS.includes(email))?"admin":"user"};
+           auth.users.push(x);}
+         x.googleId=gu.sub;x.photo=gu.picture||x.photo||null;
+         if(gu.name)x.name=gu.name;x.lastLogin=Date.now();made=x;});
+       if(err||!made)return Response.redirect(u.origin+"/?google=failed",302);
+       return new Response(null,{status:302,headers:{location:u.origin+"/",
+         "set-cookie":await sessionCookie(env,made)}});
+     }catch(e){return Response.redirect(u.origin+"/?google=failed",302);}}
+   /* everything below needs a signed-in user */
+   const cur=me||await currentUser(env,req,ctx);
+   if(!cur)return json({error:"sign in required"},401);
+   if(u.pathname==="/api/presence"&&req.method==="POST"){
+     await presenceBeat(ctx,cur.user);return json({ok:true});}
+   if(u.pathname==="/api/me/data"&&req.method==="POST"){
+     const body=await req.json().catch(()=>null);
+     if(!body||typeof body!=="object")return json({error:"bad data"},400);
+     if(JSON.stringify(body).length>300000)return json({error:"too big"},413);
+     await saveAuth(env,auth=>{const x=auth.users.find(y=>y.id===cur.user.id);
+       if(x){x.data=body;x.dataAt=Date.now();}});
+     return json({ok:true});}
+   if(u.pathname.startsWith("/api/admin/")){
+     if(cur.user.role!=="admin")return json({error:"admin only"},403);
+     if(u.pathname==="/api/admin/stats"){
+       const list=await idx(env,false,ctx);
+       const songs=list.filter(x=>(x.video||x.file_id)&&!String(x.id).startsWith("linkstogo/"));
+       const auth=authOf(list),users=auth.users,now=Date.now();
+       const online=await presenceList();
+       return json({settings:auth.settings||{},
+         google:!!(env.GOOGLE_CLIENT_ID&&env.GOOGLE_CLIENT_SECRET),
+         users:{total:users.length,
+           admins:users.filter(x=>x.role==="admin").length,
+           disabled:users.filter(x=>x.disabled).length,
+           google:users.filter(x=>x.googleId).length,
+           password:users.filter(x=>x.hash).length,
+           today:users.filter(x=>now-(x.created||0)<86400000).length,
+           week:users.filter(x=>now-(x.created||0)<7*86400000).length,
+           month:users.filter(x=>now-(x.created||0)<30*86400000).length,
+           onlineNow:online.length},
+         online,
+         people:[...users].sort((x,y)=>(y.created||0)-(x.created||0)).map(x=>({
+           id:x.id,name:x.name,email:x.email,role:x.role||"user",
+           disabled:!!x.disabled,google:!!x.googleId,created:x.created||null,
+           lastLogin:x.lastLogin||null,
+           online:online.some(o=>o.id===x.id)})),
+         music:{songs:songs.length,
+           audio:songs.filter(x=>x.kind!=="video").length,
+           videos:songs.filter(x=>x.kind==="video").length,
+           weddings:new Set(songs.filter(x=>String(x.id).startsWith("Weddingstodownload/")||
+             /^MusicOnTime\/\d+-\d+$/.test(String(x.id)))
+             .map(x=>(String(x.id).match(/^(.+\/\d+)-\d+$/)||[])[1]||x.id)).size,
+           weddingTracks:songs.filter(x=>String(x.id).startsWith("Weddingstodownload/")||
+             /^MusicOnTime\/\d+-\d+$/.test(String(x.id))).length,
+           artists:new Set(songs.flatMap(x=>x.artists&&x.artists.length?x.artists:["YidMusic"])).size,
+           newest:songs.length?[...songs].sort((x,y)=>(Date.parse(y.date)||0)-(Date.parse(x.date)||0))[0].date:null}});}
+     if(u.pathname==="/api/admin/settings"&&req.method==="POST"){
+       const body=await req.json().catch(()=>({}));
+       const settings=await saveAuth(env,auth=>{
+         auth.settings=Object.assign({},auth.settings,{
+           allowSignup:body.allowSignup!==false,
+           maintenance:!!body.maintenance});
+         return auth.settings;});
+       return json({ok:true,settings});}
+     if(u.pathname==="/api/admin/user"&&req.method==="POST"){
+       const body=await req.json().catch(()=>({}));
+       let err=null;
+       await saveAuth(env,auth=>{
+         const x=auth.users.find(y=>y.id===body.id);
+         if(!x){err="not found";return;}
+         if(body.action==="delete"){
+           if(x.id===cur.user.id){err="You cannot delete yourself.";return;}
+           auth.users=auth.users.filter(y=>y.id!==x.id);return;}
+         if(body.action==="admin")x.role="admin";
+         else if(body.action==="user"){
+           if(x.id===cur.user.id){err="You cannot remove your own admin.";return;}
+           x.role="user";}
+         else if(body.action==="disable")x.disabled=true;
+         else if(body.action==="enable")x.disabled=false;});
+       if(err)return json({error:err},400);
+       return json({ok:true});}
+     return json({error:"not found"},404);}
+   return json({error:"not found"},404);
+ }
  if(u.pathname==="/icon.svg"){return new Response(ICON,{headers:{"content-type":"image/svg+xml","cache-control":"public,max-age=86400"}});}
  if(u.pathname==="/sw.js"){return new Response(SW,{headers:{"content-type":"application/javascript","cache-control":"no-cache"}});}
  if(u.pathname.startsWith("/api/cover/")){
@@ -248,7 +568,7 @@ export default{async fetch(req,env,ctx){
    return Response.json({text:cleanText(song.text)},{headers:{"cache-control":"public,max-age=3600"}});}
  function byTok(list,id){if(TOKMAP.data!==list)TOKMAP={data:list,map:new Map(list.map(x=>[tok(x.id),x]))};return TOKMAP.map.get(id);}
  async function findSong(env,id,ctx){let list=await idx(env,false,ctx);
-  let s=list.find(x=>x.id===id)||byTok(list,id);
+  let s=list.find(x=>x.id===id&&x.id!==AUTH_ID)||byTok(list,id);
   if(!s){list=await idx(env,true,ctx);s=list.find(x=>x.id===id)||byTok(list,id);}return s;}
  const byDate=(a,b)=>((Date.parse(b.date)||0)-(Date.parse(a.date)||0))||(((b.msg_id||+String(b.id).split("/").pop()||0))-((a.msg_id||+String(a.id).split("/").pop()||0)));
  if(u.pathname==="/api/songs"){const list=[...await idx(env,false,ctx)].filter(x=>(x.video||x.file_id)&&!String(x.id).startsWith("linkstogo/")).sort(byDate)

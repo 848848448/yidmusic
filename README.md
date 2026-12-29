@@ -471,3 +471,62 @@ Verified live: SW v20, status 2056, /api/songs 2070 rising, wedding tracks
 63 in exactly 3 weddings (37/14/12, zero singletons), singles 2007
 (1649 audio / 358 video), copier still copying weddings. Phone proof:
 close/reopen once for SW v20.
+
+## 2026-12-29 SW v21 — gestures + video issues
+Owner video (00:24 EST) + order: fix everything, add every YouTube Music
+swipe exactly where it belongs. Done/deployed, GitHub 3dbf35a:
+- Player: swipe DOWN to minimize (drag follows finger, chevron tap too),
+  swipe cover LEFT/RIGHT = next/previous with slide, double-tap sides
+  seek ±10s (video) / double-tap like (song).
+- Mini-player: swipe UP open, LEFT/RIGHT next/prev, DOWN dismiss.
+- Sheets swipe down to close; left-edge swipe back; long-press any song
+  = menu (no browser long-press menu anywhere); queue row swipe-left
+  removes; Samples double-tap like.
+- Broken song (his "Regaim Achronim" 409) auto-skips to next, remembered
+  in ym_bad, never stuck toast; 14s stall watchdog; toast 2.2s.
+- Artist parsed from "Title - Artist" (Regaim -> Ohad Cohen); non-music
+  videos (no singer/promo) hidden everywhere; Because/Forgotten/Listen
+  again only real music (Forgotten = his own older history or hidden).
+- Duplicate playlists merged on load; account sheet head unclipped;
+  chips fade at edge; cover cache ?v=5.
+- Gesture test in headless Chrome w/ live data: all 10 checks true
+  (swipe next/prev/minimize/mini-up/mini-next/sheet-close/long-press/
+  broken-auto-skip). Screenshot live-shots5/home-v21.png.
+- Copier had died again (VM restart/proxy) — supervisor restarted
+  05:30 UTC, copying weddings. Songs 2070 at deploy.
+
+## 2026-12-29 — sign-in gate + sign up + Google + admin settings/stats (SW v22)
+Owner: add admin settings, sign in, sign up, Google sign in; WITHOUT sign-in
+cannot enter at all; admin sees who is online now, how many signed up, all stats.
+- Gate: unauthenticated / = sign-in page only (Sign in / Create account /
+  Continue with Google, YT-Music look); every /api/* except auth + status
+  (counts only, watchdog) = 401. Stream/cover/songs all gated. Internal
+  copier/dedupe/zing scripts pass x-secret and keep working (headers added).
+- Accounts NO KV/NO D1: users + admin settings in a special __auth__ entry
+  inside the same pinned Telegram-vault index (ingest preserves it, songs API
+  filters it). Passwords PBKDF2-100k hashed. Session = HMAC cookie, 180 days.
+  First account = admin; owner emails (yeshiva315/avrumy5872877/avrumy500
+  @gmail.com) are admin on sign-up. Library (liked/playlists/history/settings)
+  syncs to the account.
+- Admin settings (account menu + Settings, admin only): online now list
+  (30s heartbeat, online = seen <2 min; presence in worker memory+Cache API
+  per colo — VM proxy hops colos so it flickers in tests, phone stays one
+  colo), sign-ups total/today/week/month/Google/admins, music stats
+  (songs/artists/videos/weddings/tracks/audio), allow-sign-ups toggle,
+  close-YidMusic (maintenance, admin only enters) toggle, people list with
+  online dot/joined/last-in + make/remove admin, close/open, delete account.
+- Google sign-in: full OAuth flow built (/api/auth/google + callback,
+  creates/links account by email, photo/name). NOT live yet: needs
+  GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET worker secrets and Google console
+  redirect URIs https://yidmusic.dispatch-avrumy500.workers.dev/api/auth/google/callback
+  and https://yidmusic.yeshiva315.workers.dev/api/auth/google/callback
+  (yeshiva315 proxies dispatch, so callback lands on dispatch). Until then
+  the Google button says "not set up yet" — do not claim Google works.
+- Proof live: unauth / = sign-in page, songs/stream 401; test sign-up ->
+  admin, me/songs/presence/admin-stats OK (2070 songs, stats correct),
+  wrong password rejected, right password sign-in OK, sign-out re-gates.
+  Test account test@yidmusic.test "Test (delete me)" was DISABLED after
+  proof; owner (admin on sign-up) can delete it in Admin settings > People.
+  Cross-colo note: a brand-new session can 401 for a few seconds on a stale
+  colo; currentUser force-refreshes the pinned index once on user-not-found.
+  Copier/dedupe/supervisor kept running through deploy (weddings copying).
