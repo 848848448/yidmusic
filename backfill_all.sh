@@ -11,7 +11,7 @@ while true; do
   echo "=== weddings batch $(date -Is) ===" >> backfill.log
   SOURCES=Weddingstodownload,MusicOnTime LIMIT=120 .venv/bin/python forwarder.py >> backfill.log 2>&1 9>&-
   echo "=== new channels batch $(date -Is) ===" >> backfill.log
-  SOURCES=YnMusic3,YnMusicGroup2,YnRemix,danielrmusic4 LIMIT=400 .venv/bin/python forwarder.py >> backfill.log 2>&1 9>&-
+  SOURCES=YnMusic3,YnMusicGroup2,YnRemix,danielrmusic4,Yiddishcarmusic,Yiddish_Music LIMIT=400 .venv/bin/python forwarder.py >> backfill.log 2>&1 9>&-
   echo "=== singles batch $(date -Is) ===" >> backfill.log
   SOURCES=ExpressMusicDrops,JewasityMusic,Yiddish_Music_Playlist,Yiddish_Music_Lyrics,Yiddish_Music_Videos,YiddisheMusic LIMIT=400 .venv/bin/python forwarder.py >> backfill.log 2>&1 9>&-
   echo "=== fix big videos $(date -Is) ===" >> backfill.log

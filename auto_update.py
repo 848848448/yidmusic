@@ -39,6 +39,8 @@ CHANNELS = {
     "YnMusicGroup2": "מוזיקה דתית הקבוצה",
     "YnRemix": "מוזיקה דתית רמיקסים",
     "danielrmusic4": "מוזיקה דתית קליפים",
+    "Yiddishcarmusic": "שטייטע קאר Music",
+    "Yiddish_Music": "אידישע מוזיק",
 }
 DRY = "--dry-run" in sys.argv
 FORCE = "--force-deploy" in sys.argv

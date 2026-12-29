@@ -674,3 +674,20 @@ fix_big_videos compresses them (ingest clears broken + sets real size);
 internal x-secret list still sees them so nothing recopies. Visible
 total dropped 2105 -> 1778, all playable; videos 196 -> 30 until the
 big ones are compressed (20/loop). Honest numbers over fake playable.
+
+## 2026-12-29 02:06 EST — owner added channels, found + added all
+Join dates (GetParticipantRequest): Yiddishcarmusic (שטייטע קאר Music,
+head 155) joined 01:52 EST, Yiddish_Music group (אידישע מוזיק, head 4934)
+joined 01:54 EST — the two new ones. Both added as sources (forwarder
+SOURCES, build PREVIEW, auto_update CHANNELS, backfill new-channels batch);
+watch watermarks seeded, backfill newest-downward. Worker rebuilt+deployed
+dispatch (secrets kept, no KV); also fixed PREVIEW merged entry
+"YiddisheMusic|danielrmusic4" -> danielrmusic4. First batch: Yiddishcarmusic
+fully copied (155 down to 1, 64 songs in), Yiddish_Music copying downward
+from 4934 (sparse music in group, thousands of messages, resumable).
+Live: total 1778 -> 1846 visible, songs 1525 -> 1592, artists 1003 -> 1054;
+69 new-source songs in fresh-colo list, stream sample 206 audio/mpeg.
+Copier/dedupe/supervisor restarted and running; new posts from both
+auto-upload via watch batch. Backfill of the group NOT complete yet.
+Note: Yiddish_Music_Playlist/Lyrics/Videos/YiddisheMusic/linkstogo show
+UserNotParticipantError (not in dialogs) — already-copied music stays.

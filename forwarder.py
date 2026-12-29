@@ -15,7 +15,7 @@ from telethon.tl.types import DocumentAttributeAudio
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 
-SOURCES = os.environ.get("SOURCES", "Yiddish_Music_Playlist,Yiddish_Music_Lyrics,Yiddish_Music_Videos,YiddisheMusic,ExpressMusicDrops,JewasityMusic,Weddingstodownload,MusicOnTime,YnMusic3,YnMusicGroup2,YnRemix,danielrmusic4").split(",")
+SOURCES = os.environ.get("SOURCES", "Yiddish_Music_Playlist,Yiddish_Music_Lyrics,Yiddish_Music_Videos,YiddisheMusic,ExpressMusicDrops,JewasityMusic,Weddingstodownload,MusicOnTime,YnMusic3,YnMusicGroup2,YnRemix,danielrmusic4,Yiddishcarmusic,Yiddish_Music").split(",")
 STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json")
 LIMIT = int(os.environ.get("LIMIT", "200"))
 
