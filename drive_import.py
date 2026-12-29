@@ -18,7 +18,7 @@ ROOT = "1p7FlWJdKRhthk7-HIuA1kw5BOFb0LjKU"  # New Albums 3.0 Drive (owner email)
 INV = os.path.join(BASE, "drive_inventory.json")
 STATE = os.path.join(BASE, "drive_state.json")
 LIMIT = int(os.environ.get("DRIVE_LIMIT", "60"))
-WORKER = os.environ.get("WORKER_URL", "https://yidmusic.dispatch-avrumy500.workers.dev")
+WORKER = os.environ.get("WORKER_URL", "https://yidmusic.yeshiva315.workers.dev")
 
 from forwarder import bot_file_ids, id3_parse, compress_audio
 from fix_meta import clean_artist, clean_title, split_artists, bot_api

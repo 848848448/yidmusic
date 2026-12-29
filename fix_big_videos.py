@@ -13,7 +13,7 @@ from forwarder import bot_file_ids, compress_video, compress_audio
 BASE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(BASE, "fixed_videos.json")
 LIMIT = int(os.environ.get("FIX_LIMIT", "10"))
-WORKER = os.environ.get("WORKER_URL", "https://yidmusic.dispatch-avrumy500.workers.dev")
+WORKER = os.environ.get("WORKER_URL", "https://yidmusic.yeshiva315.workers.dev")
 
 
 def curl_json(path, data=None):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deploy YidMusic to the yeshiva315 Cloudflare account (free plan).
+"""Deploy YidMusic to the primary Cloudflare account (free plan).
 Needs a registered connector for that account: set CF_CONNECTOR (default
 custom.cloudflare-yidmusic). Token needs ONLY Workers Scripts: Edit +
 Account Settings: Read — no KV permission (owner order: no KV). Optional env secrets BOT_TOKEN, CHANNEL_ID,
@@ -10,7 +10,7 @@ import json, sys, uuid, urllib.request, urllib.error, os
 sys.path.insert(0, "/opt/muse/skills/custom-connector-setup/bin")
 from dynamic_credentials import add_surrogate_to_request, read_json_response
 
-ACCOUNT = "0f0d034a95bc81f292b20ffcb30f2297"
+ACCOUNT=os.environ.get("CF_ACCOUNT_ID","")
 CONN = os.environ.get("CF_CONNECTOR", "custom.cloudflare-yidmusic")
 SCRIPT = "yidmusic"
 BASE = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}"

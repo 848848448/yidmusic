@@ -13,7 +13,7 @@ from telethon import TelegramClient
 from telethon.sessions import StringSession
 from telethon.tl.types import DocumentAttributeAudio, PeerChannel
 
-WORKER = os.environ.get("WORKER_URL", "https://yidmusic.dispatch-avrumy500.workers.dev")
+WORKER = os.environ.get("WORKER_URL", "https://yidmusic.yeshiva315.workers.dev")
 CHAT = os.environ.get("CHANNEL_ID", "-1005677505034")
 UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) YidMusicCopier/1.0"}
 CHANNEL_NAMES = ["ExpressMusicDrops","JewasityMusic","MusicOnTime","Wedding Download Spot",

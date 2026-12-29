@@ -663,7 +663,7 @@ function home(){
  +sec('New releases',plural(p.filter(s=>s.kind!=='video').length,'song')+' • '+plural(p.filter(s=>s.kind==='video').length,'video'),`<div class="hrow">${sorted(p).slice(0,L('new',14)).map(s=>card(s)).join('')}</div>`,['moreSec','new'])
  +sec(homeChip==='All'?'Quick picks':homeChip+' mix','Start radio based on a song',
     `<div class="qpwrap">${qp.map(pg=>`<div class="qpage">${pg.map(s=>row(s)).join('')}</div>`).join('')}</div>`)
- +sec('Listen again','Avrumy',`<div class="hrow">${(hist.length?hist:sorted(p)).slice(0,L('again',12)).map(s=>card(s)).join('')}</div>`,['moreSec','again'])
+ +sec('Listen again','',`<div class="hrow">${(hist.length?hist:sorted(p)).slice(0,L('again',12)).map(s=>card(s)).join('')}</div>`,['moreSec','again'])
  +sec('Your mixes','',`<div class="hrow">${[['my','My Mix','Your favorites'],['discover','Discover Mix','New for you'],['new','New Release Mix','Just added'],['super','Supermix','Everything'],['replay','Replay Mix','Listen again']].map((m,i)=>`<button class="mixcard" style="background:${GRADS[i%6]}" data-act="playMix" data-v="${m[0]}"><b>${m[1]}</b><span>${m[2]}</span><span class="mp">${ic('play')}</span></button>`).join('')}</div>`)
  +(justAdded.length?sec('Just added',plural(justAdded.length,'new song','new songs and videos'),justAdded.slice(0,L('just',10)).map((s,i)=>row(s,{eager:i<8})).join(''),['moreSec','just']):'')
  +sec('Artists',plural(arts.length,'artist'),artistCircles(arts.slice(0,L('arts',14))),['moreSec','arts'])
@@ -771,7 +771,7 @@ function library(){
  else if(libTab==='Artists')body=artistsPlace();
  else body=dl.length?dl.map(s=>row(s)).join(''):empty('download','No downloads yet','Tap Download on a song and it saves on this phone.');
  main.innerHTML=`<div class="libhead"><div class="avatar">${esc(((ME&&ME.name)||'A')[0].toUpperCase())}</div><div>
-   <div style="font-size:22px;font-weight:700">${esc((ME&&ME.name)||'Avrumy')}</div><div style="color:var(--mut)">YidMusic • ${countsLine()}</div></div></div>`
+   <div style="font-size:22px;font-weight:700">${esc((ME&&ME.name)||'')}</div><div style="color:var(--mut)">YidMusic • ${countsLine()}</div></div></div>`
   +chips(['Playlists','Songs','Weddings','Albums','Artists','Downloads'],libTab,'libTab')+(libTab==='Artists'?'':chips(['Recent','A-Z','Most songs'],libSort,'libSort'))+`<div style="margin-top:14px">${body}</div>`;
  wireArtists();
 }
@@ -1122,7 +1122,7 @@ function newPlaylist(withId){
 function commentsSheet(id){const s=byId(id),list=comments[id]||[];
  sheet(`<h3>Comments</h3><div style="padding:0 20px 6px;color:var(--mut);font-size:13.5px">${esc(s.name)} • ${esc(s.artist)}</div>`
  +(list.length?list.map((c,i)=>`<div class="srow" style="align-items:flex-start"><span class="avatar" style="width:36px;height:36px;font-size:14px">A</span>
-   <span style="flex:1"><b>Avrumy</b> <span class="mut">${esc(c.when)}</span><div style="margin-top:2px">${esc(c.text)}</div></span>
+   <span style="flex:1"><b>You</b> <span class="mut">${esc(c.when)}</span><div style="margin-top:2px">${esc(c.text)}</div></span>
    <button class="dots" data-act="commentDel" data-id="${esc(id)}" data-i="${i}">${ic('trash')}</button></div>`).join('')
   :`<div class="empty" style="padding:26px">${ic('comment')}No comments yet. Write the first one.</div>`)
  +`<div class="sin"><input id="cmt" placeholder="Add a comment…" maxlength="300"></div>
@@ -1165,7 +1165,7 @@ function settingsSheet(){
  +`</div>`);
 }
 function accountSheet(){
- const nm=ME?ME.name:'Avrumy',em=ME?ME.email:'';
+ const nm=ME?ME.name:'',em=ME?ME.email:'';
  sheet(`<div class="shead">${ME&&ME.photo?`<img src="${esc(ME.photo)}" style="width:56px;height:56px;border-radius:50%;object-fit:cover" alt="">`:`<span class="avatar" style="width:56px;height:56px;font-size:24px">${esc((nm[0]||'A').toUpperCase())}</span>`}
   <div><div class="t">${esc(nm)}${ME&&ME.role==='admin'?' • Admin':''}</div><div class="a">${esc(em)}</div></div></div>`
  +srow('library','Your library','go','data-v="library"')

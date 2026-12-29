@@ -4,7 +4,7 @@ enName/heName/image). Canonical name = heName so EN+HE variants land on ONE
 singer page; artist photo from Zing. Ingests updates only."""
 import json, os, re, subprocess, tempfile, unicodedata, collections
 
-WORKER = "https://yidmusic.dispatch-avrumy500.workers.dev"
+WORKER = "https://yidmusic.yeshiva315.workers.dev"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 def norm(x):

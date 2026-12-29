@@ -23,7 +23,7 @@ AUTH_JS = r'''
    auth + status (counts only, for the watchdog) answers 401. Internal
    scripts (copier/dedupe) pass x-secret and keep working. */
 const AUTH_ID="__auth__";
-const OWNER_EMAILS=["yeshiva315@gmail.com","avrumy5872877@gmail.com","avrumy500@gmail.com"];
+const OWNER_EMAILS=["<owner-email>","<owner-email>","<owner-email>"];
 const b64u=buf=>btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
 const ub64u=s=>{s=String(s).replace(/-/g,"+").replace(/_/g,"/");while(s.length%4)s+="=";
  return Uint8Array.from(atob(s),c=>c.charCodeAt(0));};
@@ -373,7 +373,7 @@ a = a.replace("const saveAll=()=>{store.set('liked'", "let saveAll=()=>{store.se
 # account sheet: real user + admin + sign out
 old_acct = """function accountSheet(){
  sheet(`<div class="shead"><span class="avatar" style="width:56px;height:56px;font-size:24px">A</span>
-  <div><div class="t">Avrumy</div><div class="a">YidMusic • ${SONGS.length} songs • ${playable().length} playable</div></div></div>`
+  <div><div class="t">You</div><div class="a">YidMusic • ${SONGS.length} songs • ${playable().length} playable</div></div></div>`
  +srow('library','Your library','go','data-v="library"')
  +srow('up','Liked music','openList','data-k="liked"',liked.size+' songs')
  +srow('download','Downloads','openList','data-k="downloads"',downloads.size+' songs')
@@ -384,7 +384,7 @@ old_acct = """function accountSheet(){
 }"""
 assert old_acct in a
 new_acct = """function accountSheet(){
- const nm=ME?ME.name:'Avrumy',em=ME?ME.email:'';
+ const nm=ME?ME.name:'',em=ME?ME.email:'';
  sheet(`<div class="shead">${ME&&ME.photo?`<img src="${esc(ME.photo)}" style="width:56px;height:56px;border-radius:50%;object-fit:cover" alt="">`:`<span class="avatar" style="width:56px;height:56px;font-size:24px">${esc((nm[0]||'A').toUpperCase())}</span>`}
   <div><div class="t">${esc(nm)}${ME&&ME.role==='admin'?' • Admin':''}</div><div class="a">${esc(em)}</div></div></div>`
  +srow('library','Your library','go','data-v="library"')

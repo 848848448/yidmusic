@@ -215,7 +215,7 @@ async def main():
             out = subprocess.run(["curl","-s","--max-time","180","-A","Mozilla/5.0",
                 "-H","Content-Type: application/json","-H","x-secret: "+os.environ["INGEST_SECRET"],
                 "--data-binary","@"+tfpath,
-                os.environ.get("WORKER_URL","https://yidmusic.dispatch-avrumy500.workers.dev") + "/api/ingest"],
+                os.environ.get("WORKER_URL","https://yidmusic.yeshiva315.workers.dev") + "/api/ingest"],
                 capture_output=True, timeout=200).stdout
             if b'"total"' in out: break
             print("ingest retry", attempt, out.decode()[:120], flush=True)
@@ -234,7 +234,7 @@ async def main():
         import subprocess
         out = subprocess.run(["curl","-s","--max-time","120","-A","Mozilla/5.0",
             "-H","x-secret: "+os.environ.get("INGEST_SECRET",""),
-            os.environ.get("WORKER_URL","https://yidmusic.dispatch-avrumy500.workers.dev") + "/api/songs"],
+            os.environ.get("WORKER_URL","https://yidmusic.yeshiva315.workers.dev") + "/api/songs"],
             capture_output=True, timeout=150).stdout
         _all = json.loads(out)
         existing = {x.get("rid") or x["id"] for x in _all}

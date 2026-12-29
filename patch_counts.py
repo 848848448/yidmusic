@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Real numbers everywhere + only avrumy5872877@gmail.com is admin.
+"""Real numbers everywhere + only <owner-email> is admin.
 
 Owner order 2026-12-29 00:51 EST: real numbers for every thing; only
-avrumy5872877@gmail.com is the admin; at Weddings show how many WEDDINGS
+<owner-email> is the admin; at Weddings show how many WEDDINGS
 there are, not each track counted as a wedding; same for albums and
 everything else.
 
@@ -40,11 +40,11 @@ patch('build.py', [
     ('const C="yidmusic-shell-v23"', 'const C="yidmusic-shell-v24"'),
 
     # --- one admin, by email alone ---
-    ('''const OWNER_EMAILS=["yeshiva315@gmail.com","avrumy5872877@gmail.com","avrumy500@gmail.com"];''',
+    ('''const OWNER_EMAILS=["<owner-email>","<owner-email>","<owner-email>"];''',
      '''/* ONLY this email is admin (owner order 2026-12-29). Role is derived
    from the email on every request, so a stored role, being the first
    account, or any other email can never make anyone else admin. */
-const ADMIN_EMAIL="avrumy5872877@gmail.com";
+const ADMIN_EMAIL="owner@example.com"; /* real owner email kept out of the public repo; set locally before deploy */
 const isAdminEmail=e=>String(e||"").trim().toLowerCase()===ADMIN_EMAIL;
 const roleOf=u=>isAdminEmail(u&&u.email)?"admin":"user";'''),
 
@@ -312,9 +312,9 @@ const realIds=ids=>[...new Set(ids||[])].filter(id=>byId(id)).length;'''),
     ('''   <div class="a">Artist • ${a.list.length} songs${followed.has(a.name)?' • Following':''}</div></div></div>`).join('');''',
      '''   <div class="a">Artist • ${artistLabel(a)}${followed.has(a.name)?' • Following':''}</div></div></div>`).join('');'''),
     (''' main.innerHTML=`<div class="libhead"><div class="avatar">A</div><div>
-   <div style="font-size:22px;font-weight:700">Avrumy</div><div style="color:var(--mut)">YidMusic • ${SONGS.length} songs</div></div></div>`''',
+   <div style="font-size:22px;font-weight:700">You</div><div style="color:var(--mut)">YidMusic • ${SONGS.length} songs</div></div></div>`''',
      ''' main.innerHTML=`<div class="libhead"><div class="avatar">${esc(((ME&&ME.name)||'A')[0].toUpperCase())}</div><div>
-   <div style="font-size:22px;font-weight:700">${esc((ME&&ME.name)||'Avrumy')}</div><div style="color:var(--mut)">YidMusic • ${countsLine()}</div></div></div>`'''),
+   <div style="font-size:22px;font-weight:700">${esc((ME&&ME.name)||'')}</div><div style="color:var(--mut)">YidMusic • ${countsLine()}</div></div></div>`'''),
 
     # list page default number = tracks actually in the list
     (''' <div class="meta">${esc(sub||(list.length+' songs'))}</div>''',

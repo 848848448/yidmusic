@@ -8,7 +8,7 @@
 Env: BOT_TOKEN, INGEST_SECRET (from .copier_env/.ingest_secret via shell)."""
 import os, json, subprocess, urllib.request, concurrent.futures
 
-WORKER = os.environ.get("WORKER_URL", "https://yidmusic.dispatch-avrumy500.workers.dev")
+WORKER = os.environ.get("WORKER_URL", "https://yidmusic.yeshiva315.workers.dev")
 TOKEN = os.environ["BOT_TOKEN"]
 SECRET = os.environ.get("INGEST_SECRET") or open(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), ".ingest_secret")).read().strip()

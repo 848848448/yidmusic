@@ -93,7 +93,7 @@ async def main():
     for i in range(0, len(batch), 25):
         chunk = batch[i:i+25]
         req = urllib.request.Request(
-            os.environ.get("WORKER_URL", "https://yidmusic.dispatch-avrumy500.workers.dev") + "/api/ingest",
+            os.environ.get("WORKER_URL", "https://yidmusic.yeshiva315.workers.dev") + "/api/ingest",
             data=json.dumps(chunk).encode(), method="POST",
             headers={"Content-Type": "application/json", "x-secret": os.environ["INGEST_SECRET"],
                      "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) YidMusicCopier/1.0"})

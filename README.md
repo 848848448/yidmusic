@@ -1,5 +1,5 @@
 # YidMusic
-Live: https://yidmusic.dispatch-avrumy500.workers.dev (dispatch Cloudflare, free, separate from YidPlus)
+Live: https://yidmusic.yeshiva315.workers.dev (Cloudflare, free, separate from YidPlus)
 Storage — NO KV, NO D1 (owner order 2026-12-28 "מ'גייט נישט ניצן קיין KV"):
 music files AND the song-list index both live in our private Telegram channel
 "YidMusic Vault". Index = pinned document yidmusic-index.json in the vault;
@@ -30,11 +30,11 @@ CHANNEL_ID set (index has nowhere to save without vault) — by design.
 
 2026-12-28: GET /worker.js.txt on dispatch serves paste-ready worker code
 (build.py two-pass: served copy is complete, its own /worker.js.txt empty,
-no secrets in code) for dashboard-editor deploy to yeshiva315 account
+no secrets in code) for dashboard-editor deploy to primary account
 (yidmusic.yeshiva315.workers.dev) without API token/KV. Verified live:
 200 text/plain 84363 bytes, node --check OK, status songs57 playable9 kv:false.
 
-2026-12-28 YT Music look built+deployed dispatch (proxy yeshiva315 shows it):
+2026-12-28 YT Music look built+deployed dispatch (proxy primary shows it):
 black/red, Home/Samples/Explore/Library, mini-player, video player Song/Video,
 Like/Share/Save/Download, Up Next/Lyrics/Related, Search, Library playlists/
 liked/downloads/history, Explore, Samples, artist/channel, desktop sidebar.
@@ -57,7 +57,7 @@ each singer's page, name variants unified e.g. מאטי איליאוויטש=א�
 Home/Explore artist circles, Library artist list, Search artist results,
 player artist name + Related = same singer. Artist page: hero, Play/Shuffle/
 Follow, Songs by date, Music videos, Lyrics, More artists. /api/artists +
-status artists count. Deployed dispatch (yeshiva315 proxy shows it), verified
+status artists count. Deployed dispatch (primary proxy shows it), verified
 live: songs57 playable9 artists30, top מאטי אילאוויטש 15, מיכאל שניצלער 8,
 ליפא שמעלצער 5. No KV.
 
@@ -86,7 +86,7 @@ source channel stripped in API/UI.
   posts over SEED/vault index. /api/status shows auto/autoChecked/autoFound;
   /api/refresh forces a re-scrape.
 - auto_update.py: same scrape locally, bakes new/changed into seed.json,
-  rebuild+redeploy dispatch only if changed (yeshiva315 proxies dispatch).
+  rebuild+redeploy dispatch only if changed (primary proxies dispatch).
   Cron yidmusic-auto-update every 6h runs it; silent unless new songs.
 - PROOF 2026-12-28: removed newest song Yiddish_Music_Videos/242 from seed
   (25 playable), deployed, live /api/refresh found 8 and songs=26 with 242
@@ -228,7 +228,7 @@ TG_API_HASH/BOT_TOKEN env; cursors resume.
 Root causes measured live: stream TTFB 0.95-4.86s. Every play/seek range did
 idx() (MEM 5min only; on miss baseIdx ALWAYS readPinned = 3 Telegram calls +
 ~1.4MB index download, plus possible 8-channel preview scrape) + Bot getFile
-round-trip + Telegram file fetch, through yeshiva315 proxy -> dispatch.
+round-trip + Telegram file fetch, through primary proxy -> dispatch.
 Content-Type was application/octet-stream + Content-Disposition attachment.
 Worker was 1.47MB (771-item seed with full text) to parse per cold isolate.
 /api/songs 642KB no-store with file_id exposed, cache-buster fetch in app.
@@ -312,7 +312,7 @@ WHY broken/slow (measured): newest songs stream 404 (Express 15028/14207)
 — per-colo stale index: /api/songs from one colo listed them, stream hit
 another colo whose cached index lacked them and returned 404 immediately.
 Cold stream TTFB 0.7-3.7s (Telegram getFile+file fetch through
-yeshiva315 proxy->dispatch). Home rendered ~76 cover images, 1649/1738
+primary proxy->dispatch). Home rendered ~76 cover images, 1649/1738
 covers are /api/cover, each cover did idx+getFile+Telegram fetch with no
 edge cache, competing with the stream. Explore Artists rendered ALL 784+
 artist circles. Samples set src+preload=metadata on 40 videos. Player
@@ -505,7 +505,7 @@ cannot enter at all; admin sees who is online now, how many signed up, all stats
 - Accounts NO KV/NO D1: users + admin settings in a special __auth__ entry
   inside the same pinned Telegram-vault index (ingest preserves it, songs API
   filters it). Passwords PBKDF2-100k hashed. Session = HMAC cookie, 180 days.
-  First account = admin; owner emails (yeshiva315/avrumy5872877/avrumy500
+  First account = admin; owner emails (primary/<owner>/<owner>
   @gmail.com) are admin on sign-up. Library (liked/playlists/history/settings)
   syncs to the account.
 - Admin settings (account menu + Settings, admin only): online now list
@@ -518,9 +518,9 @@ cannot enter at all; admin sees who is online now, how many signed up, all stats
 - Google sign-in: full OAuth flow built (/api/auth/google + callback,
   creates/links account by email, photo/name). NOT live yet: needs
   GOOGLE_CLIENT_ID + GOOGLE_CLIENT_SECRET worker secrets and Google console
-  redirect URIs https://yidmusic.dispatch-avrumy500.workers.dev/api/auth/google/callback
+  redirect URIs https://yidmusic.<dispatch-subdomain>.workers.dev/api/auth/google/callback
   and https://yidmusic.yeshiva315.workers.dev/api/auth/google/callback
-  (yeshiva315 proxies dispatch, so callback lands on dispatch). Until then
+  (primary proxies dispatch, so callback lands on dispatch). Until then
   the Google button says "not set up yet" — do not claim Google works.
 - Proof live: unauth / = sign-in page, songs/stream 401; test sign-up ->
   admin, me/songs/presence/admin-stats OK (2070 songs, stats correct),
@@ -554,12 +554,12 @@ poll 60s, unchanged poll = 0ms no-op; saveState throttled 2.5s.
 Proof headless Chrome, local mirror, live 2070 songs, 390px: home/
 explore/library render 7ms, 6 bottom-scrolls appended 20 rows each
 (page grew, place kept), scroll back to top y=0, search 7ms.
-Deployed dispatch (yeshiva315 proxy), SW v23 live, status 2070,
+Deployed dispatch (primary proxy), SW v23 live, status 2070,
 stream 206, copier/dedupe/supervisor still running. Phone proof his:
 close/reopen once for SW v23, scroll down/up.
 
 ## 2026-12-29 — real numbers everywhere + only one admin (SW v24, deployed)
-Owner: real numbers for every thing; only avrumy5872877@gmail.com is the
+Owner: real numbers for every thing; only <owner-email> is the
 admin; at Weddings show how many WEDDINGS, not each track as a wedding;
 same for albums and everything.
 - One canonical count definition, client and server identical (server
@@ -584,12 +584,12 @@ same for albums and everything.
   /api/status and /api/refresh now return the real breakdown (songs is
   real songs; total/playable is everything). /api/artists count = his
   songs, with videos/weddings/weddingTracks/total separate.
-- Admin: ADMIN_EMAIL=avrumy5872877@gmail.com only. Role is derived from
+- Admin: ADMIN_EMAIL=<owner-email> only. Role is derived from
   the email on every request (pubUser/currentUser/admin endpoints/
   maintenance), stored roles are normalized on every auth save, first
-  account and the other owner emails (yeshiva315/avrumy500) no longer
+  account and the other owner emails (<owner emails>) no longer
   grant admin, make/remove-admin is gone from the UI and refused by the
-  server ("Only avrumy5872877@gmail.com is admin"). The disabled test
+  server ("Only <owner-email> is admin"). The disabled test
   account is therefore no longer admin. He can sign up even if new
   sign-ups are closed. Admins stat can only ever be 0 or 1.
 - Proof: worker + 5 app scripts node --check clean; deploy 200,
@@ -598,7 +598,7 @@ same for albums and everything.
   /api/admin/stats 401; served app has counts helpers, no "Make admin";
   dedupe run_once clean (2070 items, 0 dup groups); copier/dedupe/
   supervisor still running, weddings still copying. Phone proof his:
-  close/reopen once for SW v24, sign in with avrumy5872877@gmail.com
+  close/reopen once for SW v24, sign in with <owner-email>
   (Admin settings appears; any other email gets no Admin).
 
 ## 2026-12-29 — player/video issues + slow upload + Artists place (SW v26)
@@ -647,11 +647,11 @@ Google sign-in: /api/auth/google-idtoken added (ID-token verify, aud
 check) so only GOOGLE_CLIENT_ID is needed on the worker, no secret.
 STILL NOT LIVE: no Google client ID exists yet — parent/owner browser
 step: Google console OAuth client (Web) with redirect URIs
-https://yidmusic.dispatch-avrumy500.workers.dev/api/auth/google/callback
+https://yidmusic.<dispatch-subdomain>.workers.dev/api/auth/google/callback
 and https://yidmusic.yeshiva315.workers.dev/api/auth/google/callback,
 then set GOOGLE_CLIENT_ID (+SECRET for the redirect flow) on the worker.
 Until then the Google button says not set up; email sign-in works, only
-avrumy5872877@gmail.com is admin. Do not claim Google works.
+<owner-email> is admin. Do not claim Google works.
 Proof: worker + 5 app scripts node --check clean, deploy 200 secrets kept,
 SW v26 live, served HTML has artistsPlace/smallx, status 2083 songs /
 1156 artists / kv:false, copier+dedupe+supervisor running (one orphan

@@ -5,7 +5,7 @@ Route: public Telegram previews t.me/s/<channel> for all his music channels.
 Playable video/audio posts are merged into seed.json (served directly from
 Telegram CDN through the worker /api/stream proxy; source channel is stripped
 by the API/UI). If anything new/changed is found: rebuild + redeploy dispatch
-(the yeshiva315 worker proxies dispatch, so it updates too) + verify live.
+(the primary worker proxies dispatch, so it updates too) + verify live.
 
 The worker ALSO self-scrapes previews every 15 min (build.py freshPreview),
 so new songs appear even between runs of this script. This script is the
@@ -107,7 +107,7 @@ def main():
     subprocess.run([sys.executable, f"{HERE}/build.py"], check=True)
     subprocess.run(["node", "--check", f"{HERE}/worker.js"], check=True)
     subprocess.run([sys.executable, f"{HERE}/deploy.py"], check=True)
-    for url in ("https://yidmusic.dispatch-avrumy500.workers.dev/api/status",
+    for url in ("https://yidmusic.yeshiva315.workers.dev/api/status",
                 "https://yidmusic.yeshiva315.workers.dev/api/status"):
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=30) as r:

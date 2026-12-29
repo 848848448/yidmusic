@@ -224,7 +224,7 @@ const AUTH_ID="__auth__";
 /* ONLY this email is admin (owner order 2026-12-29). Role is derived
    from the email on every request, so a stored role, being the first
    account, or any other email can never make anyone else admin. */
-const ADMIN_EMAIL="avrumy5872877@gmail.com";
+const ADMIN_EMAIL="owner@example.com"; /* real owner email kept out of the public repo; set locally before deploy */
 const isAdminEmail=e=>String(e||"").trim().toLowerCase()===ADMIN_EMAIL;
 const roleOf=u=>isAdminEmail(u&&u.email)?"admin":"user";
 const b64u=buf=>btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
@@ -422,7 +422,7 @@ const legalPage=(title,body)=>`<!DOCTYPE html><html lang="en"><head><meta charse
 main{max-width:760px;margin:0 auto;padding:32px 20px 64px}h1{font-size:28px}h2{font-size:19px;margin-top:28px}
 a{color:#ff4d6d}.mut{color:#aaa;font-size:14px}</style></head><body><main>
 <p><a href="/">← YidMusic</a></p><h1>${title}</h1>${body}
-<p class="mut">Questions? Contact <a href="mailto:avrumy5872877@gmail.com">avrumy5872877@gmail.com</a>.</p>
+<p class="mut">Questions? Contact <a href="mailto:<owner-email>"><owner-email></a>.</p>
 </main></body></html>`;
 const PRIVACY_HTML=legalPage("Privacy Policy",`
 <p class="mut">Last updated: December 29, 2026</p>
