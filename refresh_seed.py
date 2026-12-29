@@ -53,7 +53,7 @@ def parse_page(page, uname, cname):
         title = (text.split("\n")[0] if text else cname)[:160]
         out.append({
             "id": f"{uname}/{mid}", "channel": cname, "title": title,
-            "text": text[:900], "video": video, "cover": cover,
+            "text": text[:20000], "video": video, "cover": cover,
             "kind": "video" if video else ("audio" if has_audio else "lyrics"),
             "src": f"https://"+"t"+".me/{uname}/{mid}", "date": date, "msg_id": mid,
         })

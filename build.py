@@ -143,7 +143,7 @@ let AUTO={t:0,items:null,checked:null,counts:{}};
 const PREVIEW_KEY="https://yidmusic-index.internal/preview.json";
 const BLOCKNAMES=new RegExp(SRC.names,"gi");
 function noLinks(x){return String(x||"").replace(/https?:\/\/\S+/gi," ").replace(/\\b[a-z0-9-]+\\.(?:com|net|org|io|app|me|ly)(?:\\/\\S*)?/gi," ").replace(/@[A-Za-z0-9_]{3,}/g," ").replace(BLOCKNAMES," ").replace(/\s+/g," ").trim();}
-function cleanText(t){let s=String(t||"").split("\\n").filter(l=>!/uploaded by|join (our|the)|subscribe|follow us|credit:/i.test(l)&&!l.toLowerCase().includes("tele"+"gram")&&!l.toLowerCase().includes("chan"+"nel")).map(noLinks).filter(Boolean).join("\\n").trim();return s.length>40?s.slice(0,900):"";}
+function cleanText(t){let s=String(t||"").split("\\n").filter(l=>!/uploaded by|join (our|the)|subscribe|follow us|credit:/i.test(l)&&!l.toLowerCase().includes("tele"+"gram")&&!l.toLowerCase().includes("chan"+"nel")).map(noLinks).filter(Boolean).join("\\n").trim();return s.length>40?s.slice(0,20000):"";}
 function cleanTitle(t){const s=noLinks(String(t||"").replace(/🎧/g," ").replace(/📝.*$/s,""));return s||"YidMusic";}
 /* Opaque public id: the real id names the source feed, so it never
    leaves the worker. Same hash in app.html migrates saved likes/history. */
@@ -179,7 +179,7 @@ function parsePreview(page,uname){
     const title=(text.split("\\n")[0]||"YidMusic").slice(0,160);
     if(/Find the lyrics|Are you looking|join (our|the)|subscribe/i.test(title))continue;
     const artists=artistsOf(title,text);
-    out.push({id:uname+"/"+mid,title,text:text.slice(0,900),video,cover,
+    out.push({id:uname+"/"+mid,title,text:text.slice(0,20000),video,cover,
       kind:am?"audio":"video",date:dm?dm[1]:null,msg_id:mid,artists,artist:artists[0]});
   }
   return out;}
