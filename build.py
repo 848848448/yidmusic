@@ -186,7 +186,7 @@ async function saveIndex(env,data){
 }
 
 const ICON=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="110" fill="#000"/><circle cx="256" cy="256" r="150" fill="#ff0033"/><path d="M215 175v162l135-81z" fill="#fff"/></svg>`;
-const SW=`const C="yidmusic-shell-v30";self.addEventListener("install",e=>{self.skipWaiting()});
+const SW=`const C="yidmusic-shell-v32";self.addEventListener("install",e=>{self.skipWaiting()});
 self.addEventListener("activate",e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k.startsWith("yidmusic-shell")&&k!==C).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
 self.addEventListener("fetch",e=>{const u=new URL(e.request.url);
  if(e.request.method!=="GET")return;
@@ -408,11 +408,53 @@ function realCounts(list){
   songs++;
   if(arts[0]!=="YidMusic"){
    const y=x.date?new Intl.DateTimeFormat("en-US",{timeZone:"America/New_York",year:"numeric"}).format(new Date(x.date)):"";
-   const k=arts[0]+"|"+y;alb.set(k,(alb.get(k)||0)+1);}}
- let albums=0;for(const n of alb.values())if(n>=3)albums++;
+   const k=x.album?arts[0]+"|album|"+x.album:arts[0]+"|"+y;alb.set(k,(alb.get(k)||0)+1);}}
+ let albums=0;for(const [k,n] of alb)if(k.includes("|album|")||n>=3)albums++;
  return{total:items.length,playable:items.length,songs,videos,otherVideos,
   weddings:wed.size,weddingTracks,albums,artists:artists.size,
   newest:items.length?[...items].sort((a,b)=>(Date.parse(b.date)||0)-(Date.parse(a.date)||0))[0].date:null};}
+
+/* public legal pages (Google OAuth branding needs reachable homepage/privacy/terms) */
+const legalPage=(title,body)=>`<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${title} — YidMusic</title><link rel="icon" href="/icon.svg">
+<style>body{margin:0;background:#000;color:#eee;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.6}
+main{max-width:760px;margin:0 auto;padding:32px 20px 64px}h1{font-size:28px}h2{font-size:19px;margin-top:28px}
+a{color:#ff4d6d}.mut{color:#aaa;font-size:14px}</style></head><body><main>
+<p><a href="/">← YidMusic</a></p><h1>${title}</h1>${body}
+<p class="mut">Questions? Contact <a href="mailto:avrumy5872877@gmail.com">avrumy5872877@gmail.com</a>.</p>
+</main></body></html>`;
+const PRIVACY_HTML=legalPage("Privacy Policy",`
+<p class="mut">Last updated: December 29, 2026</p>
+<p>YidMusic is a music listening service. This page explains what information we collect and how we use it.</p>
+<h2>Information we collect</h2>
+<p>When you create an account we collect your name and email address. If you sign in with Google, Google shares your name, email address, and profile picture with us so we can create and secure your account; we do not receive your Google password and we do not access your Gmail, Drive, or other Google data.</p>
+<p>We also store your library activity inside YidMusic, such as liked songs, playlists, downloads, and listening history, so the service works across your devices. Basic technical information (such as device type and sign-in times) is kept to run and protect the service.</p>
+<h2>How we use it</h2>
+<p>We use this information only to provide YidMusic: signing you in, showing your library, remembering your preferences, and keeping accounts secure. We do not sell your personal information, and we do not use it for advertising.</p>
+<h2>Sharing</h2>
+<p>We do not share your personal information with third parties except the service providers needed to run YidMusic (for example, hosting and sign-in providers), or when required by law.</p>
+<h2>Your choices</h2>
+<p>You can ask us to delete your account and its data at any time by emailing us. Deleting your account removes your sign-in and library data from YidMusic.</p>
+<h2>Children</h2>
+<p>YidMusic is not directed at children under 13, and we do not knowingly collect their personal information.</p>
+<h2>Changes</h2>
+<p>If this policy changes, the updated version will be posted on this page.</p>`);
+const TERMS_HTML=legalPage("Terms of Service",`
+<p class="mut">Last updated: December 29, 2026</p>
+<p>By using YidMusic you agree to these terms.</p>
+<h2>The service</h2>
+<p>YidMusic lets signed-in users listen to music and videos, build playlists, and save favorites. You need an account to enter, and you are responsible for keeping your sign-in secure and for activity under your account.</p>
+<h2>Acceptable use</h2>
+<p>Use YidMusic for personal listening only. Do not misuse the service: no attempting to break security, overload the service, access other users' accounts, or use the service for anything unlawful.</p>
+<h2>Content</h2>
+<p>Music and videos on YidMusic belong to their respective owners. Listening on YidMusic does not give you ownership or redistribution rights in that content.</p>
+<h2>Accounts</h2>
+<p>We may suspend or close accounts that break these terms. You may stop using YidMusic and ask us to delete your account at any time.</p>
+<h2>Availability</h2>
+<p>YidMusic is provided as-is. We work to keep it running but do not guarantee it will always be available or error-free, and features may change.</p>
+<h2>Changes</h2>
+<p>If these terms change, the updated version will be posted on this page. Continuing to use YidMusic after a change means you accept the new terms.</p>`);
 
 export default{async fetch(req,env,ctx){
  const u=new URL(req.url);
@@ -420,7 +462,11 @@ export default{async fetch(req,env,ctx){
  /* sign-in gate: without sign-in nobody enters at all */
  const internal=!!env.INGEST_SECRET&&req.headers.get("x-secret")===env.INGEST_SECRET;
  const openPath=u.pathname==="/icon.svg"||u.pathname==="/manifest.json"||u.pathname==="/sw.js"||
+  u.pathname==="/privacy"||u.pathname==="/terms"||
   u.pathname==="/api/status"||u.pathname.startsWith("/api/auth/");
+ if(u.pathname==="/privacy"||u.pathname==="/terms")
+   return new Response(u.pathname==="/privacy"?PRIVACY_HTML:TERMS_HTML,
+     {headers:{"content-type":"text/html;charset=utf-8","cache-control":"public,max-age=3600"}});
  let me=null;
  if(!openPath&&!internal){
    me=await currentUser(env,req,ctx);
@@ -658,7 +704,7 @@ export default{async fetch(req,env,ctx){
      artist:noLinks(x.artist)||"YidMusic",
      artists:(x.artists&&x.artists.length?x.artists:[x.artist||"YidMusic"]).map(a=>noLinks(a)||"YidMusic"),
      artist_img:x.artist_img?"/api/artist-img/"+tok(x.id):null,artist_img_for:x.artist_img_for?noLinks(x.artist_img_for):null,
-     kind:x.kind,date:x.date,added:x.added||null,playable:true,
+     kind:x.kind,date:x.date,added:x.added||null,playable:true,album:x.album?noLinks(x.album):null,
      w:(String(x.id).startsWith("Weddingstodownload/")||/^MusicOnTime\/\d+-\d+$/.test(String(x.id)))?1:undefined,
      grp:(String(x.id).match(/^(.+\/\d+)-\d+$/)||[])[1]?tok("zip|"+String(x.id).match(/^(.+\/\d+)-\d+$/)[1]):undefined,
      cover:"/api/cover/"+tok(x.id)+"?v=6",
@@ -720,7 +766,7 @@ export default{async fetch(req,env,ctx){
    const pos=new Map(cur.map((x,i)=>[x.id,i]));
    const normD=x=>String(x||"").toLowerCase().split("•")[0].replace(/\[.*?\]/g," ").replace(/[^a-z0-9\u0590-\u05ff]+/g," ").trim();
    const isWedId=id=>String(id).startsWith("Weddingstodownload/")||/^MusicOnTime\/\d+-\d+$/.test(String(id))||/-\d+$/.test(String(id));
-   const dupKey=x=>{if(isWedId(x.id))return null;const a=normD(x.artist),t=normD(x.title);
+   const dupKey=x=>{if(isWedId(x.id)||x.album)return null;const a=normD(x.artist),t=normD(x.title);
      if(/^(chupa|meal|first dance|second dance|third dance|kumzitz|pre dance|ballad|classical|upbeat|hora|intro|track|song)\b/.test(t))return null;
      return(a&&a!=="yidmusic"&&t)?t+"|"+a:null};
    const seenKeys=new Set(cur.map(dupKey).filter(Boolean));

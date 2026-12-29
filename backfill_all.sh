@@ -8,6 +8,8 @@ source .copier_env
 while true; do
   echo "=== watch batch $(date -Is) ===" >> backfill.log
   MODE=watch LIMIT=200 .venv/bin/python forwarder.py >> backfill.log 2>&1 9>&-
+  echo "=== drive albums batch $(date -Is) ===" >> backfill.log
+  DRIVE_LIMIT=120 .venv/bin/python drive_import.py >> backfill.log 2>&1 9>&-
   echo "=== weddings batch $(date -Is) ===" >> backfill.log
   SOURCES=Weddingstodownload,MusicOnTime LIMIT=120 .venv/bin/python forwarder.py >> backfill.log 2>&1 9>&-
   echo "=== new channels batch $(date -Is) ===" >> backfill.log

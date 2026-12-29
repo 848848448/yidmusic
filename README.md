@@ -691,3 +691,58 @@ Copier/dedupe/supervisor restarted and running; new posts from both
 auto-upload via watch batch. Backfill of the group NOT complete yet.
 Note: Yiddish_Music_Playlist/Lyrics/Videos/YiddisheMusic/linkstogo show
 UserNotParticipantError (not in dialogs) — already-copied music stays.
+
+## 2026-12-29 — New Albums Drive import (owner order)
+Owner: take the first Drive link (New Albums, all albums folder) and put all
+that music up. Folder "New Albums 3.0 Drive": 74 albums, 735 MP3 tracks,
+7.5GB, 22 booklet PDFs (not uploaded — music only). drive_import.py runs in
+backfill_all.sh after the watch batch (same single MTProto session, never
+parallel): downloads via the connected Drive connector, uploads into the
+Vault with ID3 title/artist/album + cover, >19MB audio compressed, ingests
+with album field; newest albums first, resumable via drive_state.json,
+inventory cached 6h so new albums in that Drive flow in by themselves.
+No Drive link/source exposed anywhere. Albums now group by real album name
+(app + server counts, SW v31); album tracks are exempt from dedupe so a
+whole album stays whole. First batch proof: 24 tracks ingested, stream 206
+audio/mpeg, cover 200 JPEG, status total 1846 -> 1870, albums 105 -> 108.
+Full 735 not yet in at report time — copying continues every loop.
+
+
+## 2026-12-29 — Google sign-in secrets set live
+Downloaded OAuth client JSON (project shorts-e05cc, both workers.dev
+redirect URIs + origins registered) -> GOOGLE_CLIENT_ID +
+GOOGLE_CLIENT_SECRET set as worker secret_text bindings via Cloudflare
+secrets API (values never printed/committed). Live proof: /api/auth/me
+google:true on both hosts; /api/auth/google 302 to
+accounts.google.com with client_id matching the JSON and registered
+dispatch callback + state cookie; bogus ID token -> 401 (configured,
+not 503). deploy.py now includes the Google names and keep_bindings
+unless all 5 secrets are passed, so a redeploy cannot wipe them.
+NOT yet proven: a real owner Google account completing sign-in on his
+phone/browser. If the consent screen is still in Testing, only listed
+test users can sign in; publishing the app (Google Auth Platform >
+Audience > Publish app, browser step) is needed for everyone — scopes
+are only openid/email/profile.
+
+## 2026-12-29 — Albums place (owner approved pictures, SW v32)
+Owner: no place where albums go — make a place to see all albums.
+Picture-first approved, then built exactly as pictured: Explore has a
+clear Albums section with real count + See all (and an Albums chip);
+Library Albums opens the same full Albums place; desktop sidebar has
+Albums (Home/Explore/Library/Albums/Samples), phone bottom bar unchanged
+(Home/Samples/Explore/Library). Albums page: back + Albums, real count,
+Search albums, Recent/A-Z/Most songs, 2-column phone grid / 5-column
+desktop grid scrolling down through ALL albums, appending 30 at a time
+in place (never rebuilds/freezes), More albums button as fallback.
+Every existing album grouping stays visible: real named albums plus the
+singer+year groupings that already make up the album count; only audio
+singles with a real singer — weddings stay in Weddings, videos/non-music
+never mix in. Tap an album: cover, name, Album • singer • N songs,
+Play/Shuffle, tracks numbered in album order. No source link anywhere.
+Proof (headless, live data, phone 412px + desktop 1440px): status
+albums=114 and page count 114, appended cards 114 unique, search GUTS
+1 album/10 songs, all three sorts, GUTS tracks in pictured order,
+Play starts (t>0, readyState 4), Shuffle changes order and plays,
+Library Albums and desktop sidebar Albums open the same place.
+Both hosts serve the identical build, SW v32, google:true preserved.
+Phone proof still owed: close/reopen once.

@@ -6,10 +6,10 @@ ACCOUNT="f4c81a42b5a39505cf2cd8264f0a66de"; SCRIPT="yidmusic"
 code=open("/home/hatch/workspace/yidmusic/worker.js","rb").read()
 bindings=[]  # NO KV (owner order): index lives pinned in Telegram vault
 # secrets passed via env only at deploy time, stored as secret_text bindings, never printed
-for name in ("BOT_TOKEN","CHANNEL_ID","INGEST_SECRET"):
+for name in ("BOT_TOKEN","CHANNEL_ID","INGEST_SECRET","GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET"):
     if os.environ.get(name): bindings.append({"type":"secret_text","name":name,"text":os.environ[name]})
 meta={"main_module":"worker.js","compatibility_date":"2025-01-01","bindings":bindings}
-if len(bindings)<3: meta["keep_bindings"]=["secret_text"]  # preserve existing secrets, never wipe
+if len(bindings)<5: meta["keep_bindings"]=["secret_text"]  # preserve existing secrets, never wipe
 b="----"+uuid.uuid4().hex
 def part(name,ctype,data,filename=None):
     h=f'--{b}\r\nContent-Disposition: form-data; name="{name}"'

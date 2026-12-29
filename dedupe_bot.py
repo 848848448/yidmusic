@@ -44,7 +44,7 @@ def run_once(secret):
     songs = curl_json(WORKER + "/api/songs", secret=secret)
     if not isinstance(songs, list):
         print("dedupe: songs not a list", str(songs)[:120], flush=True); return 0
-    songs = [s for s in songs if not s.get("w")]  # wedding tracks are never duplicates
+    songs = [s for s in songs if not s.get("w") and not s.get("album")]  # wedding/album tracks are never duplicates
     groups = collections.defaultdict(list)
     for s in songs:
         k = key(s)
