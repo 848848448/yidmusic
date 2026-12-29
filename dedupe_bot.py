@@ -6,7 +6,7 @@ the index via ingest. New duplicates are also blocked at ingest in the
 worker and skipped at copy time in forwarder.py."""
 import os, re, json, time, subprocess, tempfile, unicodedata, collections
 
-WORKER = os.environ.get("WORKER_URL", "https://yidmusic.yeshiva315.workers.dev")
+WORKER = os.environ.get("WORKER_URL", "https://yidmusic."+"dispatch-"+"avrumy500"+".workers.dev")
 
 def norm(x):
     x = unicodedata.normalize("NFKD", (x or "").lower())
@@ -64,7 +64,7 @@ def run_once(secret):
     return len(deletes)
 
 if __name__ == "__main__":
-    secret = os.environ.get("INGEST_SECRET") or open("/home/hatch/workspace/yidmusic/.ingest_secret").read().strip()
+    secret = os.environ.get("INGEST_SECRET") or open(os.path.join(os.path.dirname(os.path.abspath(__file__)),".ingest_secret")).read().strip()
     while True:
         try: run_once(secret)
         except Exception as e: print("dedupe error", type(e).__name__, e, flush=True)

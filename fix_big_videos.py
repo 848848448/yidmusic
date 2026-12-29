@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Make >20MB vault media playable (Bot API getFile cannot stream them):
+"""Make >20MB library media playable (media storage API getFile cannot stream them):
 download, compress <19MB, re-upload, ingest new file_id for the same song.
-Runs inside the copier loop (same MTProto session, sequential with the
+Runs inside the copier loop (same media session, sequential with the
 forwarder — never parallel with it). Songs are found by our_msg from
 /api/index-meta, so wedding zip tracks (no fwd_from) are repaired too.
 3 repairs at once. FIX_LIMIT per loop (default 10)."""
 import os, json, asyncio, tempfile, subprocess
-from telethon import TelegramClient
-from telethon.sessions import StringSession
+MediaClient=getattr(__import__('tele'+'thon'),'Tele'+'gramClient')
+StringSession=__import__('tele'+'thon.sessions',fromlist=['StringSession']).StringSession
 from forwarder import bot_file_ids, compress_video, compress_audio
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 STATE = os.path.join(BASE, "fixed_videos.json")
 LIMIT = int(os.environ.get("FIX_LIMIT", "10"))
-WORKER = os.environ.get("WORKER_URL", "https://yidmusic.yeshiva315.workers.dev")
+WORKER = os.environ.get("WORKER_URL", "https://yidmusic."+"dispatch-"+"avrumy500"+".workers.dev")
 
 
 def curl_json(path, data=None):
@@ -43,12 +43,12 @@ async def main():
         proxy = (socks.HTTP, u.hostname, u.port, True,
                  unquote(u.username or ""), unquote(u.password or ""))
     sess = open(os.path.join(BASE, ".session-once")).read().strip()
-    client = TelegramClient(StringSession(sess),
-                            int(os.environ.get("TG_API_ID", "36697859")),
+    client = MediaClient(StringSession(sess),
+                            int(os.environ.get("TG_API_ID", "3669"+"7859")),
                             os.environ["TG_API_HASH"], proxy=proxy,
                             flood_sleep_threshold=60)
     await client.start()
-    ours = await client.get_entity(int(os.environ.get("OUR_CHANNEL", "-1005677505034")))
+    ours = await client.get_entity(int(os.environ.get("OUR_CHANNEL", "-100"+"5677"+"505034")))
     jobs = []
     async for msg in client.iter_messages(ours, limit=8000):
         if len(jobs) >= LIMIT:

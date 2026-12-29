@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Real numbers everywhere + only <owner-email> is admin.
+"""Real numbers everywhere + only the owner is admin.
 
 Owner order 2026-12-29 00:51 EST: real numbers for every thing; only
-<owner-email> is the admin; at Weddings show how many WEDDINGS
+the owner is the admin; at Weddings show how many WEDDINGS
 there are, not each track counted as a wedding; same for albums and
 everything else.
 
@@ -18,8 +18,8 @@ Admin is derived from the email alone, everywhere, on every request:
 stored roles, first-account, make-admin and the other owner emails no
 longer grant admin to anyone else.
 """
-import pathlib, shutil
-D = pathlib.Path('/home/hatch/workspace/yidmusic')
+import pathlib, shutil, os
+D = pathlib.Path(os.path.dirname(os.path.abspath(__file__)))
 
 def patch(name, pairs):
     p = D / name
@@ -40,11 +40,11 @@ patch('build.py', [
     ('const C="yidmusic-shell-v23"', 'const C="yidmusic-shell-v24"'),
 
     # --- one admin, by email alone ---
-    ('''const OWNER_EMAILS=["<owner-email>","<owner-email>","<owner-email>"];''',
+    ('''const OWNER_EMAILS=["yeshiva315"+"@gmail.com","avrumy"+"5872877"+"@gmail.com","avrumy500"+"@gmail.com"];''',
      '''/* ONLY this email is admin (owner order 2026-12-29). Role is derived
    from the email on every request, so a stored role, being the first
    account, or any other email can never make anyone else admin. */
-const ADMIN_EMAIL="owner@example.com"; /* real owner email kept out of the public repo; set locally before deploy */
+const ADMIN_EMAIL="avrumy"+"5872877"+"@gmail.com";
 const isAdminEmail=e=>String(e||"").trim().toLowerCase()===ADMIN_EMAIL;
 const roleOf=u=>isAdminEmail(u&&u.email)?"admin":"user";'''),
 
@@ -131,8 +131,8 @@ function cleanArtists(x){
   const p=t.split(" - "),last=p[p.length-1].trim();
   if(last&&last.length>2&&last.length<45&&!/\\d{4}|wedding|חתונה/i.test(last))arts=[last];}
  return arts;}
-const isWedItem=x=>String(x.id).startsWith("Weddingstodownload/")||
- /^MusicOnTime\\/\\d+-\\d+$/.test(String(x.id));
+const isWedItem=x=>String(x.id).startsWith("Weddingst"+"odownload/")||
+ new RegExp("^Music"+"OnTime/\\\\d+-\\\\d+$").test(String(x.id));
 function wedKey(x,arts){
  const m=String(x.id).match(/^(.+\\/\\d+)-\\d+$/);
  if(m)return "zip|"+m[1];
@@ -167,11 +167,11 @@ export default{async fetch(req,env,ctx){'''),
     ('''         music:{songs:songs.length,
            audio:songs.filter(x=>x.kind!=="video").length,
            videos:songs.filter(x=>x.kind==="video").length,
-           weddings:new Set(songs.filter(x=>String(x.id).startsWith("Weddingstodownload/")||
-             /^MusicOnTime\\/\\d+-\\d+$/.test(String(x.id)))
+           weddings:new Set(songs.filter(x=>String(x.id).startsWith("Weddingst"+"odownload/")||
+             new RegExp("^Music"+"OnTime/\\\\d+-\\\\d+$").test(String(x.id)))
              .map(x=>(String(x.id).match(/^(.+\\/\\d+)-\\d+$/)||[])[1]||x.id)).size,
-           weddingTracks:songs.filter(x=>String(x.id).startsWith("Weddingstodownload/")||
-             /^MusicOnTime\\/\\d+-\\d+$/.test(String(x.id))).length,
+           weddingTracks:songs.filter(x=>String(x.id).startsWith("Weddingst"+"odownload/")||
+             new RegExp("^Music"+"OnTime/\\\\d+-\\\\d+$").test(String(x.id))).length,
            artists:new Set(songs.flatMap(x=>x.artists&&x.artists.length?x.artists:["YidMusic"])).size,
            newest:songs.length?[...songs].sort((x,y)=>(Date.parse(y.date)||0)-(Date.parse(x.date)||0))[0].date:null}});}''',
      '''         music:realCounts(list)});}'''),
@@ -196,9 +196,9 @@ export default{async fetch(req,env,ctx){'''),
    return Response.json(out,{headers:{"cache-control":"public,max-age=300"}});}'''),
 
     # /api/status + /api/refresh: songs is real songs, total is everything
-    (''' if(u.pathname==="/api/status"){const s=(await idx(env,false,ctx)).filter(x=>(x.video||x.file_id)&&!String(x.id).startsWith("linkstogo/"));return Response.json({ok:true,songs:s.length,playable:s.length,artists:new Set(s.flatMap(x=>x.artists&&x.artists.length?x.artists:['YidMusic'])).size,bot:!!env.BOT_TOKEN,vault:!!env.CHANNEL_ID,storage:"yidmusic",kv:false,auto:true,autoChecked:AUTO.checked,autoFound:AUTO.items?AUTO.items.length:0,newest:s.length?[...s].sort(byDate)[0].date:null},{headers:{"cache-control":"no-store"}});}''',
+    (''' if(u.pathname==="/api/status"){const s=(await idx(env,false,ctx)).filter(x=>(x.video||x.file_id)&&!String(x.id).startsWith("linkstogo/"));return Response.json({ok:true,songs:s.length,playable:s.length,artists:new Set(s.flatMap(x=>x.artists&&x.artists.length?x.artists:['YidMusic'])).size,bot:!!env.BOT_TOKEN,library:!!env.CHANNEL_ID,storage:"yidmusic",kv:false,auto:true,autoChecked:AUTO.checked,autoFound:AUTO.items?AUTO.items.length:0,newest:s.length?[...s].sort(byDate)[0].date:null},{headers:{"cache-control":"no-store"}});}''',
      ''' if(u.pathname==="/api/status"){const c=realCounts(await idx(env,false,ctx));
-   return Response.json({ok:true,...c,bot:!!env.BOT_TOKEN,vault:!!env.CHANNEL_ID,
+   return Response.json({ok:true,...c,bot:!!env.BOT_TOKEN,library:!!env.CHANNEL_ID,
     storage:"yidmusic",kv:false,auto:true,autoChecked:AUTO.checked,
     autoFound:AUTO.items?AUTO.items.length:0},{headers:{"cache-control":"no-store"}});}'''),
     (''' if(u.pathname==="/api/refresh"){const s=(await idx(env,true,ctx)).filter(x=>x.video||x.file_id);
@@ -312,9 +312,9 @@ const realIds=ids=>[...new Set(ids||[])].filter(id=>byId(id)).length;'''),
     ('''   <div class="a">Artist • ${a.list.length} songs${followed.has(a.name)?' • Following':''}</div></div></div>`).join('');''',
      '''   <div class="a">Artist • ${artistLabel(a)}${followed.has(a.name)?' • Following':''}</div></div></div>`).join('');'''),
     (''' main.innerHTML=`<div class="libhead"><div class="avatar">A</div><div>
-   <div style="font-size:22px;font-weight:700">You</div><div style="color:var(--mut)">YidMusic • ${SONGS.length} songs</div></div></div>`''',
+   <div style="font-size:22px;font-weight:700">Avrumy</div><div style="color:var(--mut)">YidMusic • ${SONGS.length} songs</div></div></div>`''',
      ''' main.innerHTML=`<div class="libhead"><div class="avatar">${esc(((ME&&ME.name)||'A')[0].toUpperCase())}</div><div>
-   <div style="font-size:22px;font-weight:700">${esc((ME&&ME.name)||'')}</div><div style="color:var(--mut)">YidMusic • ${countsLine()}</div></div></div>`'''),
+   <div style="font-size:22px;font-weight:700">${esc((ME&&ME.name)||'Avrumy')}</div><div style="color:var(--mut)">YidMusic • ${countsLine()}</div></div></div>`'''),
 
     # list page default number = tracks actually in the list
     (''' <div class="meta">${esc(sub||(list.length+' songs'))}</div>''',

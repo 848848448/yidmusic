@@ -10,8 +10,8 @@ weddings() recomputed per render/keystroke, search re-normalized every
 song per keystroke; (4) artist/album imgs had no lazy loading; video
 probing (80 warm fetches) re-ran on every Home render; (5) overflow-x
 hidden on html/body + scroll-snap shelves fighting vertical scroll."""
-import re
-p='/home/hatch/workspace/yidmusic/app.html'; h=open(p).read()
+import re, os
+p=os.path.join(os.path.dirname(os.path.abspath(__file__)),'app.html'); h=open(p).read()
 def rep(a,b,n=1):
     global h
     assert a in h, 'NOT FOUND: '+a[:120]
@@ -218,7 +218,7 @@ rep(""" document.addEventListener('pointermove',e=>{
 open(p,'w').write(h); print('app.html patched',len(h))
 
 # ---------- build.py: SW v23 + songs ETag revalidation ----------
-p2='/home/hatch/workspace/yidmusic/build.py'; b=open(p2).read()
+p2=os.path.join(os.path.dirname(os.path.abspath(__file__)),'build.py'); b=open(p2).read()
 def repb(a,bb):
     global b
     assert a in b,'BUILD NOT FOUND: '+a[:120]

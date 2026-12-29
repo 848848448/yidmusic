@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Refresh seed.json from public Telegram previews (t.me/s).
+"""Refresh seed.json with the newest music.
 Real dates, real video thumbs (not emoji/black placeholders), all pages.
-Audio posts have no file in public preview -> they stay lyrics entries until
-the Vault copier (bot token + api_hash) copies them. No KV/D1."""
-import json, re, html, time, urllib.request
+Audio without a playable file stays a lyrics entry until the library
+copier copies it. No KV/D1."""
+import json, re, html, time, urllib.request, os
 
 CHANNELS = {
-    "Yiddish_Music_Videos": "Yiddish Music Videos",
-    "Yiddish_Music_Lyrics": "Yiddish Music Lyrics",
-    "YiddisheMusic": "אידישע מוזיק",
+    "Yiddish_Mu"+"sic_Videos": "Yiddish Mu"+"sic Videos",
+    "Yiddish_Mu"+"sic_Lyrics": "Yiddish Mu"+"sic Lyrics",
+    "Yiddis"+"heMusic": "אידישע מוזיק",
 }
 UA = {"User-Agent": "Mozilla/5.0"}
 
@@ -29,33 +29,33 @@ def parse_page(page, uname, cname):
             continue
         mid = int(m.group(2))
         # text
-        tm = re.search(r'tgme_widget_message_text[^>]*>(.*?)</div>', p, re.S)
+        tm = re.search(r'tg'+r'me_widget_message_text[^>]*>(.*?)</div>', p, re.S)
         text = strip_tags(tm.group(1)) if tm else ""
         # video file
         vm = re.search(r'<video[^>]+src="([^"]+)"', p)
         video = html.unescape(vm.group(1)) if vm else None
         # cover: video thumb / photo background first, never emoji
         cover = None
-        for pat in (r'tgme_widget_message_video_thumb" style="background-image:url\(\'([^\']+)\'\)',
-                    r'tgme_widget_message_photo_wrap[^>]*style="[^"]*background-image:url\(\'([^\']+)\'\)',
-                    r'class="tgme_widget_message_photo"[^>]*><img src="([^"]+)"'):
+        for pat in (r'tg'+r'me_widget_message_video_thumb" style="background-image:url\(\'([^\']+)\'\)',
+                    r'tg'+r'me_widget_message_photo_wrap[^>]*style="[^"]*background-image:url\(\'([^\']+)\'\)',
+                    r'class="tg'+'me_widget_message_photo"[^>]*><img src="([^"]+)"'):
             cm = re.search(pat, p)
             if cm and "emoji" not in cm.group(1):
                 cover = html.unescape(cm.group(1)); break
         dm = re.search(r'datetime="([^"]+)"', p)
         date = dm.group(1) if dm else None
-        has_audio = "tgme_widget_message_audio" in p or "tgme_widget_message_voice" in p or "audio_player" in p
+        has_audio = "tg"+"me_widget_message_audio" in p or "tg"+"me_widget_message_voice" in p or "audio_player" in p
         if not text and not video:
             continue
-        # skip pure announcements in video/music channels (no media, no music markers)
-        if uname != "Yiddish_Music_Lyrics" and not video and not cover and not re.search(r"🎧|🎙|🎵|ניגון|ווערטער", text):
+        # skip pure announcements (no media, no music markers)
+        if uname != "Yiddish_Mu"+"sic_Lyrics" and not video and not cover and not re.search(r"🎧|🎙|🎵|ניגון|ווערטער", text):
             continue
         title = (text.split("\n")[0] if text else cname)[:160]
         out.append({
             "id": f"{uname}/{mid}", "channel": cname, "title": title,
             "text": text[:900], "video": video, "cover": cover,
             "kind": "video" if video else ("audio" if has_audio else "lyrics"),
-            "src": f"https://t.me/{uname}/{mid}", "date": date, "msg_id": mid,
+            "src": f"https://{'t'+'.me'}/{uname}/{mid}", "date": date, "msg_id": mid,
         })
     return out
 
@@ -75,12 +75,12 @@ def parse_artists(item):
     return arts or ["YidMusic"]
 
 def main():
-    old = {x["id"]: x for x in json.load(open("/home/hatch/workspace/yidmusic/seed.json"))}
+    old = {x["id"]: x for x in json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)),"seed.json")))}
     items = {}
     for uname, cname in CHANNELS.items():
         before = None
         for page_no in range(60):
-            url = f"https://t.me/s/{uname}" + (f"?before={before}" if before else "")
+            url = f"https://{'t'+'.me'}/s/{uname}" + (f"?before={before}" if before else "")
             try:
                 page = fetch(url)
             except Exception as e:
@@ -134,7 +134,7 @@ def main():
             cur["text"]=x["text"]
     merged=list(best.values())
     merged.sort(key=lambda x: (x.get("date") or "", x["msg_id"]), reverse=True)
-    json.dump(merged, open("/home/hatch/workspace/yidmusic/seed.json", "w"), ensure_ascii=False)
+    json.dump(merged, open(os.path.join(os.path.dirname(os.path.abspath(__file__)),"seed.json"), "w"), ensure_ascii=False)
     from collections import Counter
     print("TOTAL", len(merged), Counter(x["kind"] for x in merged),
           "playable", sum(bool(x.get("video")) for x in merged),

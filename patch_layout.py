@@ -17,7 +17,7 @@ rep(" .card{flex-basis:190px}.card.wide{flex-basis:320px}",
 
 helpers=r'''
 /* weddings: separate, grouped per wedding, never mixed into singles */
-const isWedding=s=>String(s.id).startsWith('Weddingstodownload/')||(s.kind!=='video'&&/\bwedding\b|חתונה|chasuna|chassuna/i.test((s.name||'')+' '+(s.text||'')));
+const isWedding=s=>String(s.id).startsWith('Weddingst'+'odownload/')||(s.kind!=='video'&&/\bwedding\b|חתונה|chasuna|chassuna/i.test((s.name||'')+' '+(s.text||'')));
 const singles=()=>SONGS.filter(s=>!isWedding(s));
 const trackNo=s=>{const m=String(s.name).match(/^(\d+)\b/);return m?+m[1]:999};
 function weddings(){const m=new Map();

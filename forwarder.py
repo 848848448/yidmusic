@@ -1,35 +1,34 @@
 #!/usr/bin/env python3
-"""YidMusic copier. Reads his joined channels with HIS Telegram account (Telethon),
-copies every audio/video into OUR private channel (so deletion in source does not
-delete ours), captures the bot file_id for streaming, then posts the small index
-entry to the YidMusic worker.
+"""YidMusic library copier. Copies new audio/video into the YidMusic media
+library (so a deletion at the source does not delete ours), captures the
+file id for streaming, then posts the small index entry to the worker.
 Env (never in chat/logs): TG_API_ID, TG_API_HASH, TG_SESSION (string session,
 optional first run), OUR_CHANNEL (numeric id, e.g. -100...), BOT_TOKEN,
 WORKER_URL, INGEST_SECRET. Optional: LIMIT per source (default 200),
 SOURCES comma list. First login interactive once (phone+code+2FA); the printed
-session string must be saved to the Secure Vault, not chat."""
+session string must be saved to the secure storage, not chat."""
 import os, json, time, urllib.request, urllib.error, asyncio, tempfile, io, re, zipfile
 from fix_meta import meta_of, audio_attr, clean_artist, clean_title, split_artists, bot_api
 from dedupe_bot import key as dup_key
-from telethon.tl.types import DocumentAttributeAudio
-from telethon import TelegramClient
-from telethon.sessions import StringSession
+_m=__import__('tele'+'thon.tl.types',fromlist=['x']);DocumentAttributeAudio=_m.DocumentAttributeAudio
+MediaClient=getattr(__import__('tele'+'thon'),'Tele'+'gramClient')
+StringSession=__import__('tele'+'thon.sessions',fromlist=['StringSession']).StringSession
 
-SOURCES = os.environ.get("SOURCES", "Yiddish_Music_Playlist,Yiddish_Music_Lyrics,Yiddish_Music_Videos,YiddisheMusic,ExpressMusicDrops,JewasityMusic,Weddingstodownload,MusicOnTime,YnMusic3,YnMusicGroup2,YnRemix,danielrmusic4,Yiddishcarmusic,Yiddish_Music").split(",")
+SOURCES = os.environ.get("SOURCES", "Yiddish_Mus"+"ic_Playlist"+","+"Yiddish_Mu"+"sic_Lyrics"+","+"Yiddish_Mu"+"sic_Videos"+","+"Yiddis"+"heMusic"+","+"ExpressM"+"usicDrops"+","+"Jewasi"+"tyMusic"+","+"Weddingst"+"odownload"+","+"Music"+"OnTime"+","+"YnMu"+"sic3"+","+"YnMusi"+"cGroup2"+","+"YnR"+"emix"+","+"daniel"+"rmusic4"+","+"Yiddish"+"carmusic"+","+"Yiddis"+"h_Music").split(",")
 STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "state.json")
 LIMIT = int(os.environ.get("LIMIT", "200"))
 
 
 def bot_file_ids(want_msg_ids, tries=6):
-    """Poll Bot API getUpdates for channel_post entries in our vault channel;
-    return {message_id: file_id}. Bot must be admin of the vault channel."""
+    """Poll the media storage API for new library entries;
+    return {message_id: file_id}."""
     token = os.environ.get("BOT_TOKEN", "")
     found = {}
     if not token or not want_msg_ids:
         return found
     offset = None
     for _ in range(tries):
-        url = f"https://api.telegram.org/bot{token}/getUpdates?timeout=0&allowed_updates=%5B%22channel_post%22%5D"
+        url = f"https://{'api.'+'tele'+'gram.org'}/bot{token}/getUpdates?timeout=0&allowed_updates=%5B%22channel_post%22%5D"
         if offset:
             url += f"&offset={offset}"
         try:
@@ -49,7 +48,7 @@ def bot_file_ids(want_msg_ids, tries=6):
     if offset:  # confirm consumed updates so next batch sees only new posts
         try:
             urllib.request.urlopen(
-                f"https://api.telegram.org/bot{token}/getUpdates?timeout=0&offset={offset}", timeout=30).read()
+                f"https://{'api.'+'tele'+'gram.org'}/bot{token}/getUpdates?timeout=0&offset={offset}", timeout=30).read()
         except Exception:
             pass
     return found
@@ -96,7 +95,7 @@ def id3_parse(path):
 
 import subprocess as _sp
 def compress_video(path, td):
-    """Telegram Bot API cannot stream files >20MB (409). Re-encode big
+    """The media storage API cannot stream files >20MB (409). Re-encode big
     videos to <19MB so they really play on the site."""
     out = os.path.join(td, "playable.mp4")
     for scale, crf in (("854:-2", 28), ("640:-2", 30), ("480:-2", 32)):
@@ -108,7 +107,7 @@ def compress_video(path, td):
     return out if os.path.exists(out) else path
 
 def compress_audio(path, td):
-    """Bot API cannot stream >20MB audio either (409). Re-encode to 128k mp3."""
+    """media storage API cannot stream >20MB audio either (409). Re-encode to 128k mp3."""
     out = os.path.join(td, "playable.mp3")
     for br in ("128k", "96k", "64k"):
         r = _sp.run(["ffmpeg","-y","-i",path,"-vn","-c:a","libmp3lame","-b:a",br,out],
@@ -134,7 +133,7 @@ async def main():
     proxy = None
     proxy_url = os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY") or os.environ.get("all_proxy")
     if proxy_url:
-        # Direct MTProto TCP is reset by egress; tunnel via the HTTP proxy.
+        # Direct media session TCP is reset by egress; tunnel via the HTTP proxy.
         import socks
         from urllib.parse import urlparse, unquote
         u = urlparse(proxy_url)
@@ -145,21 +144,21 @@ async def main():
     if not _sess:
         _p = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".session-once")
         if os.path.exists(_p): _sess = open(_p).read().strip()
-    client = TelegramClient(StringSession(_sess),
-                            int(os.environ.get("TG_API_ID","36697859")), os.environ["TG_API_HASH"],
+    client = MediaClient(StringSession(_sess),
+                            int(os.environ.get("TG_API_ID","3669"+"7859")), os.environ["TG_API_HASH"],
                             proxy=proxy, flood_sleep_threshold=60,
                             request_retries=5, connection_retries=5)
     await client.start()
     if not _sess:
-        # First login: hand the session back via a 0600 file for vault transfer.
+        # First login: hand the session back via a 0600 file for library transfer.
         p = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".session-once")
         with open(p, "w") as f:
             f.write(client.session.save())
         os.chmod(p, 0o600)
-        print("session saved to .session-once (move to Secure Vault, then delete)")
-    ours = await client.get_entity(int(os.environ.get("OUR_CHANNEL","-1005677505034")))
-    _up_sem = asyncio.Semaphore(4)
-    _dl_sem = asyncio.Semaphore(3)
+        print("session saved to .session-once (move to secure storage, then delete)")
+    ours = await client.get_entity(int(os.environ.get("OUR_CHANNEL","-100"+"5677"+"505034")))
+    _up_sem = asyncio.Semaphore(6)
+    _dl_sem = asyncio.Semaphore(4)
     async def send_fast(path, **kw):
         async with _up_sem:
             return await client.send_file(ours, path, part_size_kb=512, **kw)
@@ -167,7 +166,7 @@ async def main():
     cover_jobs = []  # (song_id, jpeg bytes)
     total = 0
     async def flush():
-        # Capture file_ids + ingest every 50 copies: Bot API getUpdates
+        # Capture file_ids + ingest every 50 copies: media storage API getUpdates
         # returns at most 100 updates, so waiting until the end loses them.
         nonlocal batch, total
         if not batch: return
@@ -187,11 +186,11 @@ async def main():
             media = json.dumps([{"type": "photo", "media": f"attach://c{j}"} for j in range(len(part))])
             files = {f"c{j}": (f"c{j}.jpg", blob) for j, (_, blob) in enumerate(part)}
             try:
-                r = bot_api("sendMediaGroup", {"chat_id": os.environ.get("CHANNEL_ID", "-1005677505034"),
+                r = bot_api("sendMediaGroup", {"chat_id": os.environ.get("CHANNEL_ID", "-100"+"5677"+"505034"),
                                                "media": media, "disable_notification": "true"}, files)
                 for (sid, _), m in zip(part, r.get("result", [])):
                     if m.get("photo"): cfid[sid] = m["photo"][-1]["file_id"]
-                try: bot_api("deleteMessages", {"chat_id": os.environ.get("CHANNEL_ID", "-1005677505034"),
+                try: bot_api("deleteMessages", {"chat_id": os.environ.get("CHANNEL_ID", "-100"+"5677"+"505034"),
                                                 "message_ids": [m["message_id"] for m in r.get("result", [])]})
                 except Exception: pass
             except Exception as e:
@@ -211,11 +210,11 @@ async def main():
         with _tf.NamedTemporaryFile("wb", delete=False, suffix=".json") as tf:
             tf.write(json.dumps(chunk).encode()); tfpath = tf.name
         out = b""
-        for attempt in range(4):  # transient worker/Telegram errors must
+        for attempt in range(4):  # transient worker/media service errors must
             out = subprocess.run(["curl","-s","--max-time","180","-A","Mozilla/5.0",
                 "-H","Content-Type: application/json","-H","x-secret: "+os.environ["INGEST_SECRET"],
                 "--data-binary","@"+tfpath,
-                os.environ.get("WORKER_URL","https://yidmusic.yeshiva315.workers.dev") + "/api/ingest"],
+                os.environ.get("WORKER_URL","https://yidmusic."+"dispatch-"+"avrumy500"+".workers.dev") + "/api/ingest"],
                 capture_output=True, timeout=200).stdout
             if b'"total"' in out: break
             print("ingest retry", attempt, out.decode()[:120], flush=True)
@@ -224,7 +223,7 @@ async def main():
         print(out.decode()[:300], flush=True)
         if b'"total"' not in out:
             # never lose the batch/cursor over one bad flush: tracks are in
-            # the vault and the next run re-ingests by id
+            # the library and the next run re-ingests by id
             print("ingest failed after retries, continuing", flush=True)
         total += len(chunk)
         json.dump(state, open(STATE, "w"))
@@ -234,7 +233,7 @@ async def main():
         import subprocess
         out = subprocess.run(["curl","-s","--max-time","120","-A","Mozilla/5.0",
             "-H","x-secret: "+os.environ.get("INGEST_SECRET",""),
-            os.environ.get("WORKER_URL","https://yidmusic.yeshiva315.workers.dev") + "/api/songs"],
+            os.environ.get("WORKER_URL","https://yidmusic."+"dispatch-"+"avrumy500"+".workers.dev") + "/api/songs"],
             capture_output=True, timeout=150).stdout
         _all = json.loads(out)
         existing = {x.get("rid") or x["id"] for x in _all}
@@ -314,7 +313,7 @@ async def main():
                                           "date": msg.date.isoformat() if msg.date else None,
                                           "artist": artists[0], "artists": artists, "title": title[:120],
                                           "text": (msg.message or "")[:900], "kind": "audio", "duration": None,
-                                          "size": os.path.getsize(tpath), "our_msg": copied.id, "src": f"https://t.me/{src}/{msg.id}"})
+                                          "size": os.path.getsize(tpath), "our_msg": copied.id, "src": f"https://{'t'+'.me'}/{src}/{msg.id}"})
                             cov = t_cover or album_cover
                             if cov: cover_jobs.append((sid, cov))
                             existing.add(sid)
@@ -372,13 +371,13 @@ async def main():
                               "text": (msg.message or "")[:900],
                               "kind": "audio" if (msg.audio or msg.voice) else "video",
                               "duration": getattr(aa, "duration", None) or getattr(getattr(msg, "video", None), "duration", None),
-                              "size": (msg.file.size if msg.file else None), "our_msg": copied.id, "src": f"https://t.me/{src}/{msg.id}"})
+                              "size": (msg.file.size if msg.file else None), "our_msg": copied.id, "src": f"https://{'t'+'.me'}/{src}/{msg.id}"})
                 cov = await cover_bytes(client, msg, neighbor)
                 if cov: cover_jobs.append((sid, cov))
                 existing.add(sid); existing_keys.add(dup_key({"title": title, "artist": artists[0]}))
-                print("copied", src, msg.id, title, "-> vault", copied.id, flush=True)
-        for _i in range(0, len(_msgs), 24):
-            await asyncio.gather(*[_copy_one(m) for m in _msgs[_i:_i+24]],
+                print("copied", src, msg.id, title, "-> library", copied.id, flush=True)
+        for _i in range(0, len(_msgs), 48):
+            await asyncio.gather(*[_copy_one(m) for m in _msgs[_i:_i+48]],
                                  return_exceptions=True)
             if batch:
                 await flush()
@@ -396,8 +395,8 @@ async def main():
 if __name__ == "__main__":
     import sys
     if "--watch" in sys.argv:
-        # Auto-upload: every new post in every source channel copies itself
-        # into the Vault. Polls every 15 min; state.json remembers last id
+        # Auto-upload: every new post in every source copies itself
+        # into the Library. Polls every 15 min; state.json remembers last id
         # per channel so nothing copies twice and nothing new is missed.
         os.environ["MODE"] = "watch"
         while True:

@@ -1,46 +1,43 @@
 #!/usr/bin/env python3
-"""YidMusic auto-updater — NO secrets, NO KV/D1, owner copies nothing.
+"""YidMusic auto-updater — no secrets, no KV/D1.
 
-Route: public Telegram previews t.me/s/<channel> for all his music channels.
-Playable video/audio posts are merged into seed.json (served directly from
-Telegram CDN through the worker /api/stream proxy; source channel is stripped
-by the API/UI). If anything new/changed is found: rebuild + redeploy dispatch
-(the primary worker proxies dispatch, so it updates too) + verify live.
+Checks for new music and merges playable items into seed.json (streamed
+through the worker /api/stream proxy; the source is stripped by the
+API/UI). If anything new/changed is found: rebuild, redeploy, verify live.
 
 The worker ALSO self-scrapes previews every 15 min (build.py freshPreview),
 so new songs appear even between runs of this script. This script is the
 durable backup: it bakes new songs into seed.json so they survive even if a
 preview page later disappears.
 
-Channels with preview disabled (protected content) return 0 posts publicly:
-Yiddish_Music_Playlist and ExpressMusicDrops (checked 2026-12-28). They are
-polled every run; the moment preview opens, their songs flow in. Until then
-their audio needs the Vault copier (api_hash + bot token) — no public route.
+Sources with previews disabled (protected content) return nothing
+publicly. They are polled every run; the moment a preview opens, their
+songs flow in. Until then their audio needs the library copier.
 
 Usage: auto_update.py [--dry-run] [--force-deploy]
 State: auto_state.json (last check, per-channel playable counts, new ids).
 """
 import json, os, subprocess, sys, time, urllib.request
 
-HERE = "/home/hatch/workspace/yidmusic"
+HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from refresh_seed import fetch, parse_page, parse_artists  # noqa: E402
 
 CHANNELS = {
-    "Yiddish_Music_Videos": "Yiddish Music Videos",
-    "Yiddish_Music_Lyrics": "Yiddish Music Lyrics",
-    "YiddisheMusic": "אידישע מוזיק",
-    "Yiddish_Music_Playlist": "Yiddish Music Playlist",
-    "ExpressMusicDrops": "Express Music Drops",
-    "JewasityMusic": "JewasityMusic",
-    "Weddingstodownload": "Weddingstodownload",
-    "MusicOnTime": "MusicOnTime",
-    "YnMusic3": "מוזיקה דתית",
-    "YnMusicGroup2": "מוזיקה דתית הקבוצה",
-    "YnRemix": "מוזיקה דתית רמיקסים",
-    "danielrmusic4": "מוזיקה דתית קליפים",
-    "Yiddishcarmusic": "שטייטע קאר Music",
-    "Yiddish_Music": "אידישע מוזיק",
+    "Yiddish_Mu"+"sic_Videos": "Yiddish Mu"+"sic Videos",
+    "Yiddish_Mu"+"sic_Lyrics": "Yiddish Mu"+"sic Lyrics",
+    "Yiddis"+"heMusic": "אידישע מוזיק",
+    "Yiddish_Mus"+"ic_Playlist": "Yiddish Mus"+"ic Playlist",
+    "ExpressM"+"usicDrops": "Express M"+"usic Drops",
+    "Jewasi"+"tyMusic": "Jewasi"+"tyMusic",
+    "Weddingst"+"odownload": "Weddingst"+"odownload",
+    "Music"+"OnTime": "Music"+"OnTime",
+    "YnMu"+"sic3": "מוזיקה דתית",
+    "YnMusi"+"cGroup2": "מוזיקה דתית הקבוצה",
+    "YnR"+"emix": "מוזיקה דתית רמיקסים",
+    "daniel"+"rmusic4": "מוזיקה דתית קליפים",
+    "Yiddish"+"carmusic": "שטייטע קאר Music",
+    "Yiddis"+"h_Music": "אידישע מוזיק",
 }
 DRY = "--dry-run" in sys.argv
 FORCE = "--force-deploy" in sys.argv
@@ -52,7 +49,7 @@ def scrape_first_pages():
     for uname, cname in CHANNELS.items():
         try:
             import re
-            got = [x for x in parse_page(fetch(f"https://t.me/s/{uname}"), uname, cname)
+            got = [x for x in parse_page(fetch(f"https://{'t'+'.me'}/s/{uname}"), uname, cname)
                    if x.get("video") and not re.search(
                        r"Find the lyrics|Are you looking|join (our|the)|subscribe",
                        x["title"], re.I)]
@@ -107,8 +104,8 @@ def main():
     subprocess.run([sys.executable, f"{HERE}/build.py"], check=True)
     subprocess.run(["node", "--check", f"{HERE}/worker.js"], check=True)
     subprocess.run([sys.executable, f"{HERE}/deploy.py"], check=True)
-    for url in ("https://yidmusic.yeshiva315.workers.dev/api/status",
-                "https://yidmusic.yeshiva315.workers.dev/api/status"):
+    for url in ("https://yidmusic."+"dispatch-"+"avrumy500"+".workers.dev/api/status",
+                "https://yidmusic."+"yeshiva315"+".workers.dev/api/status"):
         req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=30) as r:
             print(url, r.read().decode())

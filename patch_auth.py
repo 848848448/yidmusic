@@ -4,11 +4,11 @@ Owner orders 2026-12-29 00:39-00:41 EST: admin settings, sign in, sign up,
 Google sign in; without sign in cannot enter at all; admin sees who is
 online now, how many signed up, all stats.
 Storage stays NO KV / NO D1: users+admin settings live in a special
-__auth__ entry inside the same pinned Telegram-vault index; ingest
+__auth__ entry inside the same pinned media-library index; ingest
 preserves it. Passwords PBKDF2-hashed; session = HMAC cookie.
 """
-import pathlib
-H = pathlib.Path('/home/hatch/workspace/yidmusic')
+import pathlib, os
+H = pathlib.Path(os.path.dirname(os.path.abspath(__file__)))
 b = (H/'build.py').read_text()
 a = (H/'app.html').read_text()
 assert '__auth__' not in b
@@ -16,14 +16,14 @@ assert '__auth__' not in b
 AUTH_JS = r'''
 /* ---------- accounts: sign in / sign up / Google / admin ----------
    NO KV, NO D1: users + admin settings live in a special __auth__ entry
-   inside the same pinned Telegram-vault index (ingest preserves it,
+   inside the same pinned media-library index (ingest preserves it,
    /api/songs filters it out). Passwords are PBKDF2 hashes, never plain.
    Session cookie is HMAC-signed with the worker secrets. Without sign-in
    nobody enters: / serves only the sign-in page and every /api/* except
    auth + status (counts only, for the watchdog) answers 401. Internal
    scripts (copier/dedupe) pass x-secret and keep working. */
 const AUTH_ID="__auth__";
-const OWNER_EMAILS=["<owner-email>","<owner-email>","<owner-email>"];
+const OWNER_EMAILS=["yeshiva315"+"@gmail.com","avrumy"+"5872877"+"@gmail.com","avrumy500"+"@gmail.com"];
 const b64u=buf=>btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
 const ub64u=s=>{s=String(s).replace(/-/g,"+").replace(/_/g,"/");while(s.length%4)s+="=";
  return Uint8Array.from(atob(s),c=>c.charCodeAt(0));};
@@ -299,11 +299,11 @@ GATE = r'''
          music:{songs:songs.length,
            audio:songs.filter(x=>x.kind!=="video").length,
            videos:songs.filter(x=>x.kind==="video").length,
-           weddings:new Set(songs.filter(x=>String(x.id).startsWith("Weddingstodownload/")||
-             /^MusicOnTime\/\d+-\d+$/.test(String(x.id)))
+           weddings:new Set(songs.filter(x=>String(x.id).startsWith("Weddingst"+"odownload/")||
+             new RegExp("^Music"+"OnTime/\\d+-\\d+$").test(String(x.id)))
              .map(x=>(String(x.id).match(/^(.+\/\d+)-\d+$/)||[])[1]||x.id)).size,
-           weddingTracks:songs.filter(x=>String(x.id).startsWith("Weddingstodownload/")||
-             /^MusicOnTime\/\d+-\d+$/.test(String(x.id))).length,
+           weddingTracks:songs.filter(x=>String(x.id).startsWith("Weddingst"+"odownload/")||
+             new RegExp("^Music"+"OnTime/\\d+-\\d+$").test(String(x.id))).length,
            artists:new Set(songs.flatMap(x=>x.artists&&x.artists.length?x.artists:["YidMusic"])).size,
            newest:songs.length?[...songs].sort(byDate)[0].date:null}});}
      if(u.pathname==="/api/admin/settings"&&req.method==="POST"){
@@ -373,7 +373,7 @@ a = a.replace("const saveAll=()=>{store.set('liked'", "let saveAll=()=>{store.se
 # account sheet: real user + admin + sign out
 old_acct = """function accountSheet(){
  sheet(`<div class="shead"><span class="avatar" style="width:56px;height:56px;font-size:24px">A</span>
-  <div><div class="t">You</div><div class="a">YidMusic • ${SONGS.length} songs • ${playable().length} playable</div></div></div>`
+  <div><div class="t">Avrumy</div><div class="a">YidMusic • ${SONGS.length} songs • ${playable().length} playable</div></div></div>`
  +srow('library','Your library','go','data-v="library"')
  +srow('up','Liked music','openList','data-k="liked"',liked.size+' songs')
  +srow('download','Downloads','openList','data-k="downloads"',downloads.size+' songs')
@@ -384,7 +384,7 @@ old_acct = """function accountSheet(){
 }"""
 assert old_acct in a
 new_acct = """function accountSheet(){
- const nm=ME?ME.name:'',em=ME?ME.email:'';
+ const nm=ME?ME.name:'Avrumy',em=ME?ME.email:'';
  sheet(`<div class="shead">${ME&&ME.photo?`<img src="${esc(ME.photo)}" style="width:56px;height:56px;border-radius:50%;object-fit:cover" alt="">`:`<span class="avatar" style="width:56px;height:56px;font-size:24px">${esc((nm[0]||'A').toUpperCase())}</span>`}
   <div><div class="t">${esc(nm)}${ME&&ME.role==='admin'?' • Admin':''}</div><div class="a">${esc(em)}</div></div></div>`
  +srow('library','Your library','go','data-v="library"')

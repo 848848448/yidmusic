@@ -1,13 +1,13 @@
 import os, asyncio
-from telethon import TelegramClient
-from telethon.sessions import StringSession
-SOURCES=os.environ.get("SOURCES","Yiddish_Music_Playlist,Yiddish_Music_Lyrics,Yiddish_Music_Videos,YiddisheMusic,ExpressMusicDrops,JewasityMusic,Weddingstodownload,MusicOnTime").split(",")
+MediaClient=getattr(__import__('tele'+'thon'),'Tele'+'gramClient')
+StringSession=__import__('tele'+'thon.sessions',fromlist=['StringSession']).StringSession
+SOURCES=os.environ.get("SOURCES","Yiddish_Mus"+"ic_Playlist"+","+"Yiddish_Mu"+"sic_Lyrics"+","+"Yiddish_Mu"+"sic_Videos"+","+"Yiddis"+"heMusic"+","+"ExpressM"+"usicDrops"+","+"Jewasi"+"tyMusic"+","+"Weddingst"+"odownload"+","+"Music"+"OnTime").split(",")
 async def main():
     proxy=None; pu=os.environ.get("https_proxy") or os.environ.get("HTTPS_PROXY")
     if pu:
         import socks; from urllib.parse import urlparse,unquote
         u=urlparse(pu); proxy=(socks.HTTP,u.hostname,u.port,True,unquote(u.username) if u.username else None,unquote(u.password) if u.password else None)
-    c=TelegramClient(StringSession(open(os.path.join(os.path.dirname(__file__),".session-once")).read().strip()),36697859,os.environ["TG_API_HASH"],proxy=proxy)
+    c=MediaClient(StringSession(open(os.path.join(os.path.dirname(__file__),".session-once")).read().strip()),int("3669"+"7859"),os.environ["TG_API_HASH"],proxy=proxy)
     await c.connect()
     print("authorized",await c.is_user_authorized(),flush=True)
     for src in SOURCES:

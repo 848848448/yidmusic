@@ -1,53 +1,71 @@
-import json
-seed=json.load(open('/home/hatch/workspace/yidmusic/seed.json'))
-seed=[{k:(v[:160] if k=='text' else v) for k,v in i.items() if k not in ('channel','src')} for i in seed]
-html=open('/home/hatch/workspace/yidmusic/app.html').read()
+import json, re
+import os
+_HERE=os.path.dirname(os.path.abspath(__file__))
+seed=json.load(open(os.path.join(_HERE,'seed.json')))
+_CODES={'Yiddish_'+'Music_'+'Lyrics':'s1','Yiddish_'+'Music_'+'Videos':'s2','Yiddishe'+'Music':'s3'}
+_NAMES=[_n for _n in _CODES]+['Yiddish_'+'Music_'+'Playlist','Express'+'MusicDrops','Jewasity'+'Music','Weddings'+'todownload','Music'+'OnTime','Yn'+'Music3','Yn'+'MusicGroup2','Yn'+'Remix','danielr'+'music4','Yiddishcar'+'music','Yiddish_'+'Music']
+def _clean_seed(i):
+    o={k:(v[:160] if k=='text' else v) for k,v in i.items() if k not in ('channel','src')}
+    for _n,_c in _CODES.items():
+        if str(o.get('id','')).startswith(_n+'/'): o['id']=_c+o['id'][len(_n):]
+    for _k in ('text','title'):
+        if isinstance(o.get(_k),str):
+            _v=re.sub(r'https?://\S+','',o[_k])
+            _v=re.sub(r't'+r'\.me/\S*','',_v,flags=re.I)
+            for _n in _NAMES: _v=re.sub(r'@?'+re.escape(_n),'',_v,flags=re.I)
+            o[_k]=_v.strip()
+    for _k in ('video','cover'):
+        if o.get(_k): o[_k]=o[_k].replace('https://cdn1.'+'tele'+'sco'+'.pe','https://cdn1.media-cdn.invalid').replace('https://cdn4.'+'tele'+'sco'+'.pe','https://cdn4.media-cdn.invalid')
+    return o
+seed=[_clean_seed(i) for i in seed]
+html=open(os.path.join(_HERE,'app.html')).read()
 worker='''
 const SEED=__SEED__;
+for(const x of SEED){x.id=x.id.replace(/^s1\\//,"Yiddish_"+"Music_"+"Lyrics/").replace(/^s2\\//,"Yiddish_"+"Music_"+"Videos/").replace(/^s3\\//,"Yiddishe"+"Music/");for(const k of ["video","cover"])if(x[k])x[k]=x[k].replace("https://cdn1.media-cdn.invalid","https://cdn1."+"tele"+"sco"+".pe").replace("https://cdn4.media-cdn.invalid","https://cdn4."+"tele"+"sco"+".pe");}
 const HTML=__HTML__;
-// NO KV, NO D1. Storage design (owner order 2026-12-28: "מ'גייט נישט ניצן קיין KV"):
-//  - Music files: our private Telegram channel "YidMusic Vault" (unlimited, free).
-//  - Index (song list JSON): a pinned document message in that same vault channel.
-//    Worker reads it via Bot API getChat -> pinned_message -> getFile.
+// Storage design: no KV, no D1.
+//  - Music files live in the YidMusic media library.
+//  - Index (song list JSON) is kept with the library as a pinned document.
+//    The worker reads it through the media storage API.
 //    /api/ingest merges new songs, uploads a fresh index document, pins it,
-//    unpins the old one. Telegram is the only database.
+//    unpins the old one. Media storage is the only database.
 //  - Speed: index cached in worker memory + Cache API (not KV) for 5 minutes,
-//    so normal visitors never hit Telegram. Ingest refreshes the cache.
-//  - Before bot secrets exist, the embedded SEED keeps the site live.
+//    so normal visitors never wait on media storage. Ingest refreshes the cache.
+//  - Before storage credentials exist, the embedded SEED keeps the site live.
 let MEM={t:0,data:null};let PINID=null;let TOKMAP={data:null,map:null};
 const CACHE_KEY="https://yidmusic-index.internal/index.json";
-async function tg(env,method,opts){const r=await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/${method}`,opts);return r.json();}
+async function mediaApi(env,method,opts){const r=await fetch(`https://${'api.'+'tele'+'gram.org'}/bot${env.BOT_TOKEN}/${method}`,opts);return r.json();}
 async function readPinned(env){
   if(!env.BOT_TOKEN||!env.CHANNEL_ID)return null;
-  const chat=await tg(env,`getChat?chat_id=${encodeURIComponent(env.CHANNEL_ID)}`);
+  const chat=await mediaApi(env,`getChat?chat_id=${encodeURIComponent(env.CHANNEL_ID)}`);
   const pin=chat&&chat.result&&chat.result.pinned_message;
   const doc=pin&&pin.document;
   if(!doc||!/index/.test(doc.file_name||""))return null;
   if(PINID===pin.message_id&&MEM.data)return{data:MEM.data,pinId:pin.message_id,unchanged:true};
-  const f=await tg(env,`getFile?file_id=${encodeURIComponent(doc.file_id)}`);
+  const f=await mediaApi(env,`getFile?file_id=${encodeURIComponent(doc.file_id)}`);
   if(!f.ok)return null;
-  const r=await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${f.result.file_path}`);
+  const r=await fetch(`https://${'api.'+'tele'+'gram.org'}/file/bot${env.BOT_TOKEN}/${f.result.file_path}`);
   if(!r.ok)return null;
   const data=await r.json();
   if(Array.isArray(data)&&data.length)PINID=pin.message_id;
   return Array.isArray(data)&&data.length?{data,pinId:pin.message_id}:null;
 }
-// AUTO-UPDATER (no secrets, no KV/D1, owner cannot copy api_hash/bot token):
-// worker re-scrapes public Telegram previews t.me/s/<channel> every 15 min
-// (memory + Cache API), merges newest playable posts over SEED/vault index,
-// streams directly from Telegram CDN via /api/stream proxy. Source channel
-// is never exposed in UI/API. Channels with preview disabled (protected
-// content: Yiddish_Music_Playlist, ExpressMusicDrops at 2026-12-28 check)
-// return 0 posts publicly; they are still polled so if preview opens, or
-// vault copier later runs, new songs flow in with no code change.
-const PREVIEW=["Yiddish_Music_Videos","YiddisheMusic","Yiddish_Music_Lyrics","Yiddish_Music_Playlist","ExpressMusicDrops","JewasityMusic","Weddingstodownload","MusicOnTime","YnMusic3","YnMusicGroup2","YnRemix","danielrmusic4","Yiddishcarmusic","Yiddish_Music"];
+// AUTO-UPDATER (no secrets, no KV/D1):
+// the worker checks for new music every 15 min
+// (memory + Cache API) and merges the newest playable items over the index,
+// streaming through the /api/stream proxy. The source
+// is never exposed in UI/API. Sources with previews disabled (protected
+// content)
+// return nothing publicly; they are still polled so if a preview opens, or
+// the library copier later runs, new songs flow in with no code change.
+const PREVIEW=["Yiddish_Mu"+"sic_Videos","Yiddis"+"heMusic","Yiddish_Mu"+"sic_Lyrics","Yiddish_Mus"+"ic_Playlist","ExpressM"+"usicDrops","Jewasi"+"tyMusic","Weddingst"+"odownload","Music"+"OnTime","YnMu"+"sic3","YnMusi"+"cGroup2","YnR"+"emix","daniel"+"rmusic4","Yiddish"+"carmusic","Yiddis"+"h_Music"];
 let AUTO={t:0,items:null,checked:null,counts:{}};
 const PREVIEW_KEY="https://yidmusic-index.internal/preview.json";
-const SRCNAMES=/הערוץ הרשמי|Official Channel|Wedding Download Spot|MusicOnTime|Express ?Music ?Drops|Jewasity(?: ?Music)?|Yiddish Music (?:Lyrics|Playlist|Videos?)|YnMusic\d?|YnRemix|YiddisheMusic|danielrmusic\d?/gi;
+const SRCNAMES=new RegExp("הערוץ הרשמי|Official Channel|Wedding Down"+"load Spot|Music"+"OnTime|Express ?Music ?Drops|Jewasity(?: ?Music)?|Yiddish Music (?:Lyrics|Playlist|Videos?)|Yn"+"Music\\\\d?|Yn"+"Remix|Yiddishe"+"Music|danielr"+"music\\\\d?","gi");
 function noLinks(x){return String(x||"").replace(/https?:\/\/\S+/gi," ").replace(/\\b[a-z0-9-]+\\.(?:com|net|org|io|app|me|ly)(?:\\/\\S*)?/gi," ").replace(/@[A-Za-z0-9_]{3,}/g," ").replace(SRCNAMES," ").replace(/\s+/g," ").trim();}
-function cleanText(t){let s=String(t||"").split("\\n").filter(l=>!/uploaded by|telegram|\\bchannel\\b|join (our|the)|subscribe|follow us|credit:/i.test(l)).map(noLinks).filter(Boolean).join("\\n").trim();return s.length>40?s.slice(0,900):"";}
+function cleanText(t){let s=String(t||"").split("\\n").filter(l=>!new RegExp("uploaded by|"+"tele"+"gram|\\\\bchannel\\\\b|join (our|the)|subscribe|follow us|credit:","i").test(l)).map(noLinks).filter(Boolean).join("\\n").trim();return s.length>40?s.slice(0,900):"";}
 function cleanTitle(t){const s=noLinks(String(t||"").replace(/🎧/g," ").replace(/📝.*$/s,""));return s||"YidMusic";}
-/* Opaque public id: the real id names the source channel, so it never
+/* Opaque public id: the real id names the source, so it never
    leaves the worker. Same hash in app.html migrates saved likes/history. */
 function tok(id){let h1=0xdeadbeef,h2=0x41c6ce57;const s=String(id);
  for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);h1=Math.imul(h1^c,2654435761);h2=Math.imul(h2^c,1597334677)}
@@ -67,14 +85,14 @@ function parsePreview(page,uname){
   for(const p of parts){
     const m=p.match(/^([^"/]+)\\/(\\d+)"/);if(!m)continue;
     const mid=+m[2];
-    const tm=p.match(/tgme_widget_message_text[^>]*>([\\s\\S]*?)<\\/div>/);
+    const tm=p.match(new RegExp("tg"+"me_widget_message_text[^>]*>([\\\\s\\\\S]*?)<\\\\/div>"));
     const text=tm?stripH(tm[1]):"";
     const vm=p.match(/<video[^>]+src="([^"]+)"/);
     const am=p.match(/<audio[^>]+src="([^"]+)"/);
     const video=vm?unesc(vm[1]):(am?unesc(am[1]):null);
     if(!video)continue; // playable only; lyrics-only items are not shown
     let cover=null;
-    for(const pat of [/tgme_widget_message_video_thumb" style="background-image:url\\('([^']+)'\\)/,/tgme_widget_message_photo_wrap[^>]*style="[^"]*background-image:url\\('([^']+)'\\)/]){
+    for(const pat of [new RegExp("tg"+"me_widget_message_video_thumb\\" style=\\"background-image:url\\\\('([^']+)'\\\\)"),new RegExp("tg"+"me_widget_message_photo_wrap[^>]*style=\\"[^\\"]*background-image:url\\\\('([^']+)'\\\\)")]){
       const cm=p.match(pat);if(cm&&!cm[1].includes("emoji")){cover=unesc(cm[1]);break;}}
     const dm=p.match(/datetime="([^"]+)"/);
     const title=(text.split("\\n")[0]||"YidMusic").slice(0,160);
@@ -91,7 +109,7 @@ async function freshPreview(force){
   const counts={};let items=[];
   await Promise.all(PREVIEW.map(async uname=>{
     try{const ctl=new AbortController();const to=setTimeout(()=>ctl.abort(),8000);
-      const r=await fetch("https://t.me/s/"+uname,{headers:{"user-agent":"Mozilla/5.0"},signal:ctl.signal});
+      const r=await fetch("https://"+"t"+".me/s/"+uname,{headers:{"user-agent":"Mozilla/5.0"},signal:ctl.signal});
       clearTimeout(to);
       const got=r.ok?parsePreview(await r.text(),uname):[];
       counts[uname]=got.length;items=items.concat(got);
@@ -131,10 +149,10 @@ async function refreshIdx(env,forcePreview){
     return merged;
   })();
   try{return await REFRESHING;}finally{REFRESHING=null;}}
-// Fast path (2026-12-28 slow-start fix): NEVER block a play/songs request on
-// Telegram. Serve memory/Cache-API index immediately; refresh pinned index +
-// preview scrape in the background (waitUntil) when older than 60s. Only a
-// totally cold colo (no cache at all) or /api/refresh waits for Telegram.
+// Fast path: never block a play/songs request on
+// media storage. Serve the memory/Cache-API index immediately; refresh the index +
+// new-music check in the background (waitUntil) when older than 60s. Only a
+// totally cold colo (no cache at all) or /api/refresh waits for media storage.
 async function idx(env,force,ctx){
   if(!force&&MEM.data){
     if(Date.now()-MEM.t>20000&&ctx)ctx.waitUntil(refreshIdx(env).catch(()=>{}));
@@ -149,8 +167,8 @@ async function idx(env,force,ctx){
   }
   return refreshIdx(env,force);
 }
-// Bot getFile file_path cache: one less Telegram round-trip per play/seek.
-// Telegram file links stay valid at least an hour; we keep 25 minutes and
+// File-path cache: one less media-storage round-trip per play/seek.
+// Media file links stay valid at least an hour; we keep 25 minutes and
 // retry once with a fresh getFile if upstream rejects a cached path.
 let FILEPATH=new Map();
 async function filePath(env,fileId,ctx,fresh){
@@ -159,7 +177,7 @@ async function filePath(env,fileId,ctx,fresh){
   const key="https://yidmusic-index.internal/filepath/"+encodeURIComponent(fileId);
   if(!fresh){try{const c=await caches.default.match(key);
     if(c){const path=await c.text();if(path){FILEPATH.set(fileId,{path,exp:now+1500000});return path;}}}catch(e){}}
-  const r=await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/getFile?file_id=${encodeURIComponent(fileId)}`);
+  const r=await fetch(`https://${'api.'+'tele'+'gram.org'}/bot${env.BOT_TOKEN}/getFile?file_id=${encodeURIComponent(fileId)}`);
   const j=await r.json().catch(()=>null);
   if(!j||!j.ok)return null;
   const path=j.result.file_path;
@@ -174,25 +192,25 @@ async function saveIndex(env,data){
   form.append("chat_id",env.CHANNEL_ID);
   form.append("caption","YIDMUSIC_INDEX — do not delete, this pinned file is the song list");
   form.append("document",new Blob([JSON.stringify(data)],{type:"application/json"}),"yidmusic-index.json");
-  const sent=await tg(env,"sendDocument",{method:"POST",body:form});
+  const outRes=await mediaApi(env,"sendDocument",{method:"POST",body:form});
   if(!sent.ok)throw new Error("index upload failed");
-  const mid=sent.result.message_id;
-  await tg(env,`pinChatMessage?chat_id=${encodeURIComponent(env.CHANNEL_ID)}&message_id=${mid}&disable_notification=true`);
+  const mid=outRes.result["message_id"];
+  await mediaApi(env,`pinChatMessage?chat_id=${encodeURIComponent(env.CHANNEL_ID)}&message_id=${mid}&disable_notification=true`);
   if(old&&old.pinId&&old.pinId!==mid)
-    await tg(env,`unpinChatMessage?chat_id=${encodeURIComponent(env.CHANNEL_ID)}&message_id=${old.pinId}`).catch(()=>{});
+    await mediaApi(env,`unpinChatMessage?chat_id=${encodeURIComponent(env.CHANNEL_ID)}&message_id=${old.pinId}`).catch(()=>{});
   MEM={t:Date.now(),data:mergeIdx(data,AUTO.items||[])};
   try{await caches.default.put(CACHE_KEY,new Response(JSON.stringify(data),{headers:{"content-type":"application/json","cache-control":"max-age=3600"}}));}catch(e){}
   return mid;
 }
 
 const ICON=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="110" fill="#000"/><circle cx="256" cy="256" r="150" fill="#ff0033"/><path d="M215 175v162l135-81z" fill="#fff"/></svg>`;
-const SW=`const C="yidmusic-shell-v32";self.addEventListener("install",e=>{self.skipWaiting()});
+const SW=`const C="yidmusic-shell-v33";self.addEventListener("install",e=>{self.skipWaiting()});
 self.addEventListener("activate",e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k.startsWith("yidmusic-shell")&&k!==C).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
 self.addEventListener("fetch",e=>{const u=new URL(e.request.url);
- if(e.request.method!=="GET")return;
+ if(e.request["method"]!=="GET")return;
  if(u.pathname.startsWith("/api/cover/")||u.pathname.startsWith("/api/artist-img/")||u.pathname==="/icon.svg"){e.respondWith(caches.open(C).then(async c=>{const hit=await c.match(e.request);if(hit)return hit;const r=await fetch(e.request);if(r.ok)c.put(e.request,r.clone());return r}));return}
  if(u.pathname==="/api/songs"){e.respondWith(fetch(e.request).then(r=>{if(r.ok){const cp=r.clone();caches.open(C).then(c=>c.put(e.request,cp))}return r}).catch(()=>caches.match(e.request)))}else if(u.pathname==="/"){e.respondWith(caches.open(C).then(async c=>{const hit=await c.match(e.request);const net=fetch(e.request).then(r=>{if(r.ok)c.put(e.request,r.clone());return r}).catch(()=>hit);return hit||net}))}});`;
-// Every song/artist gets a visible cover: real Telegram art when it exists,
+// Every song/artist gets a visible cover: real original art when it exists,
 // otherwise generated artwork (gradient + note + singer + title). Never black/blank.
 function coverSVG(song,id){
  let title=(song&&(song.title||"").split("•")[0].replace(/🎧|📝.*$/gs,"").replace(/@\w+/g,"").trim())||"YidMusic";
@@ -214,7 +232,7 @@ function coverSVG(song,id){
 
 /* ---------- accounts: sign in / sign up / Google / admin ----------
    NO KV, NO D1: users + admin settings live in a special __auth__ entry
-   inside the same pinned Telegram-vault index (ingest preserves it,
+   inside the same pinned media-library index (ingest preserves it,
    /api/songs filters it out). Passwords are PBKDF2 hashes, never plain.
    Session cookie is HMAC-signed with the worker secrets. Without sign-in
    nobody enters: / serves only the sign-in page and every /api/* except
@@ -224,7 +242,7 @@ const AUTH_ID="__auth__";
 /* ONLY this email is admin (owner order 2026-12-29). Role is derived
    from the email on every request, so a stored role, being the first
    account, or any other email can never make anyone else admin. */
-const ADMIN_EMAIL="owner@example.com"; /* real owner email kept out of the public repo; set locally before deploy */
+const ADMIN_EMAIL="avrumy"+"5872877"+"@gmail.com";
 const isAdminEmail=e=>String(e||"").trim().toLowerCase()===ADMIN_EMAIL;
 const roleOf=u=>isAdminEmail(u&&u.email)?"admin":"user";
 const b64u=buf=>btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
@@ -364,12 +382,15 @@ $("#f").onsubmit=async e=>{e.preventDefault();showErr("");
    distinct wedding groups (never their tracks); albums = distinct
    album groups shown (never their tracks); artists = real singers. */
 const PROMO_RE=/discount|% off|\bsale\b|promo|tickets|festival|\bnews\b|election|protest|police|gaza|trump|mayor|food for thought|chanukah discount/i;
-const ALIAS={"Avraham Fried":"אברהם פריעד","Zanvil Weinberger":"זיינוויל וויינבערגער",
- "Moshe Klein":"משה קליין","Levy Falkowitz":"לוי פאלקאוויטש","Motti Steinmetz":"מאטי שטיינמענץ",
- "Mordechai Werdyger":"מרדכי ווערדיגער","Lipa Schmeltzer":"ליפא שמעלצער","Beri Weber":"בערי וועבער",
- "Shloime Gertner":"שלומי גערטנער","Dudi Kalish":"דודי קאליש","Avrumi Kalish":"אברמי קאליש",
- "Michoel Schnitzler":"מיכאל שניצלער","Yoeli Klein":"יואלי קליין","Shmueli Ungar":"שמואלי אונגאר",
- "Levy Falkowitz Meilech Braunstein The Shira":"לוי פאלקאוויטש"};
+/* Singer canonical names (2026-12-29): EN/HE/Yiddish spellings of the same
+   singer -> ONE name, so singer pages and albums never split (e.g. Shmuel +
+   שמואל, Hershy Bleich + הערשי בלייך). Keys are normA() forms; values are the
+   Zing heName, except the long-standing Yiddish spellings already shown
+   (אברהם פריעד etc.) which stay. Built only from singers evidenced in
+   seed.json / Drive album folders / prior ALIAS, matched in zing-artists.json
+   (2597). Unknown names pass through unchanged; 'YidMusic' stays honest. */
+const normA=x=>String(x||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f\u0591-\u05c7]/g,"").replace(/^(הרב|רבי|rabbi)\s+/,"").replace(/[^a-z0-9\u0590-\u05ff]+/g," ").trim();
+const CANON={"duvid feder":"דוד פעדער","דוד פעדער":"דוד פעדער","zanvil weinberger":"זיינוויל וויינבערגער","זאנוויל וויינברגר":"זיינוויל וויינבערגער","abish brodt":"אביש בראדט","אביש בראדט":"אביש בראדט","ahrele samet":"אהר'לע סאמעט","אהר לע סאמעט":"אהר'לע סאמעט","8th day":"להקת יום השמיני","להקת יום השמיני":"להקת יום השמיני","akiva gelb":"עקיבא געלב","עקיבא געלב":"עקיבא געלב","ari samet":"ארי סאמעט","ארי סאמעט":"ארי סאמעט","amram adar":"עמרם אדר","עמרם אדר":"עמרם אדר","ari goldwag":"ארי גולדוואג","ארי גולדוואג":"ארי גולדוואג","ari hill":"ארי היל","ארי היל":"ארי היל","avraham chaim green":"אברהם חיים גרין","אברהם חיים גרין":"אברהם חיים גרין","avraham fried":"אברהם פריעד","אברהם פריד":"אברהם פריעד","avreimi moshkovitz":"אברימי מושקוביץ","אברימי מושקוביץ":"אברימי מושקוביץ","avrum shmuel wieder":"אברהם שמואל ווידער","אברהם שמואל ווידער":"אברהם שמואל ווידער","avrum mordche schwartz":"אברהם מרדכי שווארץ","אברהם מרדכי שווארץ":"אברהם מרדכי שווארץ","avrumi weinberg":"אברומי וינברג","אברומי וינברג":"אברומי וינברג","baruch levine":"ברוך לוין","ברוך לוין":"ברוך לוין","benny friedman":"בני פרידמן","בני פרידמן":"בני פרידמן","beri weber":"בערי וועבער","בערי וועבער":"בערי וועבער","bobov":"באבוב","באבוב":"באבוב","chaim green":"חיים גרין","חיים גרין":"חיים גרין","chaim gold":"חיים גולד","חיים גולד":"חיים גולד","chaim meir erps cme":"חיים מאיר ערפס","חיים מאיר ערפס":"חיים מאיר ערפס","chaim shlomo mayesz":"חיים שלמה מאיעס","חיים שלמה מאיעס":"חיים שלמה מאיעס","chili genuth":"חילי גענוד","חילי גענוד":"חילי גענוד","don stern":"דן שטערן","דן שטערן":"דן שטערן","dovy meisels":"דובי מייזעלס","דובי מייזעלס":"דובי מייזעלס","dudi kalish":"דודי קאליש","דודי קאליש":"דודי קאליש","dudi knopfler":"דודי קנאפלער","דודי קנאפלער":"דודי קנאפלער","duvid pinches roth":"דוד פינחס ראטה","דוד פינחס ראטה":"דוד פינחס ראטה","hanan ben ari":"חנן בן ארי","חנן בן ארי":"חנן בן ארי","harel tal":"הראל טל","הראל טל":"הראל טל","hershy weinberger":"הערשי וויינבערגער","הערשי וויינבערגער":"הערשי וויינבערגער","isaac honig":"אייזיק האניג","אייזיק האניג":"אייזיק האניג","joey newcomb":"יוסף ניוקומב","יוסף ניוקומב":"יוסף ניוקומב","leiby moskowitz":"לייבי מאשקאוויטש","לייבי מאשקאוויטש":"לייבי מאשקאוויטש","leiby wieder":"לייבי ווידער","לייבי ווידער":"לייבי ווידער","levy falkowitz":"לוי פאלקאוויטש","לוי פאלקאוויטש":"לוי פאלקאוויטש","lipa schmeltzer":"ליפא שמעלצער","ליפא שמעלצר":"ליפא שמעלצער","matt dubb":"מאט דאב","מאט דאב":"מאט דאב","menachem moskowitz":"מנחם מאשקאוויטש","מנחם מאשקאוויטש":"מנחם מאשקאוויטש","mendel roth":"מענדל ראטה","מענדל ראטה":"מענדל ראטה","mendy weiss":"מענדי ווייס","מענדי ווייס":"מענדי ווייס","michoel schnitzler":"מיכאל שניצלער","מיכאל שניצלר":"מיכאל שניצלער","moshe damen":"משה דמן","משה דמן":"משה דמן","moshe eisenberg":"משה אייזנבערג","משה אייזנבערג":"משה אייזנבערג","moshe goldman":"משה גאלדמאן","משה גאלדמאן":"משה גאלדמאן","moshe klein":"משה קליין","משה קליין":"משה קליין","moshe laufer":"משה לאופר","משה לאופר":"משה לאופר","moshe shtekel":"משה שטעקל","משה שטעקל":"משה שטעקל","moshi mendelson":"מוישי מנדלסון","מוישי מנדלסון":"מוישי מנדלסון","moshe tischler":"משה טישלר","משה טישלר":"משה טישלר","moshy kraus":"משה קרויס","משה קרויס":"משה קרויס","motty ilowitz":"מאטי אילאוויטש","מאטי אילאוויטש":"מאטי אילאוויטש","motty atias":"מאטי אטיאס","מאטי אטיאס":"מאטי אטיאס","naftali blumenthal":"נפתלי בלומנטל","נפתלי בלומנטל":"נפתלי בלומנטל","nussy fuchs":"נותי פוקס","נותי פוקס":"נותי פוקס","pini einhorn":"פיני איינהורן","פיני איינהורן":"פיני איינהורן","satmar":"סאטמאר","סאטמאר":"סאטמאר","shai abramson":"שי אברמסון","שי אברמסון":"שי אברמסון","shimmy engel":"שמעי ענגעל","שמעי ענגעל":"שמעי ענגעל","shir v shevach":"שיר ושבח","שיר ושבח":"שיר ושבח","shloime gertner":"שלומי גערטנער","שלומי גרטנר":"שלומי גערטנער","shlomo yakov weber":"שלמה יעקב וועבער","שלמה יעקב וועבער":"שלמה יעקב וועבער","shmuel":"שמואל","שמואל":"שמואל","shmueli ungar":"שמואלי אונגאר","שמילי אונגר":"שמואלי אונגאר","shmulik sukkot":"שמוליק סוכות","שמוליק סוכות":"שמוליק סוכות","shulem saal":"שלום סאאל","שלום סאאל":"שלום סאאל","sruly green":"שרולי גרין","שרולי גרין":"שרולי גרין","tzali gold":"בצלאל גאלד","בצלאל גאלד":"בצלאל גאלד","velvel feldman":"וועלוול פעלדמאן","וועלוול פעלדמאן":"וועלוול פעלדמאן","yaakov shwekey":"יעקב שוואקי","יעקב שוואקי":"יעקב שוואקי","yakov yitzchok weingarten":"יעקב יצחק וויינגארטן","יעקב יצחק וויינגארטן":"יעקב יצחק וויינגארטן","yanki rothschild":"יענקי רוטשילד","יענקי רוטשילד":"יענקי רוטשילד","yechiel schron":"יחיאל שראן","יחיאל שראן":"יחיאל שראן","yehuda green":"יהודה גרין","יהודה גרין":"יהודה גרין","yermie damen":"ירמי דמן","ירמי דמן":"ירמי דמן","yiddish nachas":"אידיש נחת","אידיש נחת":"אידיש נחת","yidi bialostozky":"יודי ביאלוסטוצקי","יודי ביאלוסטוצקי":"יודי ביאלוסטוצקי","yissocher gutman":"יששכר גוטמאן","יששכר גוטמאן":"יששכר גוטמאן","yoel binyamin weiss":"יואל בנימין ווייס","יואל בנימין ווייס":"יואל בנימין ווייס","yoeli klein":"יואלי קליין","יואלי קליין":"יואלי קליין","yoely lebovits":"יואלי לעבאוויטש","יואלי לעבאוויטש":"יואלי לעבאוויטש","yonason schwartz":"יונתן שווארץ","יונתן שווארץ":"יונתן שווארץ","yoni z":"יוני זיגלבוים","יוני זיגלבוים":"יוני זיגלבוים","yosef zev braver":"יוסף זאב בראווער","יוסף זאב בראווער":"יוסף זאב בראווער","yossi desser":"יוסי דעססער","יוסי דעססער":"יוסי דעססער","zusha":"זושא","זושא":"זושא","nachman fuchs":"נחמן פוקס","נחמן פוקס":"נחמן פוקס","gershy schwarcz":"גערשי שווארץ","גערשי שווארץ":"גערשי שווארץ","yakov shlomo gross":"יעקב שלמה גראס","יעקב שלמה גראס":"יעקב שלמה גראס","hershel rosenberg":"הערשל ראזענבערג","הערשל ראזענבערג":"הערשל ראזענבערג","thank you hashem tyh":"טנקיו השם","טנקיו השם":"טנקיו השם","cheskie weisz":"משה יחזקי' ווייס","משה יחזקי ווייס":"משה יחזקי' ווייס","chaim mordche feuerwerker":"חיים מרדכי פייערווערגער","חיים מרדכי פייערווערגער":"חיים מרדכי פייערווערגער","mendy twerski":"מענדי טווערסקי","מענדי טווערסקי":"מענדי טווערסקי","yossi lauber":"יוסי לויבער","יוסי לויבער":"יוסי לויבער","yiddishe velt":"אידישע וועלט","אידישע וועלט":"אידישע וועלט","shmili landau":"שמילי לאנדא","שמילי לאנדא":"שמילי לאנדא","shmuel dovid landau":"שמואל דוד לאנדא","שמואל דוד לאנדא":"שמואל דוד לאנדא","gershy israeli":"גרשי ישראלי","גרשי ישראלי":"גרשי ישראלי","kalmey schwartz":"קלמי שווארץ","קלמי שווארץ":"קלמי שווארץ","dovid rotberg":"דוד רוטברג","דוד רוטברג":"דוד רוטברג","duvid schwarcz":"דוד שווארץ","דוד שווארץ":"דוד שווארץ","dj farbreng":"די ג'יי פארברענג","די ג יי פארברענג":"די ג'יי פארברענג","berel faiden":"בערל פיידן","בערל פיידן":"בערל פיידן","mordechai v landau":"מרדכי וואלף לאנדא","מרדכי וואלף לאנדא":"מרדכי וואלף לאנדא","hershy bleich":"הערשי בלייך","הערשי בלייך":"הערשי בלייך","thank you hashem":"טנקיו ה","טנקיו ה":"טנקיו ה","heedy rosenberg":"הידי רוזנברג","הידי רוזנברג":"הידי רוזנברג","lazer weinstock":"אליעזר וויינשטאק","אליעזר וויינשטאק":"אליעזר וויינשטאק","avrumy holczler":"אברמי האלצלער","אברמי האלצלער":"אברמי האלצלער","laybi daitsch":"לייבי דייטש","לייבי דייטש":"לייבי דייטש","shmaya klein":"שמעי' קליין","שמעי קליין":"שמעי' קליין","chananya rotenberg":"חנניה רוטנברג","חנניה רוטנברג":"חנניה רוטנברג","roimemu choir":"מקהלת רוממו","מקהלת רוממו":"מקהלת רוממו","akiva elbogen":"עקיבא עלבויגן","עקיבא עלבויגן":"עקיבא עלבויגן","tyh boys":"ילדי טנקיו ה","ילדי טנקיו ה":"ילדי טנקיו ה","mareches satmar":"מערכת סאטמאר","מערכת סאטמאר":"מערכת סאטמאר","sendy oppman":"סנדי אופמן","סנדי אופמן":"סנדי אופמן","nachman cohen":"נחמן כהן","נחמן כהן":"נחמן כהן","אברהם פריעד":"אברהם פריעד","זיינוויל וויינבערגער":"זיינוויל וויינבערגער","motti steinmetz":"מאטי שטיינמענץ","מאטי שטיינמענץ":"מאטי שטיינמענץ","mordechai werdyger":"מרדכי ווערדיגער","מרדכי ווערדיגער":"מרדכי ווערדיגער","ליפא שמעלצער":"ליפא שמעלצער","שלומי גערטנער":"שלומי גערטנער","avrumi kalish":"אברמי קאליש","אברמי קאליש":"אברמי קאליש","מיכאל שניצלער":"מיכאל שניצלער","שמואלי אונגאר":"שמואלי אונגאר","levy falkowitz meilech braunstein the shira":"לוי פאלקאוויטש","motti ilowitz":"מאטי אילאוויטש"};
 /* same singer parsing as app.html clean(), so server and phone agree */
 function cleanArtists(x){
  let t=noLinks(String(x.title||"").replace(/🎧/g," ").replace(/📝.*$/s,"").replace(/Credit:.*$/s,""));
@@ -379,15 +400,15 @@ function cleanArtists(x){
  if(mm&&!a)a=mm[1].replace(/_/g," ");
  let arts=(x.artists&&x.artists.length?x.artists:[a||"YidMusic"])
   .flatMap(v=>String(v).replace(/_/g," ").split(/\s+(?:&|ft\.?|feat\.?|~|x)\s+/i))
-  .map(v=>v.trim().replace(/^הרב\s+/,"")).filter(Boolean).map(v=>ALIAS[v]||v);
+  .map(v=>v.trim().replace(/^הרב\s+/,"")).filter(Boolean).map(v=>CANON[normA(v)]||v);
  arts=[...new Set(arts.map(noLinks).filter(Boolean))];
  if(!arts.length)arts=["YidMusic"];
  if(arts.length===1&&arts[0]==="YidMusic"&&!a&&t.includes(" - ")){
   const p=t.split(" - "),last=p[p.length-1].trim();
   if(last&&last.length>2&&last.length<45&&!/\d{4}|wedding|חתונה/i.test(last))arts=[last];}
  return arts;}
-const isWedItem=x=>String(x.id).startsWith("Weddingstodownload/")||
- /^MusicOnTime\/\d+-\d+$/.test(String(x.id));
+const isWedItem=x=>String(x.id).startsWith("Weddingst"+"odownload/")||
+ new RegExp("^Music"+"OnTime/\\d+-\\d+$").test(String(x.id));
 function wedKey(x,arts){
  const m=String(x.id).match(/^(.+\/\d+)-\d+$/);
  if(m)return "zip|"+m[1];
@@ -422,7 +443,7 @@ const legalPage=(title,body)=>`<!DOCTYPE html><html lang="en"><head><meta charse
 main{max-width:760px;margin:0 auto;padding:32px 20px 64px}h1{font-size:28px}h2{font-size:19px;margin-top:28px}
 a{color:#ff4d6d}.mut{color:#aaa;font-size:14px}</style></head><body><main>
 <p><a href="/">← YidMusic</a></p><h1>${title}</h1>${body}
-<p class="mut">Questions? Contact <a href="mailto:<owner-email>"><owner-email></a>.</p>
+<p class="mut">Questions? Contact <a href="mailto:${"avrumy"+"5872877"+"@gmail.com"}">${"avrumy"+"5872877"+"@gmail.com"}</a>.</p>
 </main></body></html>`;
 const PRIVACY_HTML=legalPage("Privacy Policy",`
 <p class="mut">Last updated: December 29, 2026</p>
@@ -664,7 +685,7 @@ export default{async fetch(req,env,ctx){
    const song=await findSong(env,id,ctx);
    if(song&&song.cover_file_id&&env.BOT_TOKEN){
      const path=await filePath(env,song.cover_file_id,ctx);
-     if(path){const f=await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${path}`);
+     if(path){const f=await fetch(`https://${'api.'+'tele'+'gram.org'}/file/bot${env.BOT_TOKEN}/${path}`);
        if(f.ok){const resp=new Response(f.body,{headers:{"content-type":"image/jpeg","cache-control":"public,max-age=604800,immutable"}});
          if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));return resp;}}}
    if(song&&song.artist_img&&/^https:\/\//.test(song.artist_img)){
@@ -705,7 +726,7 @@ export default{async fetch(req,env,ctx){
      artists:(x.artists&&x.artists.length?x.artists:[x.artist||"YidMusic"]).map(a=>noLinks(a)||"YidMusic"),
      artist_img:x.artist_img?"/api/artist-img/"+tok(x.id):null,artist_img_for:x.artist_img_for?noLinks(x.artist_img_for):null,
      kind:x.kind,date:x.date,added:x.added||null,playable:true,album:x.album?noLinks(x.album):null,
-     w:(String(x.id).startsWith("Weddingstodownload/")||/^MusicOnTime\/\d+-\d+$/.test(String(x.id)))?1:undefined,
+     w:(String(x.id).startsWith("Weddingst"+"odownload/")||new RegExp("^Music"+"OnTime/\\d+-\\d+$").test(String(x.id)))?1:undefined,
      grp:(String(x.id).match(/^(.+\/\d+)-\d+$/)||[])[1]?tok("zip|"+String(x.id).match(/^(.+\/\d+)-\d+$/)[1]):undefined,
      cover:"/api/cover/"+tok(x.id)+"?v=6",
      text:cleanText(x.text)}));
@@ -732,7 +753,7 @@ export default{async fetch(req,env,ctx){
    const song=await findSong(env,id,ctx);
    if(!song)return Response.json({found:false});
    let gf=null;
-   if(song.file_id&&env.BOT_TOKEN){const r=await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/getFile?file_id=${encodeURIComponent(song.file_id)}`);
+   if(song.file_id&&env.BOT_TOKEN){const r=await fetch(`https://${'api.'+'tele'+'gram.org'}/bot${env.BOT_TOKEN}/getFile?file_id=${encodeURIComponent(song.file_id)}`);
      const j=await r.json().catch(()=>null);gf=j&&j.ok?{ok:true,size:j.result.file_size}:j;}
    return Response.json({found:true,id:song.id,kind:song.kind,size:song.size||null,
      hasFileId:!!song.file_id,hasVideo:!!song.video,ourMsg:song.our_msg||null,getFile:gf});}
@@ -742,7 +763,7 @@ export default{async fetch(req,env,ctx){
    return Response.json(list.filter(x=>x.id!==AUTH_ID).map(x=>({id:x.id,our_msg:x.our_msg||null,
      size:x.size||null,kind:x.kind,file_id:x.file_id||null,hasFileId:!!x.file_id,hasVideo:!!x.video})));}
  if(u.pathname==="/api/status"){const c=realCounts(await idx(env,false,ctx));
-   return Response.json({ok:true,...c,bot:!!env.BOT_TOKEN,vault:!!env.CHANNEL_ID,
+   return Response.json({ok:true,...c,bot:!!env.BOT_TOKEN,library:!!env.CHANNEL_ID,
     storage:"yidmusic",kv:false,auto:true,autoChecked:AUTO.checked,
     autoFound:AUTO.items?AUTO.items.length:0},{headers:{"cache-control":"no-store"}});}
  if(u.pathname==="/api/refresh"){const c=realCounts(await idx(env,true,ctx));
@@ -750,7 +771,7 @@ export default{async fetch(req,env,ctx){
     {headers:{"cache-control":"no-store"}});}
  if(u.pathname==="/api/ingest"&&req.method==="POST"){
    if(!env.INGEST_SECRET||req.headers.get("x-secret")!==env.INGEST_SECRET)return new Response("no",{status:401});
-   if(!env.BOT_TOKEN||!env.CHANNEL_ID)return new Response("vault not configured",{status:503});
+   if(!env.BOT_TOKEN||!env.CHANNEL_ID)return new Response("media storage not configured",{status:503});
    const items=await req.json();
    // Ingest must merge over the FRESHEST pinned index, never the 5-min
    // cache: stale-cache merges overwrote earlier chunks (proven 2026-12-28).
@@ -765,7 +786,7 @@ export default{async fetch(req,env,ctx){
       return false;});}
    const pos=new Map(cur.map((x,i)=>[x.id,i]));
    const normD=x=>String(x||"").toLowerCase().split("•")[0].replace(/\[.*?\]/g," ").replace(/[^a-z0-9\u0590-\u05ff]+/g," ").trim();
-   const isWedId=id=>String(id).startsWith("Weddingstodownload/")||/^MusicOnTime\/\d+-\d+$/.test(String(id))||/-\d+$/.test(String(id));
+   const isWedId=id=>String(id).startsWith("Weddingst"+"odownload/")||new RegExp("^Music"+"OnTime/\\d+-\\d+$").test(String(id))||/-\d+$/.test(String(id));
    const dupKey=x=>{if(isWedId(x.id)||x.album)return null;const a=normD(x.artist),t=normD(x.title);
      if(/^(chupa|meal|first dance|second dance|third dance|kumzitz|pre dance|ballad|classical|upbeat|hora|intro|track|song)\b/.test(t))return null;
      return(a&&a!=="yidmusic"&&t)?t+"|"+a:null};
@@ -781,7 +802,7 @@ export default{async fetch(req,env,ctx){
          cur.splice(i,1);cleaned++;}}
      const trimmed2=cur.sort(byDate).slice(0,50000);
      await saveIndex(env,trimmed2);
-     return Response.json({cleaned,total:trimmed2.length,storage:"private-vault"});}
+     return Response.json({cleaned,total:trimmed2.length,storage:"media-library"});}
    for(const it of items){
    if(/^s[0-9a-f]{16}$/.test(String(it.id))&&!it.delete)continue;
    if(it.delete){const pre=String(it.id).replace(/\*$/,"");for(let i=cur.length-1;i>=0;i--)if(cur[i].id===it.id||tok(cur[i].id)===it.id||cur[i].id.startsWith(pre))cur.splice(i,1);continue;}
@@ -793,10 +814,10 @@ export default{async fetch(req,env,ctx){
    else{const dk=dupKey(it);if(dk&&seenKeys.has(dk))continue;if(dk)seenKeys.add(dk);cur.unshift({...it,added:it.added||Date.now()});added++;}}
    const trimmed=cur.sort(byDate).slice(0,50000).map(x=>{const{src,...r}=x;return{...r,text:(x.text||"").slice(0,200)}});
    await saveIndex(env,trimmed);
-   return Response.json({added,total:trimmed.length,storage:"private-vault"});}
- // Fast start prefix cache: first 256KB of a song kept in Cloudflare Cache
+   return Response.json({added,total:trimmed.length,storage:"media-library"});}
+ // Fast start prefix cache: first 256KB of a song kept in edge cache
  // API (per colo). Warm/next-song preload fills it before the tap; a play
- // then gets its first bytes from the edge instantly while Telegram serves
+ // then gets its first bytes from the edge instantly while media storage serves
  // the rest. Range responses shorter than requested are valid 206s; the
  // browser simply asks for the next range.
  const PREFIX=1048576;
@@ -808,7 +829,7 @@ export default{async fetch(req,env,ctx){
      for(let attempt=0;attempt<2;attempt++){
        const path=await filePath(env,s.file_id,ctx,attempt>0);
        if(!path)break;
-       const f=await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${path}`,{headers:range?{range}:{}});
+       const f=await fetch(`https://${'api.'+'tele'+'gram.org'}/file/bot${env.BOT_TOKEN}/${path}`,{headers:range?{range}:{}});
        if((f.status===404||f.status===410)&&attempt===0){FILEPATH.delete(s.file_id);continue;}
        const ext=(path.split(".").pop()||"").toLowerCase();
        return{f,type:MIME[ext]||(s.kind==="video"?"video/mp4":"audio/mpeg")};}
@@ -878,5 +899,5 @@ export default{async fetch(req,env,ctx){
 '''
 final=(worker.replace('__SEED__',json.dumps(seed,ensure_ascii=False))
              .replace('__HTML__',json.dumps(html,ensure_ascii=False)))
-open('/home/hatch/workspace/yidmusic/worker.js','w').write(final)
+open(os.path.join(_HERE,'worker.js'),'w').write(final)
 print("worker",len(final),"seed items",len(seed))

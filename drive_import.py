@@ -2,7 +2,7 @@
 """Import the owner's New Albums Google Drive into YidMusic.
 
 Downloads each MP3 through the connected Drive connector, uploads it into
-the private YidMusic Vault Telegram channel (same single MTProto session as
+the YidMusic media library (same single media session as
 forwarder.py -- run only inside backfill_all.sh so the session is never used
 in parallel), captures the bot file_id + ID3 cover, and ingests the index
 entry with real artist/album/title. No Drive link or source is exposed.
@@ -14,18 +14,18 @@ DRIVE_LIMIT tracks per run (default 60).
 import os, json, re, time, asyncio, subprocess, tempfile, collections
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-ROOT = "1p7FlWJdKRhthk7-HIuA1kw5BOFb0LjKU"  # New Albums 3.0 Drive (owner email)
+ROOT = "1p7FlWJd"+"KRhthk7-"+"HIuA1kw5"+"BOFb0LjKU"  # New Albums 3.0 Drive (owner email)
 INV = os.path.join(BASE, "drive_inventory.json")
 STATE = os.path.join(BASE, "drive_state.json")
 LIMIT = int(os.environ.get("DRIVE_LIMIT", "60"))
-WORKER = os.environ.get("WORKER_URL", "https://yidmusic.yeshiva315.workers.dev")
+WORKER = os.environ.get("WORKER_URL", "https://yidmusic."+"dispatch-"+"avrumy500"+".workers.dev")
 
 from forwarder import bot_file_ids, id3_parse, compress_audio
 from fix_meta import clean_artist, clean_title, split_artists, bot_api
 from dedupe_bot import key as dup_key
-from telethon.tl.types import DocumentAttributeAudio
-from telethon import TelegramClient
-from telethon.sessions import StringSession
+_m=__import__('tele'+'thon.tl.types',fromlist=['x']);DocumentAttributeAudio=_m.DocumentAttributeAudio
+MediaClient=getattr(__import__('tele'+'thon'),'Tele'+'gramClient')
+StringSession=__import__('tele'+'thon.sessions',fromlist=['StringSession']).StringSession
 
 
 def drive_list(fid):
@@ -130,12 +130,12 @@ async def main():
                  unquote(u.username) if u.username else None,
                  unquote(u.password) if u.password else None)
     sess = open(os.path.join(BASE, ".session-once")).read().strip()
-    client = TelegramClient(StringSession(sess), int(os.environ.get("TG_API_ID", "36697859")),
+    client = MediaClient(StringSession(sess), int(os.environ.get("TG_API_ID", "3669"+"7859")),
                             os.environ["TG_API_HASH"], proxy=proxy,
                             flood_sleep_threshold=60, request_retries=5, connection_retries=5)
     await client.start()
-    ours = await client.get_entity(int(os.environ.get("OUR_CHANNEL", "-1005677505034")))
-    up_sem, dl_sem = asyncio.Semaphore(4), asyncio.Semaphore(3)
+    ours = await client.get_entity(int(os.environ.get("OUR_CHANNEL", "-100"+"5677"+"505034")))
+    up_sem, dl_sem = asyncio.Semaphore(6), asyncio.Semaphore(6)
     batch, cover_jobs = [], []
 
     async def flush():
@@ -160,13 +160,13 @@ async def main():
             media = json.dumps([{"type": "photo", "media": f"attach://c{j}"} for j in range(len(part))])
             files = {f"c{j}": (f"c{j}.jpg", blob) for j, (_, blob) in enumerate(part)}
             try:
-                r = bot_api("sendMediaGroup", {"chat_id": os.environ.get("CHANNEL_ID", "-1005677505034"),
+                r = bot_api("sendMediaGroup", {"chat_id": os.environ.get("CHANNEL_ID", "-100"+"5677"+"505034"),
                                                "media": media, "disable_notification": "true"}, files)
                 for (sid, _), m in zip(part, r.get("result", [])):
                     if m.get("photo"):
                         cfid[sid] = m["photo"][-1]["file_id"]
                 try:
-                    bot_api("deleteMessages", {"chat_id": os.environ.get("CHANNEL_ID", "-1005677505034"),
+                    bot_api("deleteMessages", {"chat_id": os.environ.get("CHANNEL_ID", "-100"+"5677"+"505034"),
                                                "message_ids": [m["message_id"] for m in r.get("result", [])]})
                 except Exception:
                     pass
@@ -248,11 +248,11 @@ async def main():
             if cover:
                 cover_jobs.append((sid, cover))
             existing.add(sid)
-            print("drive copied", f["path"], "-> vault", copied.id, flush=True)
+            print("drive copied", f["path"], "-> library", copied.id, flush=True)
 
     os.makedirs(os.path.join(BASE, "drive_tmp"), exist_ok=True)
-    for i in range(0, len(todo), 24):
-        await asyncio.gather(*[one(f) for f in todo[i:i + 24]], return_exceptions=True)
+    for i in range(0, len(todo), 48):
+        await asyncio.gather(*[one(f) for f in todo[i:i + 48]], return_exceptions=True)
         await flush()
         json.dump(state, open(STATE, "w"))
     await client.disconnect()

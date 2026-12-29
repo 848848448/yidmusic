@@ -389,6 +389,14 @@ const noLinks=x=>String(x||'').replace(/https?:\/\/\S+/gi,' ').replace(/\b[a-z0-
 const noSrcText=x=>String(x||'').split('\n')
  .filter(l=>!/uploaded by|\bchannel\b|join (our|the)|subscribe|follow us|credit:/i.test(l))
  .map(noLinks).filter(Boolean).join('\n');
+/* Singer canonical names (2026-12-29): EN/HE/Yiddish spellings of the same
+   singer -> ONE name, so singer pages and albums never split (e.g. Shmuel +
+   שמואל, Hershy Bleich + הערשי בלייך). Keys are norm0() forms; values are the
+   Zing heName, except the long-standing Yiddish spellings already shown
+   (אברהם פריעד etc.) which stay. Built only from singers evidenced in
+   seed.json / Drive album folders / prior ALIAS, matched in zing-artists.json
+   (2597). Unknown names pass through unchanged; 'YidMusic' stays honest. */
+const CANON={"duvid feder":"דוד פעדער","דוד פעדער":"דוד פעדער","zanvil weinberger":"זיינוויל וויינבערגער","זאנוויל וויינברגר":"זיינוויל וויינבערגער","abish brodt":"אביש בראדט","אביש בראדט":"אביש בראדט","ahrele samet":"אהר'לע סאמעט","אהר לע סאמעט":"אהר'לע סאמעט","8th day":"להקת יום השמיני","להקת יום השמיני":"להקת יום השמיני","akiva gelb":"עקיבא געלב","עקיבא געלב":"עקיבא געלב","ari samet":"ארי סאמעט","ארי סאמעט":"ארי סאמעט","amram adar":"עמרם אדר","עמרם אדר":"עמרם אדר","ari goldwag":"ארי גולדוואג","ארי גולדוואג":"ארי גולדוואג","ari hill":"ארי היל","ארי היל":"ארי היל","avraham chaim green":"אברהם חיים גרין","אברהם חיים גרין":"אברהם חיים גרין","avraham fried":"אברהם פריעד","אברהם פריד":"אברהם פריעד","avreimi moshkovitz":"אברימי מושקוביץ","אברימי מושקוביץ":"אברימי מושקוביץ","avrum shmuel wieder":"אברהם שמואל ווידער","אברהם שמואל ווידער":"אברהם שמואל ווידער","avrum mordche schwartz":"אברהם מרדכי שווארץ","אברהם מרדכי שווארץ":"אברהם מרדכי שווארץ","avrumi weinberg":"אברומי וינברג","אברומי וינברג":"אברומי וינברג","baruch levine":"ברוך לוין","ברוך לוין":"ברוך לוין","benny friedman":"בני פרידמן","בני פרידמן":"בני פרידמן","beri weber":"בערי וועבער","בערי וועבער":"בערי וועבער","bobov":"באבוב","באבוב":"באבוב","chaim green":"חיים גרין","חיים גרין":"חיים גרין","chaim gold":"חיים גולד","חיים גולד":"חיים גולד","chaim meir erps cme":"חיים מאיר ערפס","חיים מאיר ערפס":"חיים מאיר ערפס","chaim shlomo mayesz":"חיים שלמה מאיעס","חיים שלמה מאיעס":"חיים שלמה מאיעס","chili genuth":"חילי גענוד","חילי גענוד":"חילי גענוד","don stern":"דן שטערן","דן שטערן":"דן שטערן","dovy meisels":"דובי מייזעלס","דובי מייזעלס":"דובי מייזעלס","dudi kalish":"דודי קאליש","דודי קאליש":"דודי קאליש","dudi knopfler":"דודי קנאפלער","דודי קנאפלער":"דודי קנאפלער","duvid pinches roth":"דוד פינחס ראטה","דוד פינחס ראטה":"דוד פינחס ראטה","hanan ben ari":"חנן בן ארי","חנן בן ארי":"חנן בן ארי","harel tal":"הראל טל","הראל טל":"הראל טל","hershy weinberger":"הערשי וויינבערגער","הערשי וויינבערגער":"הערשי וויינבערגער","isaac honig":"אייזיק האניג","אייזיק האניג":"אייזיק האניג","joey newcomb":"יוסף ניוקומב","יוסף ניוקומב":"יוסף ניוקומב","leiby moskowitz":"לייבי מאשקאוויטש","לייבי מאשקאוויטש":"לייבי מאשקאוויטש","leiby wieder":"לייבי ווידער","לייבי ווידער":"לייבי ווידער","levy falkowitz":"לוי פאלקאוויטש","לוי פאלקאוויטש":"לוי פאלקאוויטש","lipa schmeltzer":"ליפא שמעלצער","ליפא שמעלצר":"ליפא שמעלצער","matt dubb":"מאט דאב","מאט דאב":"מאט דאב","menachem moskowitz":"מנחם מאשקאוויטש","מנחם מאשקאוויטש":"מנחם מאשקאוויטש","mendel roth":"מענדל ראטה","מענדל ראטה":"מענדל ראטה","mendy weiss":"מענדי ווייס","מענדי ווייס":"מענדי ווייס","michoel schnitzler":"מיכאל שניצלער","מיכאל שניצלר":"מיכאל שניצלער","moshe damen":"משה דמן","משה דמן":"משה דמן","moshe eisenberg":"משה אייזנבערג","משה אייזנבערג":"משה אייזנבערג","moshe goldman":"משה גאלדמאן","משה גאלדמאן":"משה גאלדמאן","moshe klein":"משה קליין","משה קליין":"משה קליין","moshe laufer":"משה לאופר","משה לאופר":"משה לאופר","moshe shtekel":"משה שטעקל","משה שטעקל":"משה שטעקל","moshi mendelson":"מוישי מנדלסון","מוישי מנדלסון":"מוישי מנדלסון","moshe tischler":"משה טישלר","משה טישלר":"משה טישלר","moshy kraus":"משה קרויס","משה קרויס":"משה קרויס","motty ilowitz":"מאטי אילאוויטש","מאטי אילאוויטש":"מאטי אילאוויטש","motty atias":"מאטי אטיאס","מאטי אטיאס":"מאטי אטיאס","naftali blumenthal":"נפתלי בלומנטל","נפתלי בלומנטל":"נפתלי בלומנטל","nussy fuchs":"נותי פוקס","נותי פוקס":"נותי פוקס","pini einhorn":"פיני איינהורן","פיני איינהורן":"פיני איינהורן","satmar":"סאטמאר","סאטמאר":"סאטמאר","shai abramson":"שי אברמסון","שי אברמסון":"שי אברמסון","shimmy engel":"שמעי ענגעל","שמעי ענגעל":"שמעי ענגעל","shir v shevach":"שיר ושבח","שיר ושבח":"שיר ושבח","shloime gertner":"שלומי גערטנער","שלומי גרטנר":"שלומי גערטנער","shlomo yakov weber":"שלמה יעקב וועבער","שלמה יעקב וועבער":"שלמה יעקב וועבער","shmuel":"שמואל","שמואל":"שמואל","shmueli ungar":"שמואלי אונגאר","שמילי אונגר":"שמואלי אונגאר","shmulik sukkot":"שמוליק סוכות","שמוליק סוכות":"שמוליק סוכות","shulem saal":"שלום סאאל","שלום סאאל":"שלום סאאל","sruly green":"שרולי גרין","שרולי גרין":"שרולי גרין","tzali gold":"בצלאל גאלד","בצלאל גאלד":"בצלאל גאלד","velvel feldman":"וועלוול פעלדמאן","וועלוול פעלדמאן":"וועלוול פעלדמאן","yaakov shwekey":"יעקב שוואקי","יעקב שוואקי":"יעקב שוואקי","yakov yitzchok weingarten":"יעקב יצחק וויינגארטן","יעקב יצחק וויינגארטן":"יעקב יצחק וויינגארטן","yanki rothschild":"יענקי רוטשילד","יענקי רוטשילד":"יענקי רוטשילד","yechiel schron":"יחיאל שראן","יחיאל שראן":"יחיאל שראן","yehuda green":"יהודה גרין","יהודה גרין":"יהודה גרין","yermie damen":"ירמי דמן","ירמי דמן":"ירמי דמן","yiddish nachas":"אידיש נחת","אידיש נחת":"אידיש נחת","yidi bialostozky":"יודי ביאלוסטוצקי","יודי ביאלוסטוצקי":"יודי ביאלוסטוצקי","yissocher gutman":"יששכר גוטמאן","יששכר גוטמאן":"יששכר גוטמאן","yoel binyamin weiss":"יואל בנימין ווייס","יואל בנימין ווייס":"יואל בנימין ווייס","yoeli klein":"יואלי קליין","יואלי קליין":"יואלי קליין","yoely lebovits":"יואלי לעבאוויטש","יואלי לעבאוויטש":"יואלי לעבאוויטש","yonason schwartz":"יונתן שווארץ","יונתן שווארץ":"יונתן שווארץ","yoni z":"יוני זיגלבוים","יוני זיגלבוים":"יוני זיגלבוים","yosef zev braver":"יוסף זאב בראווער","יוסף זאב בראווער":"יוסף זאב בראווער","yossi desser":"יוסי דעססער","יוסי דעססער":"יוסי דעססער","zusha":"זושא","זושא":"זושא","nachman fuchs":"נחמן פוקס","נחמן פוקס":"נחמן פוקס","gershy schwarcz":"גערשי שווארץ","גערשי שווארץ":"גערשי שווארץ","yakov shlomo gross":"יעקב שלמה גראס","יעקב שלמה גראס":"יעקב שלמה גראס","hershel rosenberg":"הערשל ראזענבערג","הערשל ראזענבערג":"הערשל ראזענבערג","thank you hashem tyh":"טנקיו השם","טנקיו השם":"טנקיו השם","cheskie weisz":"משה יחזקי' ווייס","משה יחזקי ווייס":"משה יחזקי' ווייס","chaim mordche feuerwerker":"חיים מרדכי פייערווערגער","חיים מרדכי פייערווערגער":"חיים מרדכי פייערווערגער","mendy twerski":"מענדי טווערסקי","מענדי טווערסקי":"מענדי טווערסקי","yossi lauber":"יוסי לויבער","יוסי לויבער":"יוסי לויבער","yiddishe velt":"אידישע וועלט","אידישע וועלט":"אידישע וועלט","shmili landau":"שמילי לאנדא","שמילי לאנדא":"שמילי לאנדא","shmuel dovid landau":"שמואל דוד לאנדא","שמואל דוד לאנדא":"שמואל דוד לאנדא","gershy israeli":"גרשי ישראלי","גרשי ישראלי":"גרשי ישראלי","kalmey schwartz":"קלמי שווארץ","קלמי שווארץ":"קלמי שווארץ","dovid rotberg":"דוד רוטברג","דוד רוטברג":"דוד רוטברג","duvid schwarcz":"דוד שווארץ","דוד שווארץ":"דוד שווארץ","dj farbreng":"די ג'יי פארברענג","די ג יי פארברענג":"די ג'יי פארברענג","berel faiden":"בערל פיידן","בערל פיידן":"בערל פיידן","mordechai v landau":"מרדכי וואלף לאנדא","מרדכי וואלף לאנדא":"מרדכי וואלף לאנדא","hershy bleich":"הערשי בלייך","הערשי בלייך":"הערשי בלייך","thank you hashem":"טנקיו ה","טנקיו ה":"טנקיו ה","heedy rosenberg":"הידי רוזנברג","הידי רוזנברג":"הידי רוזנברג","lazer weinstock":"אליעזר וויינשטאק","אליעזר וויינשטאק":"אליעזר וויינשטאק","avrumy holczler":"אברמי האלצלער","אברמי האלצלער":"אברמי האלצלער","laybi daitsch":"לייבי דייטש","לייבי דייטש":"לייבי דייטש","shmaya klein":"שמעי' קליין","שמעי קליין":"שמעי' קליין","chananya rotenberg":"חנניה רוטנברג","חנניה רוטנברג":"חנניה רוטנברג","roimemu choir":"מקהלת רוממו","מקהלת רוממו":"מקהלת רוממו","akiva elbogen":"עקיבא עלבויגן","עקיבא עלבויגן":"עקיבא עלבויגן","tyh boys":"ילדי טנקיו ה","ילדי טנקיו ה":"ילדי טנקיו ה","mareches satmar":"מערכת סאטמאר","מערכת סאטמאר":"מערכת סאטמאר","sendy oppman":"סנדי אופמן","סנדי אופמן":"סנדי אופמן","nachman cohen":"נחמן כהן","נחמן כהן":"נחמן כהן","אברהם פריעד":"אברהם פריעד","זיינוויל וויינבערגער":"זיינוויל וויינבערגער","motti steinmetz":"מאטי שטיינמענץ","מאטי שטיינמענץ":"מאטי שטיינמענץ","mordechai werdyger":"מרדכי ווערדיגער","מרדכי ווערדיגער":"מרדכי ווערדיגער","ליפא שמעלצער":"ליפא שמעלצער","שלומי גערטנער":"שלומי גערטנער","avrumi kalish":"אברמי קאליש","אברמי קאליש":"אברמי קאליש","מיכאל שניצלער":"מיכאל שניצלער","שמואלי אונגאר":"שמואלי אונגאר","levy falkowitz meilech braunstein the shira":"לוי פאלקאוויטש","motti ilowitz":"מאטי אילאוויטש"};
 function clean(s){
  let t=noLinks((s.title||'').replace(/🎧/g,' ').replace(/📝.*$/s,'').replace(/Credit:.*$/s,''));
  let a='';
@@ -397,23 +405,18 @@ function clean(s){
  if(mm&&!a)a=mm[1].replace(/_/g,' ');
  if(!t||/^yidmusic$/i.test(t))t=((s.text||'').split('\n').map(x=>noLinks(x)).find(x=>x&&x.length>2&&!/^yidmusic$/i.test(x))||'Song').slice(0,80);
  t=t.replace(/\s+/g,' ').trim();
- const ALIAS={'Avraham Fried':'אברהם פריעד','Zanvil Weinberger':'זיינוויל וויינבערגער',
-  'Moshe Klein':'משה קליין','Levy Falkowitz':'לוי פאלקאוויטש','Motti Steinmetz':'מאטי שטיינמענץ',
-  'Mordechai Werdyger':'מרדכי ווערדיגער','Lipa Schmeltzer':'ליפא שמעלצער','Beri Weber':'בערי וועבער',
-  'Shloime Gertner':'שלומי גערטנער','Dudi Kalish':'דודי קאליש','Avrumi Kalish':'אברמי קאליש',
-  'Michoel Schnitzler':'מיכאל שניצלער','Yoeli Klein':'יואלי קליין','Shmueli Ungar':'שמואלי אונגאר',
-  'Levy Falkowitz Meilech Braunstein The Shira':'לוי פאלקאוויטש'};
  let arts=(s.artists&&s.artists.length?s.artists:[a||'YidMusic'])
   .flatMap(x=>String(x).replace(/_/g,' ').split(/\s+(?:&|ft\.?|feat\.?|~|x)\s+/i))
   .map(x=>x.trim().replace(/^הרב\s+/,'')).filter(Boolean)
-  .map(x=>ALIAS[x]||x);
+  .map(x=>CANON[norm0(x)]||x);
  arts=[...new Set(arts.map(noLinks).filter(Boolean))];if(!arts.length)arts=['YidMusic'];
  /* "Regaim Achronim - Ohad Cohen": singer is in the title, not "YidMusic" */
  if(arts.length===1&&arts[0]==='YidMusic'&&!a&&t.includes(' - ')){
   const p=t.split(' - '),last=p[p.length-1].trim();
   if(last&&last.length>2&&last.length<45&&!/\d{4}|wedding|חתונה/i.test(last)){arts=[last];t=p.slice(0,-1).join(' - ').trim()}}
  const nm=t.slice(0,90),tx=noSrcText(s.text);
- return{...s,name:nm,artists:arts,artist:arts[0],text:tx,_ts:Date.parse(s.date)||0,
+ const imgFor=s.artist_img_for?(CANON[norm0(s.artist_img_for)]||s.artist_img_for):s.artist_img_for;
+ return{...s,name:nm,artists:arts,artist:arts[0],artist_img_for:imgFor,text:tx,_ts:Date.parse(s.date)||0,
   _nn:norm0(nm),_na:norm0(arts.join(' ')),_nx:norm0(tx),
   artist_img:s.artist_img&&!String(s.artist_img).startsWith('http')?s.artist_img:(s.artist_img?'/api/artist-img/'+encodeURIComponent(s.id):null),
   cover:s.cover&&!s.cover.includes('emoji')&&!String(s.cover).startsWith('http')?s.cover:'/api/cover/'+encodeURIComponent(s.id)+'?v=6',
@@ -663,7 +666,7 @@ function home(){
  +sec('New releases',plural(p.filter(s=>s.kind!=='video').length,'song')+' • '+plural(p.filter(s=>s.kind==='video').length,'video'),`<div class="hrow">${sorted(p).slice(0,L('new',14)).map(s=>card(s)).join('')}</div>`,['moreSec','new'])
  +sec(homeChip==='All'?'Quick picks':homeChip+' mix','Start radio based on a song',
     `<div class="qpwrap">${qp.map(pg=>`<div class="qpage">${pg.map(s=>row(s)).join('')}</div>`).join('')}</div>`)
- +sec('Listen again','',`<div class="hrow">${(hist.length?hist:sorted(p)).slice(0,L('again',12)).map(s=>card(s)).join('')}</div>`,['moreSec','again'])
+ +sec('Listen again','Avrumy',`<div class="hrow">${(hist.length?hist:sorted(p)).slice(0,L('again',12)).map(s=>card(s)).join('')}</div>`,['moreSec','again'])
  +sec('Your mixes','',`<div class="hrow">${[['my','My Mix','Your favorites'],['discover','Discover Mix','New for you'],['new','New Release Mix','Just added'],['super','Supermix','Everything'],['replay','Replay Mix','Listen again']].map((m,i)=>`<button class="mixcard" style="background:${GRADS[i%6]}" data-act="playMix" data-v="${m[0]}"><b>${m[1]}</b><span>${m[2]}</span><span class="mp">${ic('play')}</span></button>`).join('')}</div>`)
  +(justAdded.length?sec('Just added',plural(justAdded.length,'new song','new songs and videos'),justAdded.slice(0,L('just',10)).map((s,i)=>row(s,{eager:i<8})).join(''),['moreSec','just']):'')
  +sec('Artists',plural(arts.length,'artist'),artistCircles(arts.slice(0,L('arts',14))),['moreSec','arts'])
@@ -771,7 +774,7 @@ function library(){
  else if(libTab==='Artists')body=artistsPlace();
  else body=dl.length?dl.map(s=>row(s)).join(''):empty('download','No downloads yet','Tap Download on a song and it saves on this phone.');
  main.innerHTML=`<div class="libhead"><div class="avatar">${esc(((ME&&ME.name)||'A')[0].toUpperCase())}</div><div>
-   <div style="font-size:22px;font-weight:700">${esc((ME&&ME.name)||'')}</div><div style="color:var(--mut)">YidMusic • ${countsLine()}</div></div></div>`
+   <div style="font-size:22px;font-weight:700">${esc((ME&&ME.name)||'Avrumy')}</div><div style="color:var(--mut)">YidMusic • ${countsLine()}</div></div></div>`
   +chips(['Playlists','Songs','Weddings','Albums','Artists','Downloads'],libTab,'libTab')+(libTab==='Artists'?'':chips(['Recent','A-Z','Most songs'],libSort,'libSort'))+`<div style="margin-top:14px">${body}</div>`;
  wireArtists();
 }
@@ -1122,7 +1125,7 @@ function newPlaylist(withId){
 function commentsSheet(id){const s=byId(id),list=comments[id]||[];
  sheet(`<h3>Comments</h3><div style="padding:0 20px 6px;color:var(--mut);font-size:13.5px">${esc(s.name)} • ${esc(s.artist)}</div>`
  +(list.length?list.map((c,i)=>`<div class="srow" style="align-items:flex-start"><span class="avatar" style="width:36px;height:36px;font-size:14px">A</span>
-   <span style="flex:1"><b>You</b> <span class="mut">${esc(c.when)}</span><div style="margin-top:2px">${esc(c.text)}</div></span>
+   <span style="flex:1"><b>Avrumy</b> <span class="mut">${esc(c.when)}</span><div style="margin-top:2px">${esc(c.text)}</div></span>
    <button class="dots" data-act="commentDel" data-id="${esc(id)}" data-i="${i}">${ic('trash')}</button></div>`).join('')
   :`<div class="empty" style="padding:26px">${ic('comment')}No comments yet. Write the first one.</div>`)
  +`<div class="sin"><input id="cmt" placeholder="Add a comment…" maxlength="300"></div>
@@ -1165,7 +1168,7 @@ function settingsSheet(){
  +`</div>`);
 }
 function accountSheet(){
- const nm=ME?ME.name:'',em=ME?ME.email:'';
+ const nm=ME?ME.name:'Avrumy',em=ME?ME.email:'';
  sheet(`<div class="shead">${ME&&ME.photo?`<img src="${esc(ME.photo)}" style="width:56px;height:56px;border-radius:50%;object-fit:cover" alt="">`:`<span class="avatar" style="width:56px;height:56px;font-size:24px">${esc((nm[0]||'A').toUpperCase())}</span>`}
   <div><div class="t">${esc(nm)}${ME&&ME.role==='admin'?' • Admin':''}</div><div class="a">${esc(em)}</div></div></div>`
  +srow('library','Your library','go','data-v="library"')

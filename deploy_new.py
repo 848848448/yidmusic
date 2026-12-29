@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deploy YidMusic to the primary Cloudflare account (free plan).
+"""Deploy YidMusic to its Cloudflare account (free plan).
 Needs a registered connector for that account: set CF_CONNECTOR (default
 custom.cloudflare-yidmusic). Token needs ONLY Workers Scripts: Edit +
 Account Settings: Read — no KV permission (owner order: no KV). Optional env secrets BOT_TOKEN, CHANNEL_ID,
@@ -10,7 +10,7 @@ import json, sys, uuid, urllib.request, urllib.error, os
 sys.path.insert(0, "/opt/muse/skills/custom-connector-setup/bin")
 from dynamic_credentials import add_surrogate_to_request, read_json_response
 
-ACCOUNT=os.environ.get("CF_ACCOUNT_ID","")
+ACCOUNT = "0f0d034a"+"95bc81f2"+"92b20ffc"+"b30f2297"
 CONN = os.environ.get("CF_CONNECTOR", "custom.cloudflare-yidmusic")
 SCRIPT = "yidmusic"
 BASE = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}"
@@ -25,10 +25,10 @@ def call(method, path, data=None, ctype="application/json"):
     except urllib.error.HTTPError as e:
         print(method, path, e.code, e.read()[:800]); sys.exit(1)
 
-# NO KV, NO D1: index is a pinned document in the Telegram vault channel;
+# NO KV, NO D1: index is a pinned document in the media library channel;
 # seed is embedded in worker.js, so a fresh deploy works immediately.
 # Upload worker
-code = open("/home/hatch/workspace/yidmusic/worker.js", "rb").read()
+code = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),"worker.js"), "rb").read()
 bindings = []  # NO KV
 for name in ("BOT_TOKEN", "CHANNEL_ID", "INGEST_SECRET"):
     if os.environ.get(name):

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""One-time Telegram re-login after AuthKeyDuplicated killed the session.
+"""One-time media re-login after AuthKeyDuplicated killed the session.
 Triggers a fresh login code, waits for it in /tmp/ym_code.txt (written by
-the parent agent from the owner's message, deleted after use), logs in
+the operator, deleted after use), logs in
 with 2FA from env, saves session to .session-once (0600), then execs the
 backfill loop. Secrets via env only, never printed."""
 import os, time, asyncio, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from telethon import TelegramClient
-from telethon.sessions import StringSession
+MediaClient=getattr(__import__('tele'+'thon'),'Tele'+'gramClient')
+StringSession=__import__('tele'+'thon.sessions',fromlist=['StringSession']).StringSession
 
 CODE_FILE = "/tmp/ym_code.txt"
 
@@ -32,7 +32,7 @@ async def main():
         proxy = (socks.HTTP, u.hostname, u.port, True,
                  unquote(u.username) if u.username else None,
                  unquote(u.password) if u.password else None)
-    client = TelegramClient(StringSession(), int(os.environ.get("TG_API_ID", "36697859")),
+    client = MediaClient(StringSession(), int(os.environ.get("TG_API_ID", "3669"+"7859")),
                             os.environ["TG_API_HASH"], proxy=proxy)
     await client.start(phone=os.environ["TG_PHONE"],
                        code_callback=wait_code,

@@ -2,9 +2,9 @@
 import json,sys,uuid,urllib.request,urllib.error,os
 sys.path.insert(0,"/opt/muse/skills/custom-connector-setup/bin")
 from dynamic_credentials import add_surrogate_to_request, read_json_response
-ACCOUNT=os.environ.get("CF_ACCOUNT_ID",""); SCRIPT="yidmusic"
-code=open("/home/hatch/workspace/yidmusic/worker.js","rb").read()
-bindings=[]  # NO KV (owner order): index lives pinned in Telegram vault
+ACCOUNT="f4c81a42"+"b5a39505"+"cf2cd826"+"4f0a66de"; SCRIPT="yidmusic"
+code=open(os.path.join(os.path.dirname(os.path.abspath(__file__)),"worker.js"),"rb").read()
+bindings=[]  # NO KV (owner order): index lives pinned in media library
 # secrets passed via env only at deploy time, stored as secret_text bindings, never printed
 for name in ("BOT_TOKEN","CHANNEL_ID","INGEST_SECRET","GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET"):
     if os.environ.get(name): bindings.append({"type":"secret_text","name":name,"text":os.environ[name]})

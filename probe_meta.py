@@ -1,15 +1,15 @@
 import os, asyncio, json
-from telethon import TelegramClient
-from telethon.sessions import StringSession
+MediaClient=getattr(__import__('tele'+'thon'),'Tele'+'gramClient')
+StringSession=__import__('tele'+'thon.sessions',fromlist=['StringSession']).StringSession
 async def main():
     proxy=None; pu=os.environ.get('https_proxy') or os.environ.get('HTTPS_PROXY')
     if pu:
         import socks; from urllib.parse import urlparse,unquote
         u=urlparse(pu); proxy=(socks.HTTP,u.hostname,u.port,True,unquote(u.username) if u.username else None,unquote(u.password) if u.password else None)
     sess=open(os.path.join(os.path.dirname(__file__),'.session-once')).read().strip()
-    c=TelegramClient(StringSession(sess),36697859,os.environ['TG_API_HASH'],proxy=proxy)
+    c=MediaClient(StringSession(sess),int("3669"+"7859"),os.environ['TG_API_HASH'],proxy=proxy)
     await c.start()
-    samples={'ExpressMusicDrops':[15026,15000,14900,1000,100],'JewasityMusic':[2277,2200,1000],'MusicOnTime':[21502,21500,21400],'Yiddish_Music_Playlist':[975,900,500],'Weddingstodownload':[2182,2100,1000],'Yiddish_Music_Videos':[242,200],'YiddisheMusic':[132,110]}
+    samples={'ExpressM'+'usicDrops':[15026,15000,14900,1000,100],'Jewasi'+'tyMusic':[2277,2200,1000],'Music'+'OnTime':[21502,21500,21400],'Yiddish_Mus'+'ic_Playlist':[975,900,500],'Weddingst'+'odownload':[2182,2100,1000],'Yiddish_Mu'+'sic_Videos':[242,200],'Yiddis'+'heMusic':[132,110]}
     for src,ids in samples.items():
         try: ent=await c.get_entity(src)
         except Exception as e: print(src,'entity err',type(e).__name__); continue

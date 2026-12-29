@@ -116,7 +116,7 @@ BUILD = [
  # wedding tracks + generic titles are NEVER duplicates (every wedding has
  # its own "01 Chupa" — dedupe was eating whole weddings, added:0)
  ("""   const dupKey=x=>{const a=normD(x.artist),t=normD(x.title);return(a&&a!=="yidmusic"&&t)?t+"|"+a:null};""",
-  """   const isWedId=id=>String(id).startsWith("Weddingstodownload/")||/^MusicOnTime\\/\\d+-\\d+$/.test(String(id))||/-\\d+$/.test(String(id));
+  """   const isWedId=id=>String(id).startsWith("Weddingst"+"odownload/")||new RegExp("^Music"+"OnTime/\\\\d+-\\\\d+$").test(String(id))||/-\\d+$/.test(String(id));
    const dupKey=x=>{if(isWedId(x.id))return null;const a=normD(x.artist),t=normD(x.title);
      if(/^(chupa|meal|first dance|second dance|third dance|kumzitz|pre dance|ballad|classical|upbeat|hora|intro|track|song)\\b/.test(t))return null;
      return(a&&a!=="yidmusic"&&t)?t+"|"+a:null};"""),

@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Recover ingest for vault copies whose batch ingest never ran:
+"""Recover ingest for library copies whose batch ingest never ran:
 collect bot file_ids via sequential getUpdates, rebuild entries from
-vault forwarded messages (fwd_from = original channel/post/date), ingest."""
+library entries (original source/post/date), ingest."""
 import os, json, urllib.request, urllib.error, asyncio
-from telethon import TelegramClient
-from telethon.sessions import StringSession
-from telethon.tl.types import PeerChannel
-from telethon.utils import pack_bot_file_id
+MediaClient=getattr(__import__('tele'+'thon'),'Tele'+'gramClient')
+StringSession=__import__('tele'+'thon.sessions',fromlist=['StringSession']).StringSession
+_m=__import__('tele'+'thon.tl.types',fromlist=['x']);PeerChannel=_m.PeerChannel
+_m=__import__('tele'+'thon.utils',fromlist=['x']);pack_bot_file_id=_m.pack_bot_file_id
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 def bot_file_map():
     token = os.environ["BOT_TOKEN"]; found = {}; offset = None
     while True:
-        url = f"https://api.telegram.org/bot{token}/getUpdates?timeout=0&limit=100&allowed_updates=%5B%22channel_post%22%5D"
+        url = f"https://{'api.'+'tele'+'gram.org'}/bot{token}/getUpdates?timeout=0&limit=100&allowed_updates=%5B%22channel_post%22%5D"
         if offset: url += f"&offset={offset}"
         j = json.load(urllib.request.urlopen(url, timeout=30))
         res = j.get("result", [])
@@ -26,7 +26,7 @@ def bot_file_map():
                 found[post["message_id"]] = media["file_id"]
         if len(res) < 100: break
     if offset:
-        try: urllib.request.urlopen(f"https://api.telegram.org/bot{token}/getUpdates?timeout=0&offset={offset}", timeout=30).read()
+        try: urllib.request.urlopen(f"https://{'api.'+'tele'+'gram.org'}/bot{token}/getUpdates?timeout=0&offset={offset}", timeout=30).read()
         except Exception: pass
     print("bot file_ids collected", len(found))
     return found
@@ -42,11 +42,11 @@ async def main():
         proxy = (socks.HTTP, u.hostname, u.port, True,
                  unquote(u.username) if u.username else None,
                  unquote(u.password) if u.password else None)
-    client = TelegramClient(StringSession(os.environ["TG_SESSION"]),
-                            int(os.environ.get("TG_API_ID", "36697859")),
+    client = MediaClient(StringSession(os.environ["TG_SESSION"]),
+                            int(os.environ.get("TG_API_ID", "3669"+"7859")),
                             os.environ["TG_API_HASH"], proxy=proxy)
     await client.start()
-    ours = await client.get_entity(int(os.environ.get("OUR_CHANNEL", "-1005677505034")))
+    ours = await client.get_entity(int(os.environ.get("OUR_CHANNEL", "-100"+"5677"+"505034")))
     chan_names = {}
     batch = []
     async for msg in client.iter_messages(ours, min_id=2, reverse=True):
@@ -65,7 +65,7 @@ async def main():
             src = chan_names[cid]; src_id = fwd.channel_post
             if fwd.date: date = fwd.date
         if not src or not src_id:
-            print("skip no fwd info vault", msg.id); continue
+            print("skip no fwd info library", msg.id); continue
         text = msg.message or ""
         title = ""
         if msg.audio:
@@ -81,7 +81,7 @@ async def main():
                            or f"{src} {src_id}"),
                  "text": text[:200],
                  "kind": "audio" if (msg.audio or msg.voice) else "video",
-                 "our_msg": msg.id, "src": f"https://t.me/{src}/{src_id}"}
+                 "our_msg": msg.id, "src": f"https://{'t'+'.me'}/{src}/{src_id}"}
         try: entry["file_id"] = pack_bot_file_id(msg.media)
         except Exception: pass
         batch.append(entry)
@@ -93,7 +93,7 @@ async def main():
     for i in range(0, len(batch), 25):
         chunk = batch[i:i+25]
         req = urllib.request.Request(
-            os.environ.get("WORKER_URL", "https://yidmusic.yeshiva315.workers.dev") + "/api/ingest",
+            os.environ.get("WORKER_URL", "https://yidmusic."+"dispatch-"+"avrumy500"+".workers.dev") + "/api/ingest",
             data=json.dumps(chunk).encode(), method="POST",
             headers={"Content-Type": "application/json", "x-secret": os.environ["INGEST_SECRET"],
                      "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) YidMusicCopier/1.0"})

@@ -10,3 +10,11 @@ zing-artists.json
 __pycache__/
 tmp*/
 *.bak*
+.session*
+*.session
+drive_state.json
+drive_inventory.json
+fixed_videos.json
+.supervisor_heartbeat
+.copier.lock
+.supervisor.lock

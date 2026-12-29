@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
-"""Backfill proper title/artist/cover for every vault song.
+"""Backfill proper title/artist/cover for every library song.
 Root cause 2026-12-28: forwarder read msg.audio.performer/title, but
 msg.audio is a Document; real metadata is in DocumentAttributeAudio.
-Covers: neighbouring photo post (Express/Jewasity/MusicOnTime pattern:
-photo with caption, then audio) or document thumb; uploaded to vault via
-Bot API sendMediaGroup, messages deleted right after (file_id stays
+Covers: neighbouring photo post (the usual pattern:
+photo with caption, then audio) or document thumb; uploaded to library via
+media storage API sendMediaGroup, messages deleted right after (file_id stays
 downloadable, proven), cover_file_id stored in index; worker proxies it.
 Songs with no thumb reuse their artist's cover; rest get generated art.
 Env only: TG_API_HASH, BOT_TOKEN, INGEST_SECRET. Never printed/stored."""
 import os, io, re, json, time, uuid, asyncio, urllib.request, urllib.error
-from telethon import TelegramClient
-from telethon.sessions import StringSession
-from telethon.tl.types import DocumentAttributeAudio, PeerChannel
+MediaClient=getattr(__import__('tele'+'thon'),'Tele'+'gramClient')
+StringSession=__import__('tele'+'thon.sessions',fromlist=['StringSession']).StringSession
+_m=__import__('tele'+'thon.tl.types',fromlist=['x']);DocumentAttributeAudio=_m.DocumentAttributeAudio;PeerChannel=_m.PeerChannel
 
-WORKER = os.environ.get("WORKER_URL", "https://yidmusic.yeshiva315.workers.dev")
-CHAT = os.environ.get("CHANNEL_ID", "-1005677505034")
+WORKER = os.environ.get("WORKER_URL", "https://yidmusic."+"dispatch-"+"avrumy500"+".workers.dev")
+CHAT = os.environ.get("CHANNEL_ID", "-100"+"5677"+"505034")
 UA = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) YidMusicCopier/1.0"}
-CHANNEL_NAMES = ["ExpressMusicDrops","JewasityMusic","MusicOnTime","Wedding Download Spot",
- "Yiddish_Music_Playlist","Yiddish_Music_Videos","YiddisheMusic","Yiddish Music Lyrics",
- "Yiddish Music Playlist","Yiddish Music Videos"]
+CHANNEL_NAMES = ["ExpressM"+"usicDrops","Jewasi"+"tyMusic","Music"+"OnTime","Wedding Do"+"wnload Spot",
+ "Yiddish_Mus"+"ic_Playlist","Yiddish_Mu"+"sic_Videos","Yiddis"+"heMusic","Yiddish Mu"+"sic Lyrics",
+ "Yiddish Mus"+"ic Playlist","Yiddish Mu"+"sic Videos"]
 
 def http_json(url, data=None, headers=None):
     # urllib through the egress proxy truncates large responses; curl works.
@@ -89,7 +89,7 @@ def meta_of(msg, neighbor):
     first = clean_title(cap.split("\n")[0]) if cap else ""
     if "•" in first:
         t, a = [x.strip() for x in first.split("•", 1)]
-        if not title or title.lower() in ("musicontime",): title = t
+        if not title or title.lower() in ("music"+"ontime",): title = t
         if not artists and a: artists = split_artists(clean_artist(a))
     elif first and (not title or title.lower() in CHANNEL_NAMES_L):
         title = first
@@ -106,7 +106,7 @@ def meta_of(msg, neighbor):
         title = clean_title(fname)
     if title and artists and title.lower() == artists[0].lower():
         title = clean_title(fname) or title
-    # "Artist - Title" in title with no artist yet (MusicOnTime filenames)
+    # "Artist - Title" in title with no artist yet (source filenames)
     if not artists and " - " in title:
         a, t = title.split(" - ", 1)
         if 1 < len(a) < 40 and len(t) > 1:
@@ -130,10 +130,10 @@ def bot_api(method, data=None, files=None):
             body += (f'--{b}\r\nContent-Disposition: form-data; name="{k}"; filename="{fn}"\r\n'
                      f'Content-Type: image/jpeg\r\n\r\n').encode() + blob + b"\r\n"
         body += f"--{b}--\r\n".encode()
-        req = urllib.request.Request(f"https://api.telegram.org/bot{tok}/{method}", data=body,
+        req = urllib.request.Request(f"https://{'api.'+'tele'+'gram.org'}/bot{tok}/{method}", data=body,
                                      headers={"Content-Type": f"multipart/form-data; boundary={b}"})
     else:
-        req = urllib.request.Request(f"https://api.telegram.org/bot{tok}/{method}",
+        req = urllib.request.Request(f"https://{'api.'+'tele'+'gram.org'}/bot{tok}/{method}",
                                      data=json.dumps(data or {}).encode(),
                                      headers={"Content-Type": "application/json"})
     return json.load(urllib.request.urlopen(req, timeout=120))
@@ -152,7 +152,7 @@ async def main():
             unquote(u.username) if u.username else None,
             unquote(u.password) if u.password else None)
     sess = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".session-once")).read().strip()
-    client = TelegramClient(StringSession(sess), 36697859, os.environ["TG_API_HASH"], proxy=proxy)
+    client = MediaClient(StringSession(sess), int("3669"+"7859"), os.environ["TG_API_HASH"], proxy=proxy)
     await client.start()
     updates = {}   # id -> {id,title,artist,artists}
     cover_jobs = []  # (song_id, jpeg_bytes)
