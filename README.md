@@ -668,3 +668,9 @@ Copying faster safely: messages collected per source, copied in chunks of
 session, no parallel sessions), ffmpeg compress in a thread (was blocking
 the event loop), flush after each chunk with ingest retries (one transient
 worker 1101 no longer loses a whole wedding batch/cursor).
+Broken-hidden 2026-12-29 (SW v30): tracks whose vault file is >20MB (Bot
+API cannot serve them) are hidden from the public list/counts until
+fix_big_videos compresses them (ingest clears broken + sets real size);
+internal x-secret list still sees them so nothing recopies. Visible
+total dropped 2105 -> 1778, all playable; videos 196 -> 30 until the
+big ones are compressed (20/loop). Honest numbers over fake playable.

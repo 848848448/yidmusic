@@ -76,6 +76,7 @@ async def main():
                 small = await asyncio.to_thread(
                     compress_video if msg.video else compress_audio, path, td)
                 print("compressed", sid, "to", os.path.getsize(small), flush=True)
+                small_size = os.path.getsize(small)
                 copied = await client.send_file(ours, small, force_document=False,
                                                 part_size_kb=512)
                 if isinstance(copied, list):
@@ -85,7 +86,7 @@ async def main():
                 print("no file_id captured", sid, flush=True)
                 return
             item = [{"id": sid, "kind": "video" if msg.video else "audio",
-                     "file_id": fids[copied.id], "our_msg": copied.id}]
+                     "file_id": fids[copied.id], "our_msg": copied.id, "broken": None, "size": small_size}]
             print(curl_json("/api/ingest", data=json.dumps(item).encode()), flush=True)
             fixed.add(msg.id)
             fixed.add(copied.id)

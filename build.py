@@ -186,7 +186,7 @@ async function saveIndex(env,data){
 }
 
 const ICON=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="110" fill="#000"/><circle cx="256" cy="256" r="150" fill="#ff0033"/><path d="M215 175v162l135-81z" fill="#fff"/></svg>`;
-const SW=`const C="yidmusic-shell-v29";self.addEventListener("install",e=>{self.skipWaiting()});
+const SW=`const C="yidmusic-shell-v30";self.addEventListener("install",e=>{self.skipWaiting()});
 self.addEventListener("activate",e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k.startsWith("yidmusic-shell")&&k!==C).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
 self.addEventListener("fetch",e=>{const u=new URL(e.request.url);
  if(e.request.method!=="GET")return;
@@ -392,8 +392,9 @@ function wedKey(x,arts){
  const m=String(x.id).match(/^(.+\/\d+)-\d+$/);
  if(m)return "zip|"+m[1];
  return (arts&&arts[0]||"YidMusic")+"|"+String(x.date||"").slice(0,10);}
+const isBroken=x=>x.broken||(!x.video&&!/\-\d+$/.test(String(x.id))&&(x.size||0)>20000000);
 function realCounts(list){
- const items=list.filter(x=>(x.video||x.file_id)&&!String(x.id).startsWith("linkstogo/"));
+ const items=list.filter(x=>(x.video||x.file_id)&&!isBroken(x)&&!String(x.id).startsWith("linkstogo/"));
  let songs=0,videos=0,otherVideos=0,weddingTracks=0;
  const wed=new Set(),artists=new Set(),alb=new Map();
  for(const x of items){
@@ -652,7 +653,7 @@ export default{async fetch(req,env,ctx){
   let s=pick(list);
   if(!s||!(s.file_id||s.video)){list=await idx(env,true,ctx);s=pick(list)||s;}return s;}
  const byDate=(a,b)=>((Date.parse(b.date)||0)-(Date.parse(a.date)||0))||(((b.msg_id||+String(b.id).split("/").pop()||0))-((a.msg_id||+String(a.id).split("/").pop()||0)));
- if(u.pathname==="/api/songs"){const list=[...await idx(env,false,ctx)].filter(x=>(x.video||x.file_id)&&!String(x.id).startsWith("linkstogo/")).sort(byDate)
+ if(u.pathname==="/api/songs"){const _sec=req.headers.get("x-secret")===env.INGEST_SECRET;const list=[...await idx(env,false,ctx)].filter(x=>(x.video||x.file_id)&&(_sec||!isBroken(x))&&!String(x.id).startsWith("linkstogo/")).sort(byDate)
    .map(x=>({id:tok(x.id),rid:req.headers.get("x-secret")===env.INGEST_SECRET?x.id:undefined,duration:x.duration||null,title:cleanTitle(x.title)==="YidMusic"?"Song":cleanTitle(x.title),
      artist:noLinks(x.artist)||"YidMusic",
      artists:(x.artists&&x.artists.length?x.artists:[x.artist||"YidMusic"]).map(a=>noLinks(a)||"YidMusic"),
