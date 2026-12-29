@@ -657,3 +657,14 @@ SW v26 live, served HTML has artistsPlace/smallx, status 2083 songs /
 1156 artists / kv:false, copier+dedupe+supervisor running (one orphan
 forwarder from the restart was killed; single session again).
 Phone proof his: close/reopen once for SW v26.
+Repair scan 2026-12-29: 2081 vault copies checked, ok 1737, wrong file_id
+18 (all 18 recaptured via forwardMessage + delete copy), too big 326
+(fix_big_videos, now FIX_LIMIT=20/loop, 3 at once, by our_msg).
+Prefix-cache key bug: fill used real id, stream looked up token id, so the
+1MB fast-start prefix never hit; both use tok(id) now (SW v29). App warms
+top 6 new singles staggered on load; pointerdown warm + next-song warm stay.
+Copying faster safely: messages collected per source, copied in chunks of
+24 with upload semaphore 4 + download semaphore 3 (same single MTProto
+session, no parallel sessions), ffmpeg compress in a thread (was blocking
+the event loop), flush after each chunk with ingest retries (one transient
+worker 1101 no longer loses a whole wedding batch/cursor).

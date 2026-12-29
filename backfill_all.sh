@@ -15,6 +15,6 @@ while true; do
   echo "=== singles batch $(date -Is) ===" >> backfill.log
   SOURCES=ExpressMusicDrops,JewasityMusic,Yiddish_Music_Playlist,Yiddish_Music_Lyrics,Yiddish_Music_Videos,YiddisheMusic LIMIT=400 .venv/bin/python forwarder.py >> backfill.log 2>&1 9>&-
   echo "=== fix big videos $(date -Is) ===" >> backfill.log
-  FIX_LIMIT=10 .venv/bin/python fix_big_videos.py >> backfill.log 2>&1 9>&-
+  FIX_LIMIT=20 .venv/bin/python fix_big_videos.py >> backfill.log 2>&1 9>&-
   sleep 5
 done

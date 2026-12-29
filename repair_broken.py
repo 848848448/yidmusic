@@ -59,7 +59,7 @@ def check(m):
 def repair(m):
     if not m.get("our_msg"):
         return None
-    r = bot("copyMessage", {"chat_id": VAULT, "from_chat_id": VAULT,
+    r = bot("forwardMessage", {"chat_id": VAULT, "from_chat_id": VAULT,
                             "message_id": m["our_msg"], "disable_notification": True})
     if not r.get("ok"):
         return None

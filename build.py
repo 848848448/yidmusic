@@ -186,7 +186,7 @@ async function saveIndex(env,data){
 }
 
 const ICON=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="110" fill="#000"/><circle cx="256" cy="256" r="150" fill="#ff0033"/><path d="M215 175v162l135-81z" fill="#fff"/></svg>`;
-const SW=`const C="yidmusic-shell-v27";self.addEventListener("install",e=>{self.skipWaiting()});
+const SW=`const C="yidmusic-shell-v29";self.addEventListener("install",e=>{self.skipWaiting()});
 self.addEventListener("activate",e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k.startsWith("yidmusic-shell")&&k!==C).map(k=>caches.delete(k)))).then(()=>self.clients.claim()))});
 self.addEventListener("fetch",e=>{const u=new URL(e.request.url);
  if(e.request.method!=="GET")return;
@@ -708,7 +708,15 @@ export default{async fetch(req,env,ctx){
    // Ingest must merge over the FRESHEST pinned index, never the 5-min
    // cache: stale-cache merges overwrote earlier chunks (proven 2026-12-28).
    const pinned=await readPinned(env).catch(()=>null);
-   const cur=[...((pinned&&pinned.data)||SEED)];const pos=new Map(cur.map((x,i)=>[x.id,i]));
+   let cur=[...((pinned&&pinned.data)||SEED)];
+   /* self-heal: phantom token-id entries (zing_match bug) never survive an
+      ingest, even if a concurrent flush resurrects them from a stale pin */
+   {const byToken=new Map(cur.map(x=>[tok(x.id),x]));
+    cur=cur.filter(x=>{if(!(/^s[0-9a-f]{16}$/.test(String(x.id))||!x.id)||x.file_id||x.video)return true;
+      const real=byToken.get(x.id);
+      if(real&&real!==x&&x.artist_img&&!real.artist_img){real.artist_img=x.artist_img;real.artist_img_for=x.artist_img_for||real.artist_img_for;}
+      return false;});}
+   const pos=new Map(cur.map((x,i)=>[x.id,i]));
    const normD=x=>String(x||"").toLowerCase().split("•")[0].replace(/\[.*?\]/g," ").replace(/[^a-z0-9\u0590-\u05ff]+/g," ").trim();
    const isWedId=id=>String(id).startsWith("Weddingstodownload/")||/^MusicOnTime\/\d+-\d+$/.test(String(id))||/-\d+$/.test(String(id));
    const dupKey=x=>{if(isWedId(x.id))return null;const a=normD(x.artist),t=normD(x.title);
@@ -760,7 +768,7 @@ export default{async fetch(req,env,ctx){
    }
    return null;}
  async function fillPrefix(env,s,ctx){
-   try{const hit=await caches.default.match(prefixKey(s.id));if(hit)return true;}catch(e){}
+   try{const hit=await caches.default.match(prefixKey(tok(s.id)));if(hit)return true;}catch(e){}
    const up=await upstream(env,s,"bytes=0-"+(PREFIX-1),ctx);
    if(!up||!(up.f.status===200||up.f.status===206))return false;
    const cr=up.f.headers.get("content-range")||"";
@@ -774,7 +782,7 @@ export default{async fetch(req,env,ctx){
    for(const c of chunks){buf.set(c.subarray(0,Math.min(c.length,got-off)),off);off+=c.length;if(off>=got)break;}
    const resp=new Response(buf,{headers:{"content-type":up.type,"x-total":String(total||got),
      "cache-control":"public,max-age=604800"}});
-   try{await caches.default.put(prefixKey(s.id),resp);}catch(e){}
+   try{await caches.default.put(prefixKey(tok(s.id)),resp);}catch(e){}
    return true;}
  if(u.pathname.startsWith("/api/warm/")){
    const id=decodeURIComponent(u.pathname.slice(10));

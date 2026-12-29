@@ -159,6 +159,7 @@ async def main():
         print("session saved to .session-once (move to Secure Vault, then delete)")
     ours = await client.get_entity(int(os.environ.get("OUR_CHANNEL","-1005677505034")))
     _up_sem = asyncio.Semaphore(4)
+    _dl_sem = asyncio.Semaphore(3)
     async def send_fast(path, **kw):
         async with _up_sem:
             return await client.send_file(ours, path, part_size_kb=512, **kw)
@@ -264,115 +265,122 @@ async def main():
                 kw["max_id"] = before
             msgs = client.iter_messages(src, **kw)
         seen_min = None; seen_max = None; photos = {}
+        _msgs = []
         async for msg in msgs:
             if msg.photo: photos[msg.id] = msg
             seen_min = msg.id if seen_min is None else min(seen_min, msg.id)
             seen_max = msg.id if seen_max is None else max(seen_max, msg.id)
             if watch:
                 state[src] = max(state.get(src, 0), msg.id)
-            doc = msg.document
-            fname = (getattr(msg.file, "name", "") or "") if msg.file else ""
-            is_zip = bool(doc and (getattr(doc, "mime_type", "") in ("application/zip","application/x-zip-compressed") or fname.lower().endswith(".zip")))
-            if is_zip:
-                # Zip album: unzip, upload individual songs, NO zip anywhere.
-                if f"{src}/{msg.id}-1" in existing:
-                    continue
+            _msgs.append(msg)
+        async def _copy_one(msg):
+                doc = msg.document
+                fname = (getattr(msg.file, "name", "") or "") if msg.file else ""
+                is_zip = bool(doc and (getattr(doc, "mime_type", "") in ("application/zip","application/x-zip-compressed") or fname.lower().endswith(".zip")))
+                if is_zip:
+                    # Zip album: unzip, upload individual songs, NO zip anywhere.
+                    if f"{src}/{msg.id}-1" in existing:
+                        return
+                    neighbor = photos.get(msg.id-1) or photos.get(msg.id+1)
+                    album_cover = await cover_bytes(client, msg, neighbor)
+                    with tempfile.TemporaryDirectory(dir=os.path.expanduser("~/workspace/yidmusic")) as td:
+                        async with _dl_sem:
+                            zpath = await client.download_media(msg, file=td)
+                        if not zpath: return
+                        try: zf = zipfile.ZipFile(zpath)
+                        except Exception: print("bad zip", src, msg.id, flush=True); return
+                        names = sorted(n for n in zf.namelist()
+                                       if re.search(r"\.(mp3|m4a|wav|flac|ogg)$", n, re.I)
+                                       and not n.startswith("__MACOSX"))
+                        print("zip", src, msg.id, len(names), "tracks", flush=True)
+                        jobs = []
+                        for n_i, name in enumerate(names, 1):
+                            sid = f"{src}/{msg.id}-{n_i}"
+                            if sid in existing: continue
+                            jobs.append((sid, zf.extract(name, td), name))
+                        async def _zip_track(sid, tpath, name):
+                            t_title, t_artist, t_cover = id3_parse(tpath)
+                            base = clean_title(os.path.basename(name))
+                            title = clean_title(t_title) or base
+                            artists = split_artists(clean_artist(t_artist)) if t_artist else []
+                            if not artists and " - " in base:
+                                a, t = base.split(" - ", 1)
+                                if 1 < len(a) < 40: artists, title = split_artists(clean_artist(a)), title if t_title else t.strip()
+                            if not artists: artists = ["YidMusic"]
+                            attrs = [DocumentAttributeAudio(duration=0, title=title, performer=artists[0])]
+                            copied = await send_fast(tpath, attributes=attrs, force_document=False)
+                            if isinstance(copied, list): copied = copied[0]
+                            batch.append({"id": sid, "channel": src, "msg_id": msg.id,
+                                          "date": msg.date.isoformat() if msg.date else None,
+                                          "artist": artists[0], "artists": artists, "title": title[:120],
+                                          "text": (msg.message or "")[:900], "kind": "audio", "duration": None,
+                                          "size": os.path.getsize(tpath), "our_msg": copied.id, "src": f"https://t.me/{src}/{msg.id}"})
+                            cov = t_cover or album_cover
+                            if cov: cover_jobs.append((sid, cov))
+                            existing.add(sid)
+                            print("zip track", sid, title, "->", copied.id, flush=True)
+                        # 4 tracks upload at once (semaphore in send_fast):
+                        # a wedding no longer waits track-by-track
+                        await asyncio.gather(*[_zip_track(*job) for job in jobs],
+                                             return_exceptions=True)
+                    return
+                if f"{src}/{msg.id}" in existing:
+                    return
+                if not (msg.audio or msg.voice or msg.video):
+                    return
+                aa = audio_attr(msg)
                 neighbor = photos.get(msg.id-1) or photos.get(msg.id+1)
-                album_cover = await cover_bytes(client, msg, neighbor)
-                with tempfile.TemporaryDirectory(dir=os.path.expanduser("~/workspace/yidmusic")) as td:
-                    zpath = await client.download_media(msg, file=td)
-                    if not zpath: continue
-                    try: zf = zipfile.ZipFile(zpath)
-                    except Exception: print("bad zip", src, msg.id, flush=True); continue
-                    names = sorted(n for n in zf.namelist()
-                                   if re.search(r"\.(mp3|m4a|wav|flac|ogg)$", n, re.I)
-                                   and not n.startswith("__MACOSX"))
-                    print("zip", src, msg.id, len(names), "tracks", flush=True)
-                    jobs = []
-                    for n_i, name in enumerate(names, 1):
-                        sid = f"{src}/{msg.id}-{n_i}"
-                        if sid in existing: continue
-                        jobs.append((sid, zf.extract(name, td), name))
-                    async def _zip_track(sid, tpath, name):
-                        t_title, t_artist, t_cover = id3_parse(tpath)
-                        base = clean_title(os.path.basename(name))
-                        title = clean_title(t_title) or base
-                        artists = split_artists(clean_artist(t_artist)) if t_artist else []
-                        if not artists and " - " in base:
-                            a, t = base.split(" - ", 1)
-                            if 1 < len(a) < 40: artists, title = split_artists(clean_artist(a)), title if t_title else t.strip()
-                        if not artists: artists = ["YidMusic"]
-                        attrs = [DocumentAttributeAudio(duration=0, title=title, performer=artists[0])]
-                        copied = await send_fast(tpath, attributes=attrs, force_document=False)
-                        if isinstance(copied, list): copied = copied[0]
-                        batch.append({"id": sid, "channel": src, "msg_id": msg.id,
-                                      "date": msg.date.isoformat() if msg.date else None,
-                                      "artist": artists[0], "artists": artists, "title": title[:120],
-                                      "text": (msg.message or "")[:900], "kind": "audio", "duration": None,
-                                      "size": os.path.getsize(tpath), "our_msg": copied.id, "src": f"https://t.me/{src}/{msg.id}"})
-                        cov = t_cover or album_cover
-                        if cov: cover_jobs.append((sid, cov))
-                        existing.add(sid)
-                        print("zip track", sid, title, "->", copied.id, flush=True)
-                    # 4 tracks upload at once (semaphore in send_fast):
-                    # a wedding no longer waits track-by-track
-                    await asyncio.gather(*[_zip_track(*job) for job in jobs],
-                                         return_exceptions=True)
-                    await flush()  # whole wedding ingested at once; crash cannot lose it
-                continue
-            if f"{src}/{msg.id}" in existing:
-                continue
-            if not (msg.audio or msg.voice or msg.video):
-                continue
-            aa = audio_attr(msg)
-            neighbor = photos.get(msg.id-1) or photos.get(msg.id+1)
-            title, artists = meta_of(msg, neighbor)
-            if dup_key({"title": title, "artist": artists[0]}) in existing_keys:
-                continue
-            copied = None
-            big_video = bool(msg.video and msg.file and (msg.file.size or 0) > 19_000_000)
-            big_audio = bool((msg.audio or msg.voice) and msg.file and (msg.file.size or 0) > 19_000_000)
-            try:
-                if big_video or big_audio: raise RuntimeError("big media: compress")
-                copied = await client.forward_messages(ours, msg)
-                if isinstance(copied, list): copied = copied[0]
-            except Exception:
+                title, artists = meta_of(msg, neighbor)
+                if dup_key({"title": title, "artist": artists[0]}) in existing_keys:
+                    return
                 copied = None
-            if copied is None:
-                print("downloading big media", src, msg.id,
-                      msg.file.size if msg.file else None, flush=True)
-                with tempfile.TemporaryDirectory(dir=os.path.expanduser("~/workspace/yidmusic")) as td:
-                    path = await client.download_media(msg, file=td)
-                    if not path:
-                        print("skip, no media file", src, msg.id); continue
-                    if big_video:
-                        path = compress_video(path, td)
-                        print("compressed big video", src, msg.id, os.path.getsize(path), flush=True)
-                    if big_audio:
-                        path = compress_audio(path, td)
-                        print("compressed big audio", src, msg.id, os.path.getsize(path), flush=True)
-                    attrs = []
-                    if msg.audio:
-                        attrs = [DocumentAttributeAudio(
-                            duration=getattr(aa, "duration", 0) or 0,
-                            title=title, performer=artists[0])]
-                    copied = await send_fast(path,
-                        caption=(msg.message or None), attributes=attrs or None,
-                        force_document=False)
+                big_video = bool(msg.video and msg.file and (msg.file.size or 0) > 19_000_000)
+                big_audio = bool((msg.audio or msg.voice) and msg.file and (msg.file.size or 0) > 19_000_000)
+                try:
+                    if big_video or big_audio: raise RuntimeError("big media: compress")
+                    copied = await client.forward_messages(ours, msg)
                     if isinstance(copied, list): copied = copied[0]
-            sid = f"{src}/{msg.id}"
-            batch.append({"id": sid, "channel": src, "msg_id": msg.id,
-                          "date": msg.date.isoformat() if msg.date else None,
-                          "artist": artists[0], "artists": artists, "title": title,
-                          "text": (msg.message or "")[:900],
-                          "kind": "audio" if (msg.audio or msg.voice) else "video",
-                          "duration": getattr(aa, "duration", None) or getattr(getattr(msg, "video", None), "duration", None),
-                          "size": (msg.file.size if msg.file else None), "our_msg": copied.id, "src": f"https://t.me/{src}/{msg.id}"})
-            cov = await cover_bytes(client, msg, neighbor)
-            if cov: cover_jobs.append((sid, cov))
-            existing.add(sid); existing_keys.add(dup_key({"title": title, "artist": artists[0]}))
-            print("copied", src, msg.id, title, "-> vault", copied.id, flush=True)
-            if len(batch) >= 50:
+                except Exception:
+                    copied = None
+                if copied is None:
+                    print("downloading big media", src, msg.id,
+                          msg.file.size if msg.file else None, flush=True)
+                    with tempfile.TemporaryDirectory(dir=os.path.expanduser("~/workspace/yidmusic")) as td:
+                        async with _dl_sem:
+                            path = await client.download_media(msg, file=td)
+                        if not path:
+                            print("skip, no media file", src, msg.id); return
+                        if big_video:
+                            path = await asyncio.to_thread(compress_video, path, td)
+                            print("compressed big video", src, msg.id, os.path.getsize(path), flush=True)
+                        if big_audio:
+                            path = await asyncio.to_thread(compress_audio, path, td)
+                            print("compressed big audio", src, msg.id, os.path.getsize(path), flush=True)
+                        attrs = []
+                        if msg.audio:
+                            attrs = [DocumentAttributeAudio(
+                                duration=getattr(aa, "duration", 0) or 0,
+                                title=title, performer=artists[0])]
+                        copied = await send_fast(path,
+                            caption=(msg.message or None), attributes=attrs or None,
+                            force_document=False)
+                        if isinstance(copied, list): copied = copied[0]
+                sid = f"{src}/{msg.id}"
+                batch.append({"id": sid, "channel": src, "msg_id": msg.id,
+                              "date": msg.date.isoformat() if msg.date else None,
+                              "artist": artists[0], "artists": artists, "title": title,
+                              "text": (msg.message or "")[:900],
+                              "kind": "audio" if (msg.audio or msg.voice) else "video",
+                              "duration": getattr(aa, "duration", None) or getattr(getattr(msg, "video", None), "duration", None),
+                              "size": (msg.file.size if msg.file else None), "our_msg": copied.id, "src": f"https://t.me/{src}/{msg.id}"})
+                cov = await cover_bytes(client, msg, neighbor)
+                if cov: cover_jobs.append((sid, cov))
+                existing.add(sid); existing_keys.add(dup_key({"title": title, "artist": artists[0]}))
+                print("copied", src, msg.id, title, "-> vault", copied.id, flush=True)
+        for _i in range(0, len(_msgs), 24):
+            await asyncio.gather(*[_copy_one(m) for m in _msgs[_i:_i+24]],
+                                 return_exceptions=True)
+            if batch:
                 await flush()
         if not watch and seen_min is not None:
             if state.get(src + "_before") is None and seen_max:

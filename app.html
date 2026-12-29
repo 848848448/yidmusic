@@ -1605,7 +1605,7 @@ function applySongs(d,first){
  songsSig=sig;
  SONGS=sorted(d.map(clean).filter(x=>x.playable));invalidateCaches();nav();
  if(first){
-  setTimeout(async()=>{for(const x of SONGS.slice(0,2)){await warm(x.id)}},3000);
+  setTimeout(()=>{newSingles().slice(0,6).forEach((x,i)=>setTimeout(()=>warm(x.id),i*350))},2500);
   const q=new URLSearchParams(location.search),id=q.get('song');
   try{history.replaceState(null,'','/')}catch(e){} /* never show a link/source in the address bar */
   if(q.get('artist')){home();artistPage(q.get('artist'))}
