@@ -1,0 +1,12 @@
+.copier_env
+.ingest_secret
+.session-once
+*.log
+state.json
+auto_state.json
+seed.json
+zing-artists.json
+.venv/
+__pycache__/
+tmp*/
+*.bak*

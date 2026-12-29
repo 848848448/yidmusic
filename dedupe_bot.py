@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Second always-running bot: dedupe. Only ONE of each song on YidMusic.
+Every 5 min: fetch live songs, group by normalized title+artist,
+keep the best copy (audio, newest, clean title), delete the rest from
+the index via ingest. New duplicates are also blocked at ingest in the
+worker and skipped at copy time in forwarder.py."""
+import os, re, json, time, subprocess, tempfile, unicodedata, collections
+
+WORKER = os.environ.get("WORKER_URL", "https://yidmusic.dispatch-avrumy500.workers.dev")
+
+def norm(x):
+    x = unicodedata.normalize("NFKD", (x or "").lower())
+    x = x.split("•")[0]
+    x = re.sub(r"\[.*?\]", " ", x)
+    return re.sub(r"[^a-z0-9\u0590-\u05ff]+", " ", x).strip()
+
+def key(s):
+    a = norm(s.get("artist"))
+    if not a or a == "yidmusic":
+        return None
+    t = norm(s.get("title"))
+    return (t, a) if t else None
+
+def curl_json(url, data=None, secret=None):
+    cmd = ["curl", "-s", "--max-time", "180", "-A", "Mozilla/5.0"]
+    tmp = None
+    if secret: cmd += ["-H", "x-secret: " + secret, "-H", "Content-Type: application/json"]
+    if data:
+        tmp = tempfile.NamedTemporaryFile("wb", delete=False)
+        tmp.write(data); tmp.close()
+        cmd += ["--data-binary", "@" + tmp.name]
+    cmd.append(url)
+    try:
+        return json.loads(subprocess.run(cmd, capture_output=True, timeout=200).stdout)
+    finally:
+        if tmp: os.unlink(tmp.name)
+
+def score(s):
+    return (1 if s.get("kind") == "video" else 0,
+            1 if "•" not in (s.get("title") or "") else 0,
+            s.get("date") or "")
+
+def run_once(secret):
+    songs = curl_json(WORKER + "/api/songs")
+    groups = collections.defaultdict(list)
+    for s in songs:
+        k = key(s)
+        if k: groups[k].append(s)
+    deletes = []
+    for k, lst in groups.items():
+        if len(lst) < 2: continue
+        lst.sort(key=score, reverse=True)
+        for extra in lst[1:]:
+            deletes.append({"id": extra["id"], "delete": True})
+    print(f"dedupe: songs={len(songs)} dup_groups={sum(1 for v in groups.values() if len(v)>1)} "
+          f"deleting={len(deletes)}", flush=True)
+    for i in range(0, len(deletes), 200):
+        r = curl_json(WORKER + "/api/ingest",
+                      data=json.dumps(deletes[i:i+200]).encode(), secret=secret)
+        print("dedupe ingest", r, flush=True)
+    return len(deletes)
+
+if __name__ == "__main__":
+    secret = os.environ.get("INGEST_SECRET") or open("/home/hatch/workspace/yidmusic/.ingest_secret").read().strip()
+    while True:
+        try: run_once(secret)
+        except Exception as e: print("dedupe error", type(e).__name__, e, flush=True)
+        time.sleep(int(os.environ.get("DEDUPE_POLL", "300")))
