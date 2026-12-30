@@ -75,6 +75,10 @@ class MainActivity : ComponentActivity() {
     }
     private var presenceTimer: Runnable? = null
     private var retriedId: String? = null
+    // Consecutive unplayable songs skipped without one starting; capped
+    // so a run of not-yet-copied songs cannot cascade through the
+    // whole queue. Reset by a user tap and by any song actually playing.
+    private var consecutiveSkips = 0
     private var miniProgress: View? = null
     private var miniTicker: Runnable? = null
     private val backStack = mutableListOf<() -> Unit>()
@@ -343,12 +347,9 @@ class MainActivity : ComponentActivity() {
                     extendWindow(); refreshMini(); refreshPlayer()
                 } catch (e: Throwable) {}
             }
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                try { refreshMini(); refreshPlayer() } catch (e: Throwable) {}
-            }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 try {
-                    if (isPlaying) extendQueueAfterStart()
+                    if (isPlaying) { consecutiveSkips = 0; extendQueueAfterStart() }
                     if (isPlaying && playTapAt > 0) {
                         prefs.edit().putLong("lastStartMs", System.currentTimeMillis() - playTapAt).apply()
                         playTapAt = 0
@@ -360,13 +361,48 @@ class MainActivity : ComponentActivity() {
                 try {
                     val c = controller ?: return
                     val id = c.currentMediaItem?.mediaId
-                    if (id != null && retriedId != id) { retriedId = id; c.prepare(); c.play() }
-                    else { extendQueueAfterStart()
-                        if (c.hasNextMediaItem()) { toast("This song could not play. Skipping\u2026"); c.seekToNextMediaItem(); c.prepare(); c.play() }
-                        else toast("This song could not play.") }
+                    // 409 = not copied yet, 404/410 = gone: retrying the
+                    // same song only fails again, slower. Skip at once.
+                    // Anything else (network drop) gets one quick retry.
+                    val code = httpCodeOf(error)
+                    if (code !in intArrayOf(404, 409, 410, 416) &&
+                        id != null && retriedId != id) {
+                        retriedId = id; c.prepare(); c.play()
+                    } else skipUnplayable(
+                        if (code == 409) "This song is not ready yet. Skipping\u2026"
+                        else "This song could not play. Skipping\u2026")
                 } catch (e: Throwable) { toast("This song could not play.") }
             }
         })
+    }
+    private fun httpCodeOf(error: Throwable): Int {
+        var e: Throwable? = error
+        while (e != null) {
+            if (e is androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)
+                return e.responseCode
+            e = e.cause
+        }
+        return -1
+    }
+    // Move past a song that cannot start, immediately. The queue window
+    // is extended first so "no next" is real, and the cascade is capped
+    // so a stretch of unplayable songs stops with a message instead of
+    // skipping forever. The player/mini keep showing a title either way.
+    private fun skipUnplayable(message: String) {
+        val c = controller ?: return
+        extendQueueAfterStart()
+        if (c.hasNextMediaItem() && consecutiveSkips < 12) {
+            consecutiveSkips++
+            toast(message)
+            c.seekToNextMediaItem(); c.prepare(); c.play()
+            // The skip target gets the same start deadline, so a slow
+            // (not erroring) next song is also moved past in time.
+            c.currentMediaItem?.mediaId?.let { scheduleStartWatchdog(playGen, it) }
+            refreshMini(); refreshPlayer()
+        } else {
+            toast("This song could not play.")
+            refreshMini(); refreshPlayer()
+        }
     }
     private fun initLocalPlayer() {
         if (controller != null) return
@@ -626,7 +662,7 @@ class MainActivity : ComponentActivity() {
                 Catalog.songs = cached
                 // Show the saved catalog at once; never sit on the skeleton
                 // while derived lists warm up behind it.
-                ui.post { if (user != null) showTab(tab) }
+                ui.post { if (user != null) showTab(tab, closePlayerFirst = false) }
             }
             try {
                 val fresh = api.loadSongs()
@@ -634,7 +670,7 @@ class MainActivity : ComponentActivity() {
                     if (user == null) return@post
                     val changed = fresh.size != Catalog.songs.size
                     Catalog.songs = fresh; lastCatalogAt = System.currentTimeMillis()
-                    if (changed || cached.isNullOrEmpty()) showTab(tab)
+                    if (changed || cached.isNullOrEmpty()) showTab(tab, closePlayerFirst = false)
                     checkUpdates(false)
                 }
             } catch (e: Api.AuthException) { ui.post { if (user != null) { user = null; prefs.edit().remove("userName").remove("userEmail").apply(); showSignIn() } } }
@@ -671,9 +707,12 @@ class MainActivity : ComponentActivity() {
             pill.addView(IconView(this, icon, if (active) Color.WHITE else MUT, 23),
                 FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
             l.addView(pill)
+            // Selected state on the label as well as the item: whichever
+            // node a reader picks for this tab, it must say selected.
             l.addView(tv(label, DS.T_NAV, if (active) Color.WHITE else MUT, active)
-                .apply { gravity = Gravity.CENTER; setPadding(0, dp(3), 0, 0) })
+                .apply { gravity = Gravity.CENTER; setPadding(0, dp(3), 0, 0); isSelected = active })
             l.foreground = ripple(true); l.contentDescription = label; l.isSelected = active
+            l.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             l.safeClick { if (tab != key || backStack.isNotEmpty()) showTab(key) }
             bottomBar.addView(l, LinearLayout.LayoutParams(0, -1, 1f))
         }
@@ -955,8 +994,16 @@ class MainActivity : ComponentActivity() {
     }
 
     private var homeChip = "All"; private var exploreChip = "New releases"; private var libChip = "Playlists"
-    private fun showTab(t: String) {
+    private fun showTab(t: String, closePlayerFirst: Boolean = true) {
         try {
+            // A tab switch must never leave the full-screen player (or
+            // a sheet) covering the new tab and its bottom bar: close
+            // them first; playback continues in the mini player. A
+            // background catalog refresh rebuilding the same tab is
+            // not a tab switch and must not close a player the
+            // listener just opened.
+            closeOverlays()
+            if (closePlayerFirst && playerOverlay != null) closePlayer()
             tab = t; backStack.clear(); buildBottomBar()
             when (t) { "home" -> if (kidsMode) showKidsHome() else showHome(); "samples" -> showSamples(); "explore" -> showExplore(); else -> showLibrary() }
         } catch (e: Throwable) { toast("Something went wrong. Try again.") }
@@ -1704,10 +1751,6 @@ class MainActivity : ComponentActivity() {
         }
     }
     private var pendingSong: Song? = null
-    // Buffering after a tap is still "playing" to the listener: the
-    // control must offer Pause (and pause) while playWhenReady, not
-    // only once audio is actually flowing.
-    private fun wantsPlay() = controller?.playWhenReady == true
     private fun currentSong(): Song? = pendingSong ?: controller?.currentMediaItem?.mediaId?.let { Catalog.byId[it] }
         ?: queue.getOrNull(queueIndex)
     private fun mediaItem(s: Song): MediaItem {
@@ -1738,7 +1781,7 @@ class MainActivity : ComponentActivity() {
         if (list.isEmpty() || start !in list.indices) return
         try {
             closeOverlays()
-            queue = list; queueIndex = start; pendingSong = list[start]; videoMode = list[start].isVideo; retriedId = null
+            queue = list; queueIndex = start; pendingSong = list[start]; videoMode = list[start].isVideo; retriedId = null; consecutiveSkips = 0
             playTapAt = System.currentTimeMillis(); clipEndSec = -1
             val c = controller ?: run { initPlayer()
                 // The tapped song is already pendingSong: show it in the
@@ -1786,11 +1829,17 @@ class MainActivity : ComponentActivity() {
     }
     private fun seekNextSong() { extendQueueAfterStart(); controller?.seekToNextMediaItem() }
     private fun seekPrevSong() { extendQueueAfterStart(); controller?.seekToPreviousMediaItem() }
-    // A tapped song must never sit buffering in silence: reopen the stream
-    // at 5s and 10s (the server prefix cache is warm by then, and a dead
-    // socket is replaced), and at 15s move on instead of hanging forever.
+    // A tapped song must never sit buffering in silence: reopen the
+    // stream once at 4s (the server prefix cache is warm by then, and
+    // a dead socket is replaced), and at 8s move on instead of hanging.
+    // Reopening repeatedly (the old 5s/10s/15s ladder) restarted the
+    // player's own load retries each time, so one unplayable song
+    // could burn ~50s before anything was heard (QA run12). A hard
+    // error (409 not-copied) never waits for this: onPlayerError
+    // skips it at once. Skipping at 8s still leaves room inside a
+    // 15s tap-to-playing budget for the next song to start.
     private fun scheduleStartWatchdog(gen: Int, id: String) {
-        listOf(5000L, 10000L, 15000L).forEachIndexed { i, delay ->
+        listOf(4000L, 8000L).forEachIndexed { i, delay ->
             ui.postDelayed({
                 try {
                     if (gen != playGen) return@postDelayed
@@ -1798,18 +1847,18 @@ class MainActivity : ComponentActivity() {
                     if (c.currentMediaItem?.mediaId != id || c.isPlaying || !c.playWhenReady) return@postDelayed
                     if (c.playbackState == Player.STATE_ENDED || c.playbackState == Player.STATE_IDLE) return@postDelayed
                     if (c.currentPosition > 2000) return@postDelayed
-                    if (i < 2) {
+                    if (i == 0) {
                         val item = c.currentMediaItem ?: return@postDelayed
                         if (c.mediaItemCount == 1) {
                             windowStart = queueIndex; windowEnd = queueIndex + 1; queueExtended = false
                             c.setMediaItem(item, 0); c.prepare(); c.play()
                         } else { c.seekTo(c.currentPosition); c.prepare(); c.play() }
                     } else {
-                        extendQueueAfterStart()
-                        if (c.hasNextMediaItem()) {
-                            toast("This song is taking too long. Skipping\u2026")
-                            c.seekToNextMediaItem(); c.prepare(); c.play()
-                        } else toast("This song is taking too long to start. Check your connection.")
+                        // Watchdog follows the song it was armed for; the
+                        // skip target gets its own error handling, and a
+                        // fresh watchdog is not needed for it to be
+                        // skipped fast if it errors too.
+                        skipUnplayable("This song is taking too long. Skipping\u2026")
                     }
                 } catch (e: Throwable) {}
             }, delay)
@@ -1883,6 +1932,7 @@ class MainActivity : ComponentActivity() {
         val s = currentSong()
         if (s == null || playerOverlay != null) { mini.visibility = View.GONE; return }
         mini.visibility = View.VISIBLE; mini.removeAllViews(); mini.translationY = 0f; mini.alpha = 1f
+        mini.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         mini.contentDescription = "Now playing: ${cleanTitle(s.title)} by ${s.artist}" +
             if (controller?.isPlaying == true) " (playing)" else " (paused)"
         val progTrack = FrameLayout(this); progTrack.setBackgroundColor(DS.DIVIDER)
@@ -1897,13 +1947,16 @@ class MainActivity : ComponentActivity() {
         row.contentDescription = "Now playing: ${cleanTitle(s.title)} by ${s.artist}"
         row.addView(img(s.coverUrl, 48, 48, DS.R_THUMB, s.title, if (s.isVideo) Icon.VIDEO else Icon.MUSIC))
         val texts = LinearLayout(this); texts.orientation = LinearLayout.VERTICAL; texts.setPadding(dp(11), 0, dp(4), 0)
-        texts.addView(tv(cleanTitle(s.title), DS.T_TITLE, Color.WHITE))
+        // Title description on the leaf text too, not only containers:
+        // a container's description is not always exposed (run12).
+        texts.addView(tv(cleanTitle(s.title), DS.T_TITLE, Color.WHITE)
+            .apply { contentDescription = "Now playing: ${cleanTitle(s.title)} by ${s.artist}" })
         texts.addView(tv(s.artist, DS.T_SUB, MUT).apply { setPadding(0, dp(2), 0, 0) })
         row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        val playing = wantsPlay()
+        val playing = controller?.isPlaying == true
         row.addView(iconBtn(if (playing) Icon.PAUSE else Icon.PLAY, 26,
             desc = if (playing) "Pause" else "Play") {
-            if (wantsPlay()) controller?.pause() else { controller?.volume = 1f; controller?.play() }
+            if (controller?.isPlaying == true) controller?.pause() else { controller?.volume = 1f; controller?.play() }
             ui.postDelayed({ refreshMini() }, 120)
         })
         row.addView(iconBtn(Icon.NEXT, 24, desc = "Next song") { seekNextSong() })
@@ -2053,11 +2106,15 @@ class MainActivity : ComponentActivity() {
                     val dt = (e.eventTime - downT).coerceAtLeast(1)
                     val vy = dy * 1000f / dt
                     when {
-                        (dy > dp(110) || (dy > dp(48) && vy > 900)) && abs(dy) > abs(dx) ->
+                        (dy > dp(110) || (dy > dp(48) && vy > 900)) && abs(dy) > abs(dx) -> {
+                            // Gone from the hierarchy and from touch at
+                            // once; only the picture slides away.
+                            if (playerOverlay === overlay) playerOverlay = null
+                            overlay.importantForAccessibility =
+                                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                             overlay.animate().translationY(overlay.height.toFloat()).alpha(0.2f).setDuration(180)
-                                .withEndAction {
-                                    playerOverlay = null; root.removeView(overlay); refreshMini()
-                                }.start()
+                                .withEndAction { root.removeView(overlay); refreshMini() }.start()
+                            refreshMini() }
                         dx < -dp(64) && abs(dx) > abs(dy) -> {
                             art.animate().translationX(-dp(60).toFloat()).alpha(0.3f).setDuration(140)
                                 .withEndAction { art.translationX = 0f; art.alpha = 1f }.start()
@@ -2067,7 +2124,7 @@ class MainActivity : ComponentActivity() {
                                 .withEndAction { art.translationX = 0f; art.alpha = 1f }.start()
                             seekPrevSong() }
                         abs(dx) < dp(12) && abs(dy) < dp(12) -> {
-                            val wasPlaying = wantsPlay()
+                            val wasPlaying = controller?.isPlaying == true
                             if (wasPlaying) controller?.pause() else { controller?.volume = 1f; controller?.play() }
                             flashIcon.set(if (wasPlaying) Icon.PAUSE else Icon.PLAY, Color.WHITE)
                             flash.alpha = 1f; flash.scaleX = 0.85f; flash.scaleY = 0.85f
@@ -2082,8 +2139,12 @@ class MainActivity : ComponentActivity() {
         }
         art.contentDescription = "Cover: ${cleanTitle(s.title)}"
         l.addView(art)
+        // The leaf title always carries the Player description, even
+        // if the overlay container's own description is not exposed.
         val title = tv(cleanTitle(s.title), 20f, Color.WHITE, true, 2).apply {
-            setPadding(0, dp(22), 0, 0); gravity = Gravity.START or Gravity.TOP }
+            setPadding(0, dp(22), 0, 0); gravity = Gravity.START or Gravity.TOP
+            contentDescription = "Player: ${cleanTitle(s.title)} by ${s.artist}"
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES }
         val artist = tv(s.artist + (s.album?.takeIf { it != "null" }?.let { " • $it" } ?: ""), DS.T_BODY, MUT)
             .apply { setPadding(0, dp(5), 0, 0) }
         l.addView(title); l.addView(artist)
@@ -2150,11 +2211,11 @@ class MainActivity : ComponentActivity() {
             LinearLayout.LayoutParams(0, -2, 1f))
         val playBox = FrameLayout(this); playBox.background = bg(Color.WHITE, 36)
         playBox.layoutParams = LinearLayout.LayoutParams(dp(72), dp(72))
-        val playIcon = IconView(this, if (wantsPlay()) Icon.PAUSE else Icon.PLAY, Color.BLACK, 34)
+        val playIcon = IconView(this, if (controller?.isPlaying == true) Icon.PAUSE else Icon.PLAY, Color.BLACK, 34)
         playBox.addView(playIcon, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-        playBox.contentDescription = if (wantsPlay()) "Pause" else "Play"
+        playBox.contentDescription = if (controller?.isPlaying == true) "Pause" else "Play"
         playBox.safeClick {
-            if (wantsPlay()) controller?.pause()
+            if (controller?.isPlaying == true) controller?.pause()
             else { controller?.volume = 1f; controller?.play() }
             ui.postDelayed({ refreshPlayer() }, 120)
         }
@@ -2195,6 +2256,9 @@ class MainActivity : ComponentActivity() {
             } catch (x: Throwable) {}
             if (playerOverlay === overlay) playerOverlay = null
             root.removeView(overlay)
+            // Fallback must still show the song: keep it pending so the
+            // mini player (with its title) is guaranteed to appear.
+            if (pendingSong == null) pendingSong = s
             refreshMini()
             toast("Something went wrong. Try again.")
         }
@@ -2202,8 +2266,13 @@ class MainActivity : ComponentActivity() {
     private fun closePlayer() {
         val o = playerOverlay ?: return
         playerOverlay = null
-        o.animate().translationY(o.height.toFloat()).setDuration(200)
-            .withEndAction { root.removeView(o); refreshMini() }.start()
+        // Remove at once, no slide-down: while the overlay was still
+        // animating out it kept covering the bottom bar (and stayed in
+        // the hierarchy), so the next tab tap landed on the player
+        // and never selected (QA run12 Samples/Library).
+        o.animate().cancel()
+        root.removeView(o)
+        refreshMini()
     }
     private fun fmtMs(ms: Long): String { if (ms <= 0) return "0:00"; val s = ms / 1000; return "%d:%02d".format(s / 60, s % 60) }
     private fun tickPlayer() {
@@ -2216,6 +2285,18 @@ class MainActivity : ComponentActivity() {
         (playerViews["seek"] as? SeekBar)?.let { if (c != null && c.duration > 0 && !it.isPressed)
             it.progress = (c.currentPosition * 1000 / c.duration).toInt() }
         (playerViews["pos"] as? TextView)?.text = fmtMs(c?.currentPosition ?: 0)
+        // The Player title description must always name the song that
+        // is actually current, even after a skip/transition that no
+        // refresh caught.
+        currentSong()?.let { s ->
+            val desc = "Player: ${cleanTitle(s.title)} by ${s.artist}"
+            if (playerOverlay?.contentDescription != desc)
+                playerOverlay?.contentDescription = desc
+            val titleView = playerViews["title"] as? TextView
+            if (titleView != null && titleView.contentDescription != desc &&
+                titleView.text == cleanTitle(s.title))
+                titleView.contentDescription = desc
+        }
         val durMs = if (c != null && c.duration > 0) c.duration else (currentSong()?.duration?.times(1000) ?: 0)
         (playerViews["dur"] as? TextView)?.text = if (durMs > 0) fmtMs(durMs) else "--:--"
         checkSleepAndClip(); recordStats()
@@ -2225,10 +2306,14 @@ class MainActivity : ComponentActivity() {
         if (playerOverlay == null) return
         val s = currentSong() ?: return
         (playerViews["playIcon"] as? IconView)?.set(
-            if (wantsPlay()) Icon.PAUSE else Icon.PLAY, Color.BLACK)
+            if (controller?.isPlaying == true) Icon.PAUSE else Icon.PLAY, Color.BLACK)
         playerViews["playBox"]?.contentDescription =
-            if (wantsPlay()) "Pause" else "Play"
+            if (controller?.isPlaying == true) "Pause" else "Play"
+        playerOverlay?.contentDescription =
+            "Player: ${cleanTitle(s.title)} by ${s.artist}"
         if ((playerViews["title"] as? TextView)?.text != cleanTitle(s.title)) openPlayer(false)
+        else (playerViews["title"] as? TextView)?.contentDescription =
+            "Player: ${cleanTitle(s.title)} by ${s.artist}"
     }
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
@@ -3047,9 +3132,9 @@ class MainActivity : ComponentActivity() {
             b.contentDescription = desc; b.safeClick { click() }; return b
         }
         controls.addView(big(Icon.PREV, "Previous song") { seekPrevSong() })
-        controls.addView(big(if (wantsPlay()) Icon.PAUSE else Icon.PLAY,
-            if (wantsPlay()) "Pause" else "Play", true) {
-            if (wantsPlay()) controller?.pause() else controller?.play()
+        controls.addView(big(if (controller?.isPlaying == true) Icon.PAUSE else Icon.PLAY,
+            if (controller?.isPlaying == true) "Pause" else "Play", true) {
+            if (controller?.isPlaying == true) controller?.pause() else controller?.play()
             ui.postDelayed({ root.removeView(overlay); showCarMode() }, 250) })
         controls.addView(big(Icon.NEXT, "Next song") { seekNextSong() })
         l.addView(controls)
@@ -3733,7 +3818,7 @@ class MainActivity : ComponentActivity() {
         val action = intent?.action ?: return
         when (action) {
             "com.yidmusic.PLAY_PAUSE" -> {
-                if (wantsPlay()) controller?.pause() else controller?.play()
+                if (controller?.isPlaying == true) controller?.pause() else controller?.play()
                 refreshMini() }
             "com.yidmusic.NEXT" -> seekNextSong()
             "com.yidmusic.OPEN_PLAYER" -> if (currentSong() != null) openPlayer()
