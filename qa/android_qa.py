@@ -591,9 +591,15 @@ def song_candidates(nodes, screen_w: int, screen_h: int,
                 and (n.desc.startswith("Song: ") or n.desc.startswith("Video: "))
                 and (not screen_h or n.center[1] <= screen_h * 0.90)]
     if labelled:
-        # Full-width rows before shelf cards, then topmost first.
+        # Fully-on-screen rows first (run11: the topmost full-width row
+        # was partially under the bottom bar, so the single tap landed
+        # on the bar and no player ever appeared), then full-width rows
+        # before shelf cards, then topmost first. Partial rows stay in
+        # the list so the caller can scroll one into view if needed.
         return sorted(labelled,
-                      key=lambda n: (0 if (not screen_w or n.width >= screen_w * 0.55) else 1,
+                      key=lambda n: (0 if row_fully_visible(
+                                         n, screen_w, screen_h) else 1,
+                                     0 if (not screen_w or n.width >= screen_w * 0.55) else 1,
                                      n.center[1]))
     skip = {x.lower() for x in BOTTOM_BAR + CHIP_CANDIDATES +
             ["Search", "Settings", "Sign in", "Sign up", "Create account",
@@ -617,6 +623,71 @@ def song_candidates(nodes, screen_w: int, screen_h: int,
             continue
         out.append(n)
     return sorted(out, key=lambda n: n.center[1])
+
+
+def content_bottom_limit(nodes, screen_h: int, package=None) -> int:
+    """Y below which tappable content is covered: the top edge of the
+    bottom bar (or the mini player above it), whichever is higher.
+    Falls back to 88% of the height when neither is in the hierarchy."""
+    limit = int(screen_h * 0.88) if screen_h else 0
+    bar_top = 0
+    for n in in_package(nodes, package):
+        if n.bounds and n.label in BOTTOM_BAR and \
+                (not screen_h or n.bounds[1] > screen_h * 0.75):
+            bar_top = n.bounds[1] if not bar_top else min(bar_top,
+                                                           n.bounds[1])
+    if bar_top:
+        limit = bar_top
+    for n in in_package(nodes, package):
+        if not n.bounds or not n.desc.startswith("Now playing: "):
+            continue
+        top, bottom = n.bounds[1], n.bounds[3]
+        # The mini player sits directly above the bottom bar; a
+        # "Now playing:" song ROW in the list must not count.
+        if bar_top:
+            if abs(bottom - bar_top) <= 24 and top < limit:
+                limit = top
+        elif screen_h and top > screen_h * 0.75 and top < limit:
+            limit = top
+    return limit
+
+
+def row_fully_visible(node, screen_w: int = 0, screen_h: int = 0,
+                      bottom_limit: int = 0, top_limit: int = 0) -> bool:
+    """True only when the row's WHOLE bounds sit inside the viewport
+    and above the bottom bar / mini player. Centre-on-screen is not
+    enough (run11): a row half under the bottom bar has an on-screen
+    centre, but the tap lands on the bar, not the row."""
+    if node is None or not node.bounds:
+        return False
+    x1, y1, x2, y2 = node.bounds
+    if x1 < 0 or y1 < top_limit or x2 <= x1 or y2 <= y1:
+        return False
+    if screen_w and x2 > screen_w:
+        return False
+    limit = bottom_limit or (int(screen_h * 0.88) if screen_h else 0)
+    if limit and y2 > limit:
+        return False
+    if screen_h and y2 > screen_h:
+        return False
+    return True
+
+
+def song_tap_point(node, screen_w: int = 0):
+    """Tap point on a song row/card: centre-left of the row itself --
+    on the cover/title, never on the trailing More button, and always
+    inside the row's own bounds (a shelf card's point must not be
+    computed from the screen width)."""
+    if node is None or not node.bounds:
+        return None
+    x1, y1, x2, y2 = node.bounds
+    x = x1 + int((x2 - x1) * 0.35)
+    # Keep a small inset from both edges so the tap cannot clip a
+    # neighbouring card/row if bounds are a pixel off.
+    x = max(x1 + 8, min(x, x2 - 8)) if x2 - x1 > 16 else (x1 + x2) // 2
+    if screen_w:
+        x = max(0, min(x, screen_w - 1))
+    return (x, (y1 + y2) // 2)
 
 
 def sample_candidates(nodes, screen_h: int, package=None) -> list[Node]:
@@ -1063,6 +1134,29 @@ class Driver:
         self._dirty = True
         self.shell("input", "swipe", str(w // 2), str(int(h * 0.82)),
                    str(w // 2), str(int(h * 0.28)), "300", timeout=15)
+        self._sleep(settle)
+        return True
+
+    def swipe_by(self, dy: int, settle: float = 0.5) -> bool:
+        """Gentle vertical scroll by dy pixels (positive = content up,
+        revealing what is below; negative = content down). Used to
+        nudge a partially-covered row fully into view without the
+        full-page swipe_up flinging it off the top."""
+        if self._dump_foreign and not self._dump_in_app:
+            _, ok = self.ensure_in_app("before swipe")
+            if not ok:
+                print("swipe refused: app not in foreground")
+                return False
+        w = self.screen_w or 1080
+        h = self.screen_h or 2400
+        dy = max(-int(h * 0.45), min(int(dy), int(h * 0.45)))
+        if dy == 0:
+            return True
+        y0 = int(h * 0.65)
+        y1 = max(int(h * 0.18), min(y0 - dy, int(h * 0.85)))
+        self._dirty = True
+        self.shell("input", "swipe", str(w // 2), str(y0),
+                   str(w // 2), str(y1), "250", timeout=15)
         self._sleep(settle)
         return True
 
@@ -1623,11 +1717,44 @@ class Driver:
                         "hierarchy (see dump for the real labels)",
                         shot, hier, t0)
             return False
-        self.tap_node(node, settle=1.0 if evidence else 0.7)
+        # Tap, then WAIT for the selected state: a single dump right
+        # after the tap can catch the page mid-rebuild (or a catalog
+        # refresh rebuilding the bar) and report a tab that did open
+        # as unselected (run11 Samples/Library). One retap if the
+        # first tap landed during a rebuild and never registered.
+        def _selected(ns):
+            n = best_match(ns, label, exact=True, prefer_bottom=True,
+                           package=self.package)
+            return n if (n and (n.selected or n.checked)) else None
+        ok = False
+        nodes = []
+        for tap_try in (1, 2):
+            if tap_try == 2:
+                nodes, in_app = self.ensure_in_app(
+                    f"bottom bar {label} retap")
+                if not in_app:
+                    break
+                node = best_match(nodes, label, exact=True,
+                                  prefer_bottom=True,
+                                  package=self.package)
+                if node is None:
+                    break
+                if _selected(nodes):
+                    ok = True
+                    break
+            self.tap_node(node, settle=0.7)
+            nodes, found = self.wait_for(
+                lambda ns: _selected(ns), timeout=8,
+                label=f"{label} tab selected")
+            if found:
+                ok = True
+                break
+            if self.crash_dialog(nodes):
+                break
         if evidence:
-            nodes, shot, hier = self.capture(f"tab-{label.lower()}")
+            nodes, shot, hier = self.capture(f"tab-{label.lower()}",
+                                             nodes=nodes)
         else:
-            nodes, _ = self.dump()
             shot = hier = ""
         dialog = self.crash_dialog(nodes)
         if dialog or not self.app_pid():
@@ -1635,9 +1762,6 @@ class Driver:
                         dialog or "process died", shot, hier, t0)
             self.ensure_in_app(f"after bottom bar {label}")
             return False
-        selected = best_match(nodes, label, exact=True, prefer_bottom=True,
-                              package=self.package)
-        ok = bool(selected and (selected.selected or selected.checked))
         self.record(f"bottom bar: {label}", "pass" if ok else "fail",
                     ("selected state exposed" if ok else
                      "tapped tab does not expose selected state in hierarchy")
@@ -1911,6 +2035,96 @@ class Driver:
         finally:
             self.close_player_overlay()
 
+    def ensure_song_row_visible(self, desc, nodes):
+        """(nodes, row|None): re-find the row by description in a fresh
+        hierarchy and scroll until its whole bounds are inside the
+        viewport above the bottom bar/mini. Bounds from an older dump
+        are never tapped: the catalog re-render / scroll momentum can
+        move a row between dump and tap (run11 tapped once, blind)."""
+        for _ in range(5):
+            limit = content_bottom_limit(nodes, self.screen_h,
+                                         package=self.package)
+            row = next((r for r in song_candidates(
+                            nodes, self.screen_w, self.screen_h,
+                            package=self.package) if r.desc == desc), None)
+            if row is None:
+                return nodes, None
+            if row_fully_visible(row, self.screen_w, self.screen_h,
+                                 bottom_limit=limit):
+                return nodes, row
+            x1, y1, x2, y2 = row.bounds
+            if (self.screen_w and (x1 < 0 or x2 > self.screen_w)) \
+                    and y1 >= 0 and (not limit or y2 <= limit):
+                # Shelf card clipped sideways: a vertical scroll cannot
+                # fix it; let the caller try the next row.
+                return nodes, None
+            if limit and y2 > limit:
+                dy = (y2 - limit) + 24
+            elif y1 < 0:
+                dy = y1 - 24  # negative: scroll content back down
+            else:
+                return nodes, None
+            if not self.swipe_by(dy):
+                return nodes, None
+            nodes, _ = self.dump()
+            if has_player_overlay(nodes, package=self.package):
+                return nodes, None  # player already open; do not tap
+        return nodes, None
+
+    def tap_song_until_player(self, desc, nodes):
+        """Tap one song row; if no player/mini within ~5s, re-find the
+        same row in a fresh hierarchy and tap it once more.
+        Returns (nodes, tap_at|None, taps, crashed, last_tap_at).
+        tap_at is the moment of the tap that actually opened the
+        player, so the instant-start timing is measured from the
+        successful tap (a player that appears late, during the retry
+        scroll, still counts from the tap that caused it). A mini
+        player left over from an earlier song does not count: the
+        tapped song's own player/mini (or a changed title) must show."""
+        taps = 0
+        last_tap_at = None
+        before_title = player_title(nodes, package=self.package)
+        expected = desc.split(": ", 1)[1] if ": " in desc else desc
+
+        def opened(ns):
+            if has_player_overlay(ns, package=self.package):
+                return True
+            title = player_title(ns, package=self.package)
+            return bool(title and title != before_title
+                        and (title == expected or before_title))
+
+        for _ in range(2):
+            if opened(nodes):
+                if taps:
+                    return nodes, last_tap_at, taps, False, last_tap_at
+                if has_player_overlay(nodes, package=self.package):
+                    return nodes, None, taps, False, last_tap_at
+                # Only a leftover mini: fall through and tap the row.
+            nodes, row = self.ensure_song_row_visible(desc, nodes)
+            if row is None:
+                if taps and opened(nodes):
+                    return nodes, last_tap_at, taps, False, last_tap_at
+                return nodes, None, taps, False, last_tap_at
+            point = song_tap_point(row, self.screen_w)
+            if point is None:
+                return nodes, None, taps, False, last_tap_at
+            tap_at = time.time()
+            last_tap_at = tap_at
+            taps += 1
+            print(f"song tap {taps} on {desc!r} at {point} "
+                  f"bounds={row.bounds}")
+            self.tap(point[0], point[1], settle=0.5)
+            nodes, found = self.wait_for(
+                lambda ns: opened(ns) or None,
+                timeout=8, label="player/mini after song tap")
+            if self.crash_dialog(nodes) or not self.app_pid():
+                return nodes, None, taps, True, last_tap_at
+            if found:
+                return nodes, tap_at, taps, False, last_tap_at
+            print(f"no player/mini 5s after tapping {desc!r}; "
+                  f"{'retrying same row' if taps == 1 else 'giving up on this row'}")
+        return nodes, None, taps, False, last_tap_at
+
     def _exercise_song_inner(self):
         t0 = time.time()
         self.tap_bottom_bar("Home", evidence=False)
@@ -1929,30 +2143,53 @@ class Driver:
                         "no labelled song row found on Home after catalog wait",
                         shot, hier, t0)
             return
-        row = rows[0]
-        # Tap the row body, not the trailing More button.
-        x = min(row.center[0], int((self.screen_w or 1080) * 0.45))
-        tap_at = time.time()
-        self.tap(x, row.center[1], settle=0.5)
-        # Dump only here: song-playing is the evidence capture, a
-        # song-tapped screenshot seconds earlier proves nothing more.
-        nodes, _ = self.dump()
-        if self.crash_dialog(nodes) or not self.app_pid():
-            nodes, shot, hier = self.capture("song-tapped", nodes=nodes)
-            self.record("play a song", "fail",
-                        f"crash after tapping {row.desc!r}", shot, hier, t0)
-            return
-        if not player_title(nodes, package=self.package):
-            nodes, found = self.wait_for(
-                lambda ns: player_title(ns, package=self.package) or None,
-                                         timeout=12, label="player/mini")
-            if not found:
-                nodes, shot, hier = self.capture("song-player-wait",
+        # Robust tap (run11): fully-visible row only, centre-left tap,
+        # one retry on the same row, then the next row -- up to 3 rows
+        # actually tapped -- before failing. A row that cannot be
+        # scrolled fully into view is skipped without counting.
+        seen_desc = []
+        for r in rows:
+            if r.desc and r.desc not in seen_desc:
+                seen_desc.append(r.desc)
+        row = None
+        tap_at = None
+        tried = []
+        last_tap_at = None
+        for desc in seen_desc[:8]:
+            if len(tried) >= 3:
+                break
+            if tried and (player_title(nodes, package=self.package)
+                          or has_player_overlay(
+                              nodes, package=self.package)):
+                # Previous row's tap opened the player late.
+                row = next((r for r in rows if r.desc == tried[-1]),
+                           rows[0])
+                tap_at = last_tap_at
+                break
+            nodes, tap_at, taps, crashed, last_tap_at = \
+                self.tap_song_until_player(desc, nodes)
+            if taps:
+                tried.append(desc)
+            if crashed:
+                nodes, shot, hier = self.capture("song-tapped",
                                                  nodes=nodes)
                 self.record("play a song", "fail",
-                            f"tapped {row.desc!r} but no player/mini appeared",
+                            f"crash after tapping {desc!r}",
                             shot, hier, t0)
                 return
+            if tap_at is not None:
+                row = next((r for r in rows if r.desc == desc), rows[0])
+                break
+            # Fresh hierarchy before judging the next row: the failed
+            # taps/scrolls may have moved everything.
+            nodes, _ = self.dump()
+        if row is None or tap_at is None:
+            nodes, shot, hier = self.capture("song-player-wait",
+                                             nodes=nodes)
+            self.record("play a song", "fail",
+                        f"tapped {tried!r} (each retried once) but no "
+                        f"player/mini appeared", shot, hier, t0)
+            return
         ok, detail, nodes = self.verify_playing("song", timeout=30)
         start_secs = time.time() - tap_at
         nodes, shot, hier = self.capture("song-playing", nodes=nodes)

@@ -555,6 +555,7 @@ class TestCascadeSteps(unittest.TestCase):
         tapped = []
         d.tap_node = lambda n, settle=1.2, allow_foreign=False: \
             tapped.append(n) or True
+        d.dump = lambda label=None: (inside_nodes(), "")
         self.assertTrue(qa.Driver.tap_bottom_bar(d, "Home"))
         self.assertEqual([n.package for n in tapped], [PKG])
         self.assertEqual(d.records[-1][1], "pass")
@@ -766,6 +767,186 @@ class TestSpeedPaths(unittest.TestCase):
                          "slow")
         self.assertEqual(
             data["timing"]["counters"]["hierarchy dump"]["count"], 10)
+
+
+
+class TestSongTapRobustness(unittest.TestCase):
+    """run11: tapped 'Song: MusicBlitz - Meir Nussenzweig - Ratzon by
+    MusicBlitz' once and no player/mini appeared. The tap must land
+    on a fully-visible row, retry once, then try the next rows."""
+
+    def song(self, title, bounds):
+        return node(desc=f"Song: {title} by Singer", package=PKG,
+                    clickable=True, bounds=bounds)
+
+    def home(self, rows):
+        return rows + [app_node("Home", selected=True),
+                       app_node("Library", (810, 2200, 1080, 2400))]
+
+    def test_row_fully_visible_rejects_partial_rows(self):
+        full = self.song("A", (0, 900, 1080, 1080))
+        under_bar = self.song("B", (0, 2000, 1080, 2240))
+        clipped_top = self.song("C", (0, -60, 1080, 120))
+        shelf_clip = self.song("D", (820, 900, 1270, 1350))
+        self.assertTrue(qa.row_fully_visible(full, 1080, 2400,
+                                             bottom_limit=2200))
+        # Centre is on screen, but the bottom is under the bar: the
+        # run11 tap landed on the bar, not the row.
+        self.assertFalse(qa.row_fully_visible(under_bar, 1080, 2400,
+                                              bottom_limit=2200))
+        self.assertFalse(qa.row_fully_visible(clipped_top, 1080, 2400,
+                                              bottom_limit=2200))
+        self.assertFalse(qa.row_fully_visible(shelf_clip, 1080, 2400,
+                                              bottom_limit=2200))
+
+    def test_content_bottom_limit_bar_mini_and_list_row(self):
+        bar = self.home([])
+        self.assertEqual(qa.content_bottom_limit(bar, 2400, package=PKG),
+                         2200)
+        mini = bar + [node(desc="Now playing: X by Y", package=PKG,
+                           bounds=(0, 2020, 1080, 2200))]
+        self.assertEqual(qa.content_bottom_limit(mini, 2400, package=PKG),
+                         2020)
+        # A "Now playing:" row inside the list is not the mini player.
+        listed = bar + [node(desc="Now playing: X by Y", package=PKG,
+                             clickable=True, bounds=(0, 1500, 1080, 1680))]
+        self.assertEqual(
+            qa.content_bottom_limit(listed, 2400, package=PKG), 2200)
+        self.assertEqual(qa.content_bottom_limit([], 2400), 2112)
+
+    def test_song_tap_point_centre_left_inside_row(self):
+        row = self.song("A", (0, 900, 1080, 1080))
+        x, y = qa.song_tap_point(row, 1080)
+        self.assertEqual((x, y), (378, 990))
+        self.assertLess(x, 1080 * 0.55)  # never the trailing More button
+        card = self.song("B", (560, 900, 1010, 1350))
+        x, y = qa.song_tap_point(card, 1080)
+        self.assertTrue(560 < x < 1010)
+        self.assertEqual(y, 1125)
+
+    def test_candidates_prefer_fully_visible_rows(self):
+        partial = self.song("Partial", (0, 2000, 1080, 2240))
+        lower = self.song("Lower", (0, 1500, 1080, 1680))
+        upper = self.song("Upper", (0, 900, 1080, 1080))
+        rows = qa.song_candidates(self.home([partial, lower, upper]),
+                                  1080, 2400, package=PKG)
+        self.assertEqual([r.desc for r in rows],
+                         [upper.desc, lower.desc, partial.desc])
+
+    def fake_song_driver(self, home_nodes, opens_on_tap):
+        d = make_driver()
+        state = {"taps": 0, "player": False, "paused": False,
+                 "closed": False}
+        player = [node(desc="Player: C by Singer", package=PKG,
+                       bounds=(0, 0, 1080, 2400)),
+                  app_node("Next song", (760, 1900, 900, 2040)),
+                  app_node("Pause", (470, 1900, 610, 2040)),
+                  app_node("Close player", (20, 80, 160, 220))]
+        paused = [node(desc="Player: C by Singer", package=PKG,
+                       bounds=(0, 0, 1080, 2400)),
+                  app_node("Play", (470, 1900, 610, 2040)),
+                  app_node("Close player", (20, 80, 160, 220))]
+        mini = [node(desc="Now playing: C by Singer", package=PKG,
+                     bounds=(0, 2020, 1080, 2200))] + self.home([])
+
+        def dump(label=None):
+            if state["closed"]:
+                return mini, ""
+            if state["paused"]:
+                return paused, ""
+            if state["player"]:
+                return player, ""
+            return home_nodes, ""
+
+        def tap(x, y, settle=0.7, allow_foreign=False):
+            state["taps"] += 1
+            d.taps.append((x, y))
+            if opens_on_tap and state["taps"] >= opens_on_tap:
+                state["player"] = True
+            return True
+
+        def tap_node(n, settle=0.7, allow_foreign=False):
+            if n.label == "Pause":
+                state["paused"] = True
+            elif n.label == "Close player":
+                state["closed"] = True
+            return True
+
+        def wait_for(predicate, timeout=30, interval=0.25, label=""):
+            nodes, _ = dump()
+            return nodes, predicate(nodes) or None
+
+        d.dump = dump
+        d.tap = tap
+        d.tap_node = tap_node
+        d.wait_for = wait_for
+        d.tap_bottom_bar = lambda label, evidence=True: True
+        d.wait_catalog = lambda timeout=45: (home_nodes, True)
+        d.verify_playing = lambda label, timeout=30, poll=1.0: \
+            (True, "position advanced", player)
+        d.ensure_in_app = lambda context="", timeout=45: (dump()[0], True)
+        d._capture_nodes = home_nodes
+        return d, state
+
+    def test_retry_same_row_then_player(self):
+        home = self.home([self.song("A", (0, 900, 1080, 1080))])
+        d, state = self.fake_song_driver(home, opens_on_tap=2)
+        nodes, tap_at, taps, crashed, _ = \
+            qa.Driver.tap_song_until_player(d, "Song: A by Singer", home)
+        self.assertEqual(taps, 2)
+        self.assertIsNotNone(tap_at)
+        self.assertFalse(crashed)
+        self.assertEqual(d.taps, [(378, 990), (378, 990)])
+
+    def test_exercise_tries_next_rows_up_to_three(self):
+        home = self.home([self.song("A", (0, 900, 1080, 1080)),
+                          self.song("B", (0, 1100, 1080, 1280)),
+                          self.song("C", (0, 1300, 1080, 1480)),
+                          self.song("D", (0, 1500, 1080, 1680))])
+        # A x2 and B x2 miss; C opens on its first tap (tap 5).
+        d, state = self.fake_song_driver(home, opens_on_tap=5)
+        qa.Driver._exercise_song_inner(d)
+        self.assertEqual(state["taps"], 5)
+        records = {name: (status, detail)
+                   for name, status, detail in d.records}
+        self.assertEqual(records["play a song"][0], "pass")
+        self.assertIn("Song: C by Singer", records["play a song"][1])
+        self.assertEqual(records["instant start"][0], "pass")
+
+    def test_exercise_fails_after_three_rows_retried(self):
+        home = self.home([self.song(t, (0, 900 + i * 200, 1080,
+                                        1080 + i * 200))
+                          for i, t in enumerate("ABCD")])
+        d, state = self.fake_song_driver(home, opens_on_tap=None)
+        qa.Driver._exercise_song_inner(d)
+        self.assertEqual(state["taps"], 6)  # 3 rows x (tap + retry)
+        name, status, detail = d.records[-1]
+        self.assertEqual((name, status), ("play a song", "fail"))
+        self.assertIn("Song: A by Singer", detail)
+        self.assertIn("Song: C by Singer", detail)
+        self.assertNotIn("Song: D by Singer", detail)
+
+    def test_ensure_visible_scrolls_partial_row_into_view(self):
+        partial = self.song("A", (0, 2000, 1080, 2240))
+        moved = self.song("A", (0, 1700, 1080, 1940))
+        d, _ = self.fake_song_driver(self.home([partial]), None)
+        swipes = []
+        d.swipe_by = lambda dy, settle=0.5: swipes.append(dy) or True
+        d.dump = lambda label=None: (self.home([moved]), "")
+        nodes, row = qa.Driver.ensure_song_row_visible(
+            d, "Song: A by Singer", self.home([partial]))
+        self.assertEqual(swipes, [2240 - 2200 + 24])
+        self.assertEqual(row.bounds, moved.bounds)
+
+    def test_ensure_visible_skips_side_clipped_card(self):
+        card = self.song("A", (820, 900, 1270, 1350))
+        d, _ = self.fake_song_driver(self.home([card]), None)
+        d.swipe_by = lambda dy, settle=0.5: self.fail(
+            "vertical scroll cannot fix a side-clipped card")
+        nodes, row = qa.Driver.ensure_song_row_visible(
+            d, "Song: A by Singer", self.home([card]))
+        self.assertIsNone(row)
+
 
 
 if __name__ == "__main__":

@@ -48,6 +48,10 @@ class MainActivity : ComponentActivity() {
     private val imgExec = Executors.newFixedThreadPool(4)
     private val ui = Handler(Looper.getMainLooper())
     private var user: User? = null
+    // Bumped on every sign-in/out: a slow startup /api/auth/me answer
+    // from before the user signed in must never throw them back to
+    // the sign-in gate (QA run11: gate kept reappearing mid-run).
+    @Volatile private var authGen = 0
     private lateinit var root: FrameLayout
     private lateinit var content: FrameLayout
     private lateinit var mini: LinearLayout
@@ -228,12 +232,14 @@ class MainActivity : ComponentActivity() {
             enterApp()
         } else showSplash()
         initPlayer()
+        val genAtStart = authGen
         exec.execute {
             try {
                 var (u, data, _) = api.me()
                 if (u == null && api.cookieHeader().isNotBlank()) { Thread.sleep(1500); val r = api.me(); u = r.first; data = r.second }
                 ui.post {
-                    if (u == null) { if (user != null || cachedName == null) {
+                    if (genAtStart != authGen) { /* signed in/out since: stale answer */ }
+                    else if (u == null) { if (user != null || cachedName == null) {
                         user = null; controller?.stop(); controller?.clearMediaItems(); queue = emptyList()
                         prefs.edit().remove("userName").remove("userEmail").apply(); showSignIn() } }
                     else {
@@ -530,7 +536,7 @@ class MainActivity : ComponentActivity() {
             exec.execute {
                 val (u, err) = try { if (create) api.signUp(nameIn?.let { fieldText(it) } ?: "", email, pw) else api.signIn(email, pw) }
                     catch (e: Exception) { null to "No connection. Try again." }
-                ui.post { if (u != null) { user = u; rememberUser(u); enterApp() } else showSignIn(err, create) }
+                ui.post { if (u != null) { authGen++; user = u; rememberUser(u); enterApp() } else showSignIn(err, create) }
             }
         }
         l.addView(submit)
@@ -553,7 +559,7 @@ class MainActivity : ComponentActivity() {
                 if (cred is CustomCredential && cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                     val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                     val (u, err) = api.googleIdToken(token)
-                    ui.post { if (u != null) { user = u; rememberUser(u); enterApp() } else showSignIn(err) }
+                    ui.post { if (u != null) { authGen++; user = u; rememberUser(u); enterApp() } else showSignIn(err) }
                 } else ui.post { showSignIn("Google sign-in did not finish. Try email sign-in.") }
             } catch (e: GetCredentialException) {
                 ui.post { showSignIn("Google sign-in is not ready on this phone yet. Sign in with email for now.") }
@@ -838,7 +844,7 @@ class MainActivity : ComponentActivity() {
         } else l.addView(img(s.coverUrl, w, w, DS.R_CARD, s.title))
         cardTexts(l, cleanTitle(s.title), "${if (s.isVideo) "Video" else "Song"} • ${s.artist}")
         l.contentDescription = "${if (s.isVideo) "Video" else "Song"}: ${cleanTitle(s.title)} by ${s.artist}"
-        l.safeClick { val list = Catalog.singles(); playSong(list, s); openPlayer() }; return l
+        l.safeClick { playAndOpen(Catalog.singles(), s) }; return l
     }
     private fun songRow(s: Song, list: List<Song>, sub: String? = null, inset: Int = DS.PAGE): LinearLayout {
         noteVisibleForWarm(s)
@@ -866,7 +872,7 @@ class MainActivity : ComponentActivity() {
         row.contentDescription = (if (playing) "Now playing: " else
             "${if (s.isVideo) "Video" else "Song"}: ") + "${cleanTitle(s.title)} by ${s.artist}"
         row.isSelected = playing
-        row.safeClick { playSong(list, s); openPlayer() }
+        row.safeClick { playAndOpen(list, s) }
         return row
     }
     private fun songMenu(s: Song, list: List<Song>) {
@@ -1496,7 +1502,7 @@ class MainActivity : ComponentActivity() {
                 AlertDialog.Builder(this).setTitle("Sign out?").setPositiveButton("Sign out") { _, _ ->
                     controller?.stop(); controller?.clearMediaItems(); queue = emptyList(); refreshMini()
                     presenceTimer?.let { ui.removeCallbacks(it) }
-                    exec.execute { api.signOut() }; user = null
+                    exec.execute { api.signOut() }; authGen++; user = null
                     prefs.edit().remove("userName").remove("userEmail").apply()
                     showSignIn()
                 }.setNegativeButton("Cancel", null).show()
@@ -1710,6 +1716,13 @@ class MainActivity : ComponentActivity() {
         val i = list.indexOfFirst { it.id == s.id }
         if (i >= 0) playQueue(list, i) else playQueue(listOf(s) + list, 0)
     }
+    // A song tap must always end with a visible player or mini: a
+    // failure starting playback must not stop the player opening, and
+    // a failure opening the player must leave the mini showing.
+    private fun playAndOpen(list: List<Song>, s: Song) {
+        try { playSong(list, s) } catch (e: Throwable) {}
+        try { openPlayer() } catch (e: Throwable) { refreshMini() }
+    }
     private var playRetries = 0
     private var playGen = 0
     private var queueExtended = true
@@ -1720,8 +1733,13 @@ class MainActivity : ComponentActivity() {
             queue = list; queueIndex = start; pendingSong = list[start]; videoMode = list[start].isVideo; retriedId = null
             playTapAt = System.currentTimeMillis(); clipEndSec = -1
             val c = controller ?: run { initPlayer()
+                // The tapped song is already pendingSong: show it in the
+                // mini player NOW, while the controller is still
+                // starting, instead of leaving the tap with no visible
+                // player at all until a retry succeeds.
+                refreshMini()
                 if (playRetries++ < 16) ui.postDelayed({ playQueue(list, start) }, 500)
-                else { playRetries = 0; toast("Player could not start. Close and reopen the app.") }; return }
+                else { playRetries = 0; refreshMini(); toast("Player could not start. Close and reopen the app.") }; return }
             playRetries = 0
             // Instant start: hand the player ONLY the tapped song first, so
             // nothing else competes for the first bytes. The rest of the
@@ -1851,6 +1869,9 @@ class MainActivity : ComponentActivity() {
     }
     private fun refreshMini() {
         if (!::mini.isInitialized) return
+        // An overlay that never got attached (its build failed) is not
+        // a player: clear it so it cannot hide the mini player.
+        if (playerOverlay != null && playerOverlay?.parent == null) playerOverlay = null
         val s = currentSong()
         if (s == null || playerOverlay != null) { mini.visibility = View.GONE; return }
         mini.visibility = View.VISIBLE; mini.removeAllViews(); mini.translationY = 0f; mini.alpha = 1f
@@ -1945,6 +1966,13 @@ class MainActivity : ComponentActivity() {
         val overlay = FrameLayout(this); overlay.setBackgroundColor(BG); playerOverlay = overlay
         overlay.contentDescription = "Player: ${cleanTitle(s.title)} by ${s.artist}"
         overlay.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        // Attach BEFORE building the contents: if anything in the build
+        // below throws, safeClick used to swallow it with the overlay
+        // assigned but never added -- no player, and refreshMini hid
+        // the mini because playerOverlay was non-null. The catch at
+        // the end now falls back to the mini player instead.
+        root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+        try {
         val scroll = ScrollView(this); scroll.overScrollMode = View.OVER_SCROLL_NEVER
         val l = LinearLayout(this); l.orientation = LinearLayout.VERTICAL
         val side = contentSide(560); l.setPadding(dp(side), dp(8), dp(side), dp(32))
@@ -2143,13 +2171,24 @@ class MainActivity : ComponentActivity() {
         if (upNext.isEmpty()) l.addView(tv("Nothing up next", DS.T_BODY, MUT).apply { setPadding(dp(2), 0, 0, 0) })
         upNext.forEach { l.addView(songRow(it, queue, it.artist, inset = 0)) }
         scroll.addView(l); overlay.addView(scroll, FrameLayout.LayoutParams(-1, -1))
-        root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
         if (animate) {
             overlay.translationY = dp(600).toFloat()
             overlay.animate().translationY(0f).setDuration(240)
                 .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
         }
         refreshMini(); tickPlayer()
+        } catch (e: Throwable) {
+            try {
+                val sw = java.io.StringWriter(); e.printStackTrace(java.io.PrintWriter(sw))
+                File(filesDir, "last_crash.txt").writeText(
+                    "YidMusic " + BuildConfig.VERSION_NAME + " player open error " +
+                    java.util.Date().toString() + "\n" + sw.toString().take(6000))
+            } catch (x: Throwable) {}
+            if (playerOverlay === overlay) playerOverlay = null
+            root.removeView(overlay)
+            refreshMini()
+            toast("Something went wrong. Try again.")
+        }
     }
     private fun closePlayer() {
         val o = playerOverlay ?: return
