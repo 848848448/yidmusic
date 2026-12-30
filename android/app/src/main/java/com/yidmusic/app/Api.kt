@@ -49,7 +49,7 @@ data class Song(
 ) {
     val isVideo get() = kind == "video"
     val streamUrl get() = "$BASE/api/stream/${android.net.Uri.encode(id)}"
-    val coverUrl get() = ownUrl(cover)
+    val coverUrl get() = ownUrl(cover).ifBlank { ownUrl(artistImg ?: "") }
     val ts: Long get() = try {
         if (date.isNullOrBlank()) added else java.time.Instant.parse(date.replace(" ", "T").let { if (it.endsWith("Z") || it.contains("+")) it else it + "Z" }).toEpochMilli()
     } catch (e: Exception) { added }
@@ -216,6 +216,38 @@ class Api(ctx: Context) {
     fun adminFeedbackAction(id: String, action: String): Boolean {
         val (c, _) = req("/api/admin/feedback", "POST", JSONObject().put("id", id).put("action", action)); return c == 200
     }
+
+    // Additions endpoints (plan 2026-12-30). Every one degrades gracefully:
+    // a missing/failed endpoint returns null and the app uses its local copy.
+    fun getJson(path: String): JSONObject? = try {
+        val (c, t) = req(path); if (c == 200) JSONObject(t) else null
+    } catch (e: Exception) { null }
+    fun postJson(path: String, body: JSONObject): JSONObject? = try {
+        val (c, t) = req(path, "POST", body); if (c in 200..299) JSONObject(t) else null
+    } catch (e: Exception) { null }
+    fun sharePlaylist(name: String, ids: List<String>, playlistId: String): JSONObject? =
+        postJson("/api/playlists/share", JSONObject().put("playlistId", playlistId)
+            .put("name", name).put("ids", JSONArray(ids.take(500))).put("showName", false))
+    fun sharedPlaylist(token: String): JSONObject? =
+        getJson("/api/playlists/shared?token=" + android.net.Uri.encode(token))
+    fun notifications(): JSONObject? = getJson("/api/notifications?limit=50")
+    fun radioIds(seed: String, exclude: List<String>): List<String>? {
+        val d = getJson("/api/radio?seed=" + android.net.Uri.encode(seed) + "&limit=50&exclude=" +
+            exclude.take(100).joinToString(",") { android.net.Uri.encode(it) }) ?: return null
+        val a = d.optJSONArray("items") ?: return null
+        return (0 until a.length()).mapNotNull { i ->
+            val o = a.optJSONObject(i); if (o != null) o.str("id") else a.optString(i).takeIf { it.isNotBlank() } }
+    }
+    fun mixIds(id: String): List<String>? {
+        val d = getJson("/api/mixes/" + android.net.Uri.encode(id) + "?limit=50") ?: return null
+        val a = d.optJSONArray("items") ?: d.optJSONArray("ids") ?: return null
+        return (0 until a.length()).mapNotNull { i ->
+            val o = a.optJSONObject(i); if (o != null) o.str("id") else a.optString(i).takeIf { it.isNotBlank() } }
+    }
+    fun comments(songId: String): JSONObject? =
+        getJson("/api/comments?song=" + android.net.Uri.encode(songId))
+    fun postComment(songId: String, text: String): JSONObject? =
+        postJson("/api/comments", JSONObject().put("song", songId).put("text", text))
     class AuthException : Exception("signed out")
 }
 

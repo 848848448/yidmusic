@@ -23,6 +23,9 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.ui.PlayerView
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import android.content.ComponentName
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
@@ -51,7 +54,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var bottomBar: LinearLayout
     private lateinit var topBar: LinearLayout
     private var tab = "home"
-    private var controller: ExoPlayer? = null
+    private var controller: Player? = null
     private var queue: List<Song> = emptyList()
     private var queueIndex = -1
     private var shuffleOn = false; private var repeatMode = Player.REPEAT_MODE_OFF
@@ -74,6 +77,8 @@ class MainActivity : ComponentActivity() {
     private var currentPage: (() -> Unit)? = null
     private var pageGen = 0
     private var searchDebounce: Runnable? = null
+    private var searchGen = 0
+    private val normCache = java.util.concurrent.ConcurrentHashMap<String,String>()
 
     fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     fun bg(c: Int, r: Int = 0) = GradientDrawable().apply { setColor(c); cornerRadius = dp(r).toFloat() }
@@ -197,6 +202,7 @@ class MainActivity : ComponentActivity() {
         api = Api(this)
         liked = setOf("liked"); disliked = setOf("disliked"); saved = setOf("saved"); downloaded = setOf("downloaded")
         history = (prefs.getString("history", "") ?: "").split(",").filter { it.isNotBlank() }.toMutableList()
+        loadAdditions()
         if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
         root = FrameLayout(this); root.setBackgroundColor(BG)
@@ -213,6 +219,7 @@ class MainActivity : ComponentActivity() {
             insets
         }
         setContentView(root)
+        handleIntent(intent)
         root.requestApplyInsets()
         val cachedName = prefs.getString("userName", null)
         val cachedEmail = prefs.getString("userEmail", null)
@@ -263,13 +270,28 @@ class MainActivity : ComponentActivity() {
         arr("liked")?.let { liked = it }; arr("disliked")?.let { disliked = it }
         arr("savedLib")?.let { saved = it }
         data.optJSONArray("history")?.let { a -> history = (0 until a.length()).map { a.optString(it) }.toMutableList() }
+        data.optJSONArray("followed")?.let { a -> followed = (0 until a.length()).map { a.optString(it) }.toMutableSet(); saveSet("followed", followed) }
+        data.optJSONArray("playlists")?.let { a ->
+            val remote = (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { Playlist.fromJson(it) } }
+            if (remote.isNotEmpty()) {
+                val localIds = playlists.map { it.id }.toSet()
+                playlists = (playlists + remote.filter { !localIds.contains(it.id) }).toMutableList()
+                savePlaylists()
+            }
+        }
     }
     private fun sync() {
         saveSet("liked", liked); saveSet("disliked", disliked); saveSet("saved", saved); saveSet("downloaded", downloaded)
+        saveSet("followed", followed); savePlaylists()
         prefs.edit().putString("history", history.take(200).joinToString(",")).apply()
+        val now = System.currentTimeMillis()
+        if (now - lastSyncAt < 15000) return // server write is a full index pin; batch it
+        lastSyncAt = now
+        val pls = JSONArray(); playlists.forEach { pls.put(it.toJson()) }
         exec.execute { api.syncData(JSONObject()
             .put("liked", JSONArray(liked)).put("disliked", JSONArray(disliked))
-            .put("history", JSONArray(history.take(200))).put("savedLib", JSONArray(saved))) }
+            .put("history", JSONArray(history.take(200))).put("savedLib", JSONArray(saved))
+            .put("followed", JSONArray(followed)).put("playlists", pls)) }
     }
     // Playback runs in this screen with a plain player. The separate
     // service/controller/notification path kept throwing the listener out
@@ -277,39 +299,81 @@ class MainActivity : ComponentActivity() {
     // guarded and a failure shows a message instead of closing the app.
     private fun initPlayer() {
         if (controller != null) return
+        // Android Auto service path: only when the owner turned it on, with a
+        // 3-second timeout and automatic fallback to the in-Activity player.
+        // Playback never waits on the service to start.
+        if (prefBool("autoService", false) && !prefBool("serviceBroken", false) && servicePlayer == null) {
+            try {
+                val token = SessionToken(this, ComponentName(this, PlaybackService::class.java))
+                val future = MediaController.Builder(this, token).buildAsync()
+                var settled = false
+                future.addListener({
+                    try {
+                        val mc = future.get()
+                        if (!settled) { settled = true; servicePlayer = mc; controller = mc; attachPlayerListener(mc) }
+                    } catch (e: Throwable) {
+                        if (!settled) { settled = true
+                            prefs.edit().putBoolean("serviceBroken", true).apply(); initLocalPlayer() }
+                    }
+                }, androidx.core.content.ContextCompat.getMainExecutor(this))
+                ui.postDelayed({
+                    if (!settled) { settled = true
+                        prefs.edit().putBoolean("serviceBroken", true).apply(); initLocalPlayer() }
+                }, 3000)
+                return
+            } catch (e: Throwable) {
+                prefs.edit().putBoolean("serviceBroken", true).apply()
+            }
+        }
+        initLocalPlayer()
+    }
+    private fun attachPlayerListener(player: Player) {
+        player.addListener(object : Player.Listener {
+            override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                try {
+                    val id = item?.mediaId; queueIndex = queue.indexOfFirst { it.id == id }
+                    if (pendingSong?.id == id) pendingSong = null
+                    if (id != null) { history.remove(id); history.add(0, id); sync() }
+                    extendWindow(); refreshMini(); refreshPlayer()
+                } catch (e: Throwable) {}
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                try {
+                    if (isPlaying && playTapAt > 0) {
+                        prefs.edit().putLong("lastStartMs", System.currentTimeMillis() - playTapAt).apply()
+                        playTapAt = 0
+                    }
+                    refreshMini(); refreshPlayer()
+                } catch (e: Throwable) {}
+            }
+            override fun onPlayerError(error: PlaybackException) {
+                try {
+                    val c = controller ?: return
+                    val id = c.currentMediaItem?.mediaId
+                    if (id != null && retriedId != id) { retriedId = id; c.prepare(); c.play() }
+                    else if (c.hasNextMediaItem()) { toast("This song could not play. Skipping\u2026"); c.seekToNextMediaItem() }
+                    else toast("This song could not play.")
+                } catch (e: Throwable) { toast("This song could not play.") }
+            }
+        })
+    }
+    private fun initLocalPlayer() {
+        if (controller != null) return
         try {
             val factory = DefaultDataSource.Factory(this, OwnHttpDataSource.Factory { api.cookieHeader() })
             val player = ExoPlayer.Builder(this)
                 .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
                 .setLoadControl(DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(8000, 30000, 500, 1000).build())
+                    .setBufferDurationsMs(if (prefBool("dataSaver", false)) 4000 else 8000, if (prefBool("highQuality", true)) 45000 else 30000, 400, 800).build())
                 .setWakeMode(C.WAKE_MODE_NETWORK)
                 .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
                 .setHandleAudioBecomingNoisy(true)
                 .build()
-            player.addListener(object : Player.Listener {
-                override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
-                    try {
-                        val id = item?.mediaId; queueIndex = queue.indexOfFirst { it.id == id }; if (pendingSong?.id == id) pendingSong = null
-                        if (id != null) { history.remove(id); history.add(0, id); sync() }
-                        extendWindow(); refreshMini(); refreshPlayer()
-                    } catch (e: Throwable) {}
-                }
-                override fun onIsPlayingChanged(isPlaying: Boolean) {
-                    try { refreshMini(); refreshPlayer() } catch (e: Throwable) {}
-                }
-                override fun onPlayerError(error: PlaybackException) {
-                    try {
-                        val c = controller ?: return
-                        val id = c.currentMediaItem?.mediaId
-                        if (id != null && retriedId != id) { retriedId = id; c.prepare(); c.play() }
-                        else if (c.hasNextMediaItem()) { toast("This song could not play. Skipping\u2026"); c.seekToNextMediaItem() }
-                        else toast("This song could not play.")
-                    } catch (e: Throwable) { toast("This song could not play.") }
-                }
-            })
+            attachPlayerListener(player)
+            localPlayer = player
             controller = player
+            applyEq()
         } catch (e: Throwable) {
             controller = null
             toast("Player could not start. Close and reopen the app.")
@@ -376,8 +440,7 @@ class MainActivity : ComponentActivity() {
         val wrap = FrameLayout(this)
         wrap.layoutParams = LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(10) }
         val e = EditText(this).apply {
-            this.hint = hint; contentDescription = hint
-            setHintTextColor(DS.FAINT); setTextColor(Color.WHITE); textSize = 15f
+            this.hint = hint; setHintTextColor(DS.FAINT); setTextColor(Color.WHITE); textSize = 15f
             typeface = Typeface.create("sans-serif", Typeface.NORMAL)
             background = GradientDrawable().apply {
                 setColor(CARD); cornerRadius = dp(12).toFloat()
@@ -503,6 +566,19 @@ class MainActivity : ComponentActivity() {
         topBar = LinearLayout(this); topBar.orientation = LinearLayout.HORIZONTAL; topBar.gravity = Gravity.CENTER_VERTICAL
         topBar.setPadding(dp(DS.PAGE), dp(8), dp(8), dp(4))
         topBar.addView(logo(30), LinearLayout.LayoutParams(0, -2, 1f))
+        val bellBox = FrameLayout(this)
+        bellBox.layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+        bellBox.addView(IconView(this, Icon.BELL, Color.WHITE, 24), FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        val unread = try { unreadNotifs() } catch (e: Throwable) { 0 }
+        if (unread > 0) {
+            val badge = tv(if (unread > 9) "9+" else "$unread", 10f, Color.WHITE, true)
+            badge.gravity = Gravity.CENTER; badge.background = bg(RED, 9)
+            badge.layoutParams = FrameLayout.LayoutParams(dp(18), dp(18), Gravity.TOP or Gravity.END)
+                .apply { topMargin = dp(4); rightMargin = dp(4) }
+            bellBox.addView(badge)
+        }
+        bellBox.foreground = ripple(true); bellBox.contentDescription = "Notifications"
+        bellBox.safeClick { showNotifications() }; topBar.addView(bellBox)
         topBar.addView(iconBtn(Icon.SEARCH, desc = "Search") { showSearch() })
         val av = FrameLayout(this)
         av.background = bg(Color.parseColor("#7B61FF"), 18)
@@ -545,7 +621,7 @@ class MainActivity : ComponentActivity() {
                 ui.post {
                     if (user == null) return@post
                     val changed = fresh.size != Catalog.songs.size
-                    Catalog.songs = fresh
+                    Catalog.songs = fresh; lastCatalogAt = System.currentTimeMillis()
                     if (changed || cached.isNullOrEmpty()) showTab(tab)
                     checkUpdates(false)
                 }
@@ -829,6 +905,13 @@ class MainActivity : ComponentActivity() {
             if (saved.contains(s.id)) saved.remove(s.id) else saved.add(s.id); sync() }
         item(Icon.DOWNLOAD, if (downloaded.contains(s.id)) "Remove download" else "Download") {
             if (downloaded.contains(s.id)) { Downloads.delete(this, s.id); downloaded.remove(s.id); sync() } else downloadSong(s) }
+        item(Icon.PLUS, "Add to playlist") { showCreatePlaylist(s) }
+        item(Icon.RADIO, "Start radio") { startRadio(s) }
+        item(Icon.SCISSORS, "Share clip") { showShareClip(s) }
+        item(Icon.CHAT, "Comments") { showComments(s) }
+        item(Icon.MUSIC, "Make ringtone") { showShareClip(s, ringtone = true) }
+        item(Icon.SHARE, "Share song") {
+            shareText("${cleanTitle(s.title)} — ${s.artist}\n$BASE/?song=" + android.net.Uri.encode(s.id), "Share song") }
         item(Icon.PERSON, "Go to artist") { Catalog.artists().firstOrNull { it.name == s.artist }?.let { showArtist(it) } }
         if (s.album != null) item(Icon.DISC, "Go to album") {
             Catalog.albums().firstOrNull { it.artist == s.artist && it.name == s.album }?.let { showAlbum(it) } }
@@ -861,10 +944,11 @@ class MainActivity : ComponentActivity() {
     private fun showTab(t: String) {
         try {
             tab = t; backStack.clear(); buildBottomBar()
-            when (t) { "home" -> showHome(); "samples" -> showSamples(); "explore" -> showExplore(); else -> showLibrary() }
+            when (t) { "home" -> if (kidsMode) showKidsHome() else showHome(); "samples" -> showSamples(); "explore" -> showExplore(); else -> showLibrary() }
         } catch (e: Throwable) { toast("Something went wrong. Try again.") }
     }
     private fun showHome(): Unit = page { l ->
+        if (kidsMode) { /* kids home replaces the normal home */ }
         if (homeChip != "All" && homeChip != "New releases") homeChip = "All"
         chipsRow(l, listOf("All", "New releases", "Albums", "Weddings", "Artists"), homeChip) { c ->
             homeChip = c
@@ -874,6 +958,12 @@ class MainActivity : ComponentActivity() {
         val weddings = Catalog.weddings(); val artists = Catalog.artists()
         section(l, "New releases", "${albums.size} albums • newest first") { showAlbums() }
         shelf(l, albums.take(12).map { albumCard(it) })
+        madeForYou(l)
+        val newSongs = visibleSongSingles().sortedByDescending { it.added }.take(10)
+        if (newSongs.isNotEmpty()) {
+            section(l, "New music", "Just added")
+            newSongs.take(5).forEach { l.addView(songRow(it, newSongs)) }
+        }
         section(l, "Quick picks", "Start radio based on a song")
         singles.take(6).forEach { l.addView(songRow(it, singles)) }
         val hist = history.mapNotNull { Catalog.byId[it] }.filter { !it.wedding }
@@ -995,6 +1085,7 @@ class MainActivity : ComponentActivity() {
                 val albums = Catalog.albums(); val singles = Catalog.singles()
                 section(l, "Albums", "${albums.size} albums") { showAlbums() }
                 shelf(l, albums.take(12).map { albumCard(it) })
+                madeForYou(l)
                 section(l, "New releases", "By date, newest first")
                 singles.take(20).forEach { l.addView(songRow(it, singles)) }
             }
@@ -1025,6 +1116,10 @@ class MainActivity : ComponentActivity() {
         val like = Catalog.songs.filter { liked.contains(it.id) }
         val dl = Catalog.songs.filter { downloaded.contains(it.id) && Downloads.has(this, it.id) }
         val hist = history.mapNotNull { Catalog.byId[it] }
+        libRow(Icon.PLUS, "New playlist", "Make your own list of songs") { showCreatePlaylist() }
+        playlists.forEach { p -> playlistRow(l, p) }
+        libRow(Icon.DOWNLOAD, "Import playlist", "Paste a playlist link") { importPlaylistDialog() }
+        libRow(Icon.RINGS, "Wedding planner", "A playlist for every part") { showWeddingPlanner() }
         libRow(Icon.HEART_FILL, "Liked music", "Playlist • ${like.size} songs") { showSongList("Liked music", like) }
         libRow(Icon.DOWNLOAD, "Downloads", "${dl.size} on this phone • ${fmtBytes(Downloads.size(this))}") { showDownloads() }
         libRow(Icon.CLOCK, "History", "${hist.size} songs") { showSongList("History", hist) }
@@ -1135,6 +1230,7 @@ class MainActivity : ComponentActivity() {
         detailHero(l, a.cover, a.name, Icon.PERSON, wide = true)
         val songs = a.list.filter { !it.wedding && !it.isVideo }
         playShuffleRow(l, songs.ifEmpty { a.list })
+        followRow(l, a)
         section(l, "Songs", "By date, newest first")
         if (songs.isEmpty()) l.addView(tv("No songs yet.", DS.T_SUB, MUT).apply { setPadding(dp(DS.PAGE), 0, 0, 0) })
         songs.take(60).forEach { l.addView(songRow(it, songs)) }
@@ -1221,12 +1317,55 @@ class MainActivity : ComponentActivity() {
         }, rv)
     }
 
-    fun norm(s: String) = s.lowercase().replace(Regex("[^\\p{L}\\p{N} ]"), " ").replace(Regex("\\s+"), " ").trim()
-    private val aliases = mapOf("hershy bleich" to "הערשי בלייך", "הערשי בלייך" to "hershy bleich",
-        "avraham fried" to "אברהם פריד", "yaakov shwekey" to "יעקב שוואקי", "shmuel" to "שמואל")
+    fun norm(s: String): String = normCache.getOrPut(s) { normRaw(s) }
+    private fun normRaw(s: String): String {
+        var t = s.lowercase()
+        // Strip Hebrew vowel points, fold final letters, unify Yiddish spellings.
+        t = t.replace(Regex("[\u0591-\u05C7]"), "")
+        t = t.replace("ך", "כ").replace("ם", "מ").replace("ן", "נ").replace("ף", "פ").replace("ץ", "צ")
+        t = t.replace("װ", "וו").replace("ױ", "וי").replace("ײ", "יי")
+        return t.replace(Regex("[^\\p{L}\\p{N} ]"), " ").replace(Regex("\\s+"), " ").trim()
+    }
+    private val aliases = mapOf(
+        "hershy bleich" to "הערשי בלייך", "הערשי בלייך" to "hershy bleich",
+        "avraham fried" to "אברהם פריד", "אברהם פריד" to "avraham fried",
+        "yaakov shwekey" to "יעקב שוואקי", "יעקב שוואקי" to "yaakov shwekey",
+        "shmuel" to "שמואל", "שמואל" to "shmuel",
+        "mordechai" to "מרדכי", "מרדכי" to "mordechai",
+        "lipa" to "ליפא", "ליפא" to "lipa", "fried" to "פריד", "פריד" to "fried",
+        "shwekey" to "שוואקי", "שוואקי" to "shwekey", "ben david" to "בן דוד",
+        "michoel" to "מיכאל", "yossi" to "יוסי", "יוסי" to "yossi",
+        "dovid" to "דוד", "דוד" to "dovid", "chaim" to "חיים", "חיים" to "chaim",
+        "moshe" to "משה", "משה" to "moshe", "yankel" to "יענקל", "simcha" to "שמחה",
+        "nigun" to "ניגון", "ניגון" to "nigun", "wedding" to "חתונה", "חתונה" to "wedding")
+    private fun editDist(a: String, b: String): Int {
+        if (abs(a.length - b.length) > 2) return 99
+        val dp = Array(a.length + 1) { IntArray(b.length + 1) }
+        for (i in 0..a.length) dp[i][0] = i
+        for (j in 0..b.length) dp[0][j] = j
+        for (i in 1..a.length) for (j in 1..b.length) {
+            dp[i][j] = minOf(dp[i - 1][j] + 1, dp[i][j - 1] + 1,
+                dp[i - 1][j - 1] + if (a[i - 1] == b[j - 1]) 0 else 1)
+        }
+        return dp[a.length][b.length]
+    }
+    // Typo-tolerant in Hebrew, Yiddish and English: every query word must
+    // match a word in the field exactly, as a prefix, by alias, or within
+    // 1-2 edits for longer words.
     private fun matches(q: String, vararg fields: String?): Boolean {
-        val nq = norm(q); val alt = aliases[nq]
-        return fields.any { f -> f != null && (norm(f).contains(nq) || (alt != null && norm(f).contains(norm(alt)))) }
+        val nq = norm(q); if (nq.isBlank()) return false
+        val qWords = nq.split(" ").filter { it.isNotBlank() }
+        val hay = fields.filterNotNull().joinToString(" ") { norm(it) }
+        if (hay.contains(nq)) return true
+        aliases[nq]?.let { if (hay.contains(norm(it))) return true }
+        val hWords = hay.split(" ").filter { it.isNotBlank() }
+        return qWords.all { qw ->
+            val variants = listOf(qw) + listOfNotNull(aliases[qw]?.let { norm(it) })
+            variants.any { v ->
+                hWords.any { hw -> hw == v || hw.startsWith(v) || v.startsWith(hw) ||
+                    (v.length >= 4 && editDist(v, hw) <= if (v.length >= 7) 2 else 1) }
+            }
+        }
     }
     private fun showSearch() {
         val overlay = FrameLayout(this); overlay.setBackgroundColor(BG); overlay.tag = "overlay"
@@ -1245,12 +1384,38 @@ class MainActivity : ComponentActivity() {
         clear.visibility = View.GONE
         field.addView(clear, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END or Gravity.CENTER_VERTICAL))
         bar.addView(field, LinearLayout.LayoutParams(0, -2, 1f))
+        bar.addView(iconBtn(Icon.MIC, 24, desc = "Voice search") {
+            voiceSearch { q -> input.setText(q); input.setSelection(q.length) } })
         l.addView(bar)
         val results = LinearLayout(this); results.orientation = LinearLayout.VERTICAL
         results.setPadding(0, 0, 0, dp(28))
         val scroll = ScrollView(this); scroll.overScrollMode = View.OVER_SCROLL_NEVER
         scroll.addView(results); l.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        fun run() {
+    fun renderSearchResults(results: LinearLayout, overlay: FrameLayout, q: String,
+        songs: List<Song>, albums: List<Album>, artists: List<Artist>, weds: List<Wedding>) {
+        if (songs.isEmpty() && albums.isEmpty() && artists.isEmpty() && weds.isEmpty()) {
+            results.addView(emptyState(Icon.SEARCH, "No results for \"$q\"",
+                "Check the spelling, or try the singer's name."))
+            return
+        }
+        artists.firstOrNull()?.let { a ->
+            section(results, "Top result")
+            val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(dp(DS.PAGE), dp(6), dp(DS.PAGE), dp(6)); row.minimumHeight = dp(80)
+            row.addView(circleImg(a.cover, 64, a.name))
+            val t = LinearLayout(this); t.orientation = LinearLayout.VERTICAL; t.setPadding(dp(14), 0, 0, 0)
+            t.addView(tv(a.name, 17f, Color.WHITE, true))
+            t.addView(tv("Artist • ${a.songs} songs", DS.T_SUB, MUT).apply { setPadding(0, dp(3), 0, 0) })
+            row.addView(t, LinearLayout.LayoutParams(0, -2, 1f))
+            row.foreground = ripple(); row.contentDescription = "Artist: ${a.name}"
+            row.safeClick { root.removeView(overlay); showArtist(a) }; results.addView(row)
+        }
+        if (songs.isNotEmpty()) { section(results, "Songs"); songs.take(25).forEach { results.addView(songRow(it, songs)) } }
+        if (albums.isNotEmpty()) { section(results, "Albums"); shelf(results, albums.take(12).map { albumCard(it) }) }
+        if (artists.isNotEmpty()) { section(results, "Artists"); shelf(results, artists.take(14).map { artistCard(it) }) }
+        if (weds.isNotEmpty()) { section(results, "Weddings"); shelf(results, weds.take(10).map { weddingCard(it) }) }
+    }
+        fun runSearch() {
             val q = input.text.toString().trim(); results.removeAllViews()
             clear.visibility = if (q.isEmpty()) View.GONE else View.VISIBLE
             if (q.isBlank()) {
@@ -1258,39 +1423,25 @@ class MainActivity : ComponentActivity() {
                     "Songs, albums, artists and weddings."))
                 return
             }
-            val songs = Catalog.singles().filter { matches(q, it.title, it.artist, it.album) }
-            val albums = Catalog.albums().filter { matches(q, it.name, it.artist) }
-            val artists = Catalog.artists().filter { matches(q, it.name) }
-            val weds = Catalog.weddings().filter { matches(q, it.name, it.artist) }
-            if (songs.isEmpty() && albums.isEmpty() && artists.isEmpty() && weds.isEmpty()) {
-                results.addView(emptyState(Icon.SEARCH, "No results for \"$q\"",
-                    "Check the spelling, or try the singer's name."))
-                return
+            val gen = ++searchGen
+            results.addView(emptyState(Icon.SEARCH, "Searching…", ""))
+            exec.execute {
+              val songs = visibleSingles().filter { matches(q, it.title, it.artist, it.album) }
+              val albums = Catalog.albums().filter { matches(q, it.name, it.artist) }
+              val artists = Catalog.artists().filter { matches(q, it.name) }
+              val weds = Catalog.weddings().filter { matches(q, it.name, it.artist) }
+              ui.post { if (gen == searchGen && input.text.toString().trim() == q) {
+                results.removeAllViews(); renderSearchResults(results, overlay, q, songs, albums, artists, weds) } }
             }
-            artists.firstOrNull()?.let { a ->
-                section(results, "Top result")
-                val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
-                row.setPadding(dp(DS.PAGE), dp(6), dp(DS.PAGE), dp(6)); row.minimumHeight = dp(80)
-                row.addView(circleImg(a.cover, 64, a.name))
-                val t = LinearLayout(this); t.orientation = LinearLayout.VERTICAL; t.setPadding(dp(14), 0, 0, 0)
-                t.addView(tv(a.name, 17f, Color.WHITE, true))
-                t.addView(tv("Artist • ${a.songs} songs", DS.T_SUB, MUT).apply { setPadding(0, dp(3), 0, 0) })
-                row.addView(t, LinearLayout.LayoutParams(0, -2, 1f))
-                row.foreground = ripple(); row.contentDescription = "Artist: ${a.name}"
-                row.safeClick { root.removeView(overlay); showArtist(a) }; results.addView(row)
-            }
-            if (songs.isNotEmpty()) { section(results, "Songs"); songs.take(25).forEach { results.addView(songRow(it, songs)) } }
-            if (albums.isNotEmpty()) { section(results, "Albums"); shelf(results, albums.take(12).map { albumCard(it) }) }
-            if (artists.isNotEmpty()) { section(results, "Artists"); shelf(results, artists.take(14).map { artistCard(it) }) }
-            if (weds.isNotEmpty()) { section(results, "Weddings"); shelf(results, weds.take(10).map { weddingCard(it) }) }
+            return
         }
-        run()
-        input.setOnEditorActionListener { _, _, _ -> run(); true }
+        runSearch()
+        input.setOnEditorActionListener { _, _, _ -> runSearch(); true }
         input.addTextChangedListener(object : android.text.TextWatcher {
             override fun afterTextChanged(t: android.text.Editable?) {
                 searchDebounce?.let { ui.removeCallbacks(it) }
-                searchDebounce = Runnable { run() }
-                ui.postDelayed(searchDebounce!!, 160)
+                searchDebounce = Runnable { runSearch() }
+                ui.postDelayed(searchDebounce!!, 300)
             }
             override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -1364,6 +1515,7 @@ class MainActivity : ComponentActivity() {
                     .setNegativeButton("Cancel", null).show()
             }
         }
+        additionsSettings(l)
         if (FEEDBACK_UI) {
             section(l, "Help")
             settingsCard(l) { card ->
@@ -1511,6 +1663,22 @@ class MainActivity : ComponentActivity() {
                     section(l, "Music")
                     statRow(listOf("${Catalog.songSingles().size}" to "Songs", "${Catalog.albums().size}" to "Albums"))
                     statRow(listOf("${Catalog.weddings().size}" to "Weddings", "${Catalog.artists().size}" to "Artists"))
+                    section(l, "Health")
+                    settingsCard(l) { card ->
+                        settingsRow(card, Icon.MUSIC, "Catalog",
+                            "${Catalog.songs.size} items • ${Catalog.songSingles().size} songs • ${Catalog.albums().size} albums • ${Catalog.weddings().size} weddings")
+                        cardDivider(card)
+                        settingsRow(card, Icon.PLAY, "Playback",
+                            "Last song started in ${prefs.getLong("lastStartMs", 0)} ms" +
+                            if (prefBool("serviceBroken", false)) " • Android Auto service off (fallback player)" else "")
+                        cardDivider(card)
+                        settingsRow(card, Icon.DOWNLOAD, "Downloads on this phone",
+                            "${downloaded.size} songs • ${fmtBytes(Downloads.size(this))}")
+                        cardDivider(card)
+                        settingsRow(card, Icon.REFRESH, "App version", BuildConfig.VERSION_NAME) { checkUpdates(true) }
+                        cardDivider(card)
+                        settingsRow(card, Icon.BELL, "Notifications", "${unreadNotifs()} unread") { showNotifications() }
+                    }
                     if (FEEDBACK_UI) {
                         section(l, "Feedback")
                         settingsCard(l) { card ->
@@ -1544,13 +1712,14 @@ class MainActivity : ComponentActivity() {
         try {
             closeOverlays()
             queue = list; queueIndex = start; pendingSong = list[start]; videoMode = list[start].isVideo; retriedId = null
+            playTapAt = System.currentTimeMillis(); clipEndSec = -1
             val c = controller ?: run { initPlayer()
-                if (playRetries++ < 3) ui.postDelayed({ playQueue(list, start) }, 800)
+                if (playRetries++ < 6) ui.postDelayed({ playQueue(list, start) }, 500)
                 else { playRetries = 0; toast("Player could not start. Close and reopen the app.") }; return }
             playRetries = 0
             // Small window only: handing the player 70 items at once on a
             // small phone can kill the app before the song even starts.
-            windowStart = maxOf(0, start - 3); windowEnd = minOf(list.size, start + 12)
+            windowStart = maxOf(0, start - 3); windowEnd = minOf(list.size, start + if (prefBool("gapless", true)) 12 else 4)
             c.setMediaItems(list.subList(windowStart, windowEnd).map { mediaItem(it) }, start - windowStart, 0)
             c.shuffleModeEnabled = shuffleOn; c.repeatMode = repeatMode
             c.volume = 1f; c.prepare(); c.play(); refreshMini()
@@ -1561,6 +1730,11 @@ class MainActivity : ComponentActivity() {
     private fun extendWindow() {
         val c = controller ?: return
         if (queue.isEmpty()) return
+        // Endless radio: refill the queue before it runs out.
+        if (radioSeed != null && queueIndex >= queue.size - 10) {
+            val more = radioQueue(radioSeed!!).filter { s -> queue.none { it.id == s.id } }
+            if (more.isNotEmpty()) queue = queue + more
+        }
         val idx = c.currentMediaItemIndex
         if (windowEnd < queue.size && idx >= (windowEnd - windowStart) - 8) {
             val addTo = minOf(queue.size, windowEnd + 20)
@@ -1653,6 +1827,7 @@ class MainActivity : ComponentActivity() {
                 else -> true
             }
         }
+        updateWidgetSnapshot(s)
         startMiniTicker()
     }
     private fun startMiniTicker() {
@@ -1668,6 +1843,7 @@ class MainActivity : ComponentActivity() {
                         prog.layoutParams = lp
                     }
                 }
+                checkSleepAndClip(); recordStats()
                 if (mini.visibility == View.VISIBLE) ui.postDelayed(this, 500)
             }
         }
@@ -1814,6 +1990,12 @@ class MainActivity : ComponentActivity() {
             if (saved.contains(s.id)) saved.remove(s.id) else saved.add(s.id); sync(); openPlayer(false) }
         action(Icon.DOWNLOAD, if (downloaded.contains(s.id) && Downloads.has(this, s.id)) "Downloaded" else "Download",
             downloaded.contains(s.id)) { downloadSong(s) }
+        action(Icon.RADIO, "Radio", radioSeed?.id == s.id) { startRadio(s) }
+        action(Icon.PLUS, "Playlist") { showCreatePlaylist(s) }
+        action(Icon.CHAT, "Comments") { closePlayer(); showComments(s) }
+        action(Icon.SCISSORS, "Clip") { showShareClip(s) }
+        action(Icon.MOON, "Sleep timer", sleepAtMs > 0 || sleepEndOfSong) { showSleepTimer() }
+        action(Icon.CAR, "Car mode") { showCarMode() }
         actions.addView(arow); l.addView(actions)
         val seek = SeekBar(this); seek.max = 1000; seek.contentDescription = "Seek"
         seek.setPadding(0, dp(18), 0, 0)
@@ -1903,6 +2085,7 @@ class MainActivity : ComponentActivity() {
         (playerViews["pos"] as? TextView)?.text = fmtMs(c?.currentPosition ?: 0)
         val durMs = if (c != null && c.duration > 0) c.duration else (currentSong()?.duration?.times(1000) ?: 0)
         (playerViews["dur"] as? TextView)?.text = if (durMs > 0) fmtMs(durMs) else "--:--"
+        checkSleepAndClip(); recordStats()
         ui.postDelayed({ tickPlayerLoop(gen) }, 500)
     }
     private fun refreshPlayer() {
@@ -1926,9 +2109,6 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun checkUpdates(manual: Boolean) {
-        // Debug/QA builds must not pop the update dialog over the UI under
-        // test; a manual check from Settings still works in every build.
-        if (!manual && BuildConfig.DEBUG) return
         exec.execute {
             try {
                 val url = "https://github.com/848848448/yidmusic/releases/latest/download/version.json"
@@ -1965,4 +2145,1496 @@ class MainActivity : ComponentActivity() {
             } catch (e: Exception) { toast("Update download failed. Try again.") }
         }
     }
+
+    // ================= Additions (lists 1+2, comments/likes, wedding
+    // planner, daily mix / top charts / import / data saver / high
+    // quality / gapless) — local-first, backend when live, graceful degrade.
+    private var playlists = mutableListOf<Playlist>()
+    private var followed = mutableSetOf<String>()
+    private var profiles = mutableListOf<Profile>()
+    private var currentProfileId = "main"
+    private var radioSeed: Song? = null
+    private var sleepAtMs = 0L; private var sleepEndOfSong = false
+    private var clipEndSec = -1; private var clipLoop = false
+    private var lastSyncAt = 0L; private var lastCatalogAt = 0L
+    private var playTapAt = 0L; private var statsLastTick = 0L; private var statsSaveAt = 0L
+    private var voiceCallback: ((String) -> Unit)? = null
+    private var localPlayer: ExoPlayer? = null
+    private var servicePlayer: Player? = null
+    private val kidsMode: Boolean get() = prefs.getBoolean("kidsMode", false) ||
+        profiles.firstOrNull { it.id == currentProfileId }?.kind == "kid"
+    private fun prefBool(k: String, d: Boolean = false) = prefs.getBoolean(k, d)
+    private fun setPrefBool(k: String, v: Boolean) = prefs.edit().putBoolean(k, v).apply()
+
+    private fun loadAdditions() {
+        try {
+            playlists = mutableListOf()
+            val pa = JSONArray(prefs.getString("playlists", "[]") ?: "[]")
+            for (i in 0 until pa.length()) playlists.add(Playlist.fromJson(pa.getJSONObject(i)))
+        } catch (e: Throwable) { playlists = mutableListOf() }
+        followed = setOf("followed")
+        try {
+            profiles = mutableListOf()
+            val pr = JSONArray(prefs.getString("profiles", "[]") ?: "[]")
+            for (i in 0 until pr.length()) profiles.add(Profile.fromJson(pr.getJSONObject(i)))
+        } catch (e: Throwable) { profiles = mutableListOf() }
+        if (profiles.isEmpty()) profiles.add(Profile("main", user?.name ?: "Me", "parent"))
+        currentProfileId = prefs.getString("currentProfile", "main") ?: "main"
+        if (profiles.none { it.id == currentProfileId }) currentProfileId = profiles[0].id
+        sleepAtMs = prefs.getLong("sleepAtMs", 0L)
+        if (sleepAtMs in 1..System.currentTimeMillis()) sleepAtMs = 0L
+    }
+    private fun savePlaylists() {
+        val a = JSONArray(); playlists.forEach { a.put(it.toJson()) }
+        prefs.edit().putString("playlists", a.toString()).apply()
+    }
+    private fun saveProfiles() {
+        val a = JSONArray(); profiles.forEach { a.put(it.toJson()) }
+        prefs.edit().putString("profiles", a.toString()).putString("currentProfile", currentProfileId).apply()
+    }
+    private fun playlistSongs(p: Playlist): List<Song> = p.ids.mapNotNull { Catalog.byId[it] }
+    private fun kidsFilter(list: List<Song>): List<Song> =
+        if (!kidsMode) list else list.filter { isKidsSong(it) }
+    private fun isKidsSong(s: Song): Boolean {
+        val t = (s.title + " " + s.artist + " " + (s.album ?: "")).lowercase()
+        return listOf("kids", "kinder", "children", "ילדים", "קינדער", "kindergarten", "sing along")
+            .any { t.contains(it) } || playlists.any { it.name.contains("kid", true) && it.ids.contains(s.id) }
+    }
+    private fun visibleSingles() = kidsFilter(Catalog.singles())
+    private fun visibleSongSingles() = kidsFilter(Catalog.songSingles())
+
+    // ---- generic sheet / dialog helpers (YTM bottom sheet look) ----
+    private fun sheet(title: String, build: (LinearLayout, () -> Unit) -> Unit) {
+        val overlay = FrameLayout(this); overlay.setBackgroundColor(Color.argb(160, 0, 0, 0)); overlay.tag = "overlay"
+        val sheetL = LinearLayout(this); sheetL.orientation = LinearLayout.VERTICAL
+        sheetL.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        sheetL.background = GradientDrawable().apply { setColor(DS.SURFACE)
+            cornerRadii = floatArrayOf(dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), dp(16).toFloat(), 0f, 0f, 0f, 0f) }
+        sheetL.setPadding(dp(20), dp(10), dp(20), dp(24))
+        val handle = View(this); handle.background = bg(Color.parseColor("#4D4D4D"), 2)
+        handle.layoutParams = LinearLayout.LayoutParams(dp(36), dp(4)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(12) }
+        sheetL.addView(handle)
+        sheetL.addView(tv(title, 19f, Color.WHITE, true).apply { setPadding(0, 0, 0, dp(10)) })
+        val scroll = ScrollView(this); scroll.overScrollMode = View.OVER_SCROLL_NEVER
+        val body = LinearLayout(this); body.orientation = LinearLayout.VERTICAL
+        scroll.addView(body)
+        sheetL.addView(scroll, LinearLayout.LayoutParams(-1, -2))
+        fun close() { root.removeView(overlay) }
+        build(body) { close() }
+        overlay.addView(sheetL, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        overlay.safeClick { close() }; sheetL.safeClick { }
+        root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+        sheetL.post { sheetL.translationY = sheetL.height.toFloat()
+            sheetL.animate().translationY(0f).setDuration(220)
+                .setInterpolator(android.view.animation.DecelerateInterpolator()).start() }
+    }
+    private fun sheetItem(body: LinearLayout, icon: Icon, label: String, sub: String? = null,
+                          close: () -> Unit, action: () -> Unit) {
+        val r = LinearLayout(this); r.orientation = LinearLayout.HORIZONTAL; r.gravity = Gravity.CENTER_VERTICAL
+        r.setPadding(dp(4), dp(6), dp(4), dp(6)); r.minimumHeight = dp(56)
+        r.addView(IconView(this, icon, Color.WHITE, 23).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)) })
+        val texts = LinearLayout(this); texts.orientation = LinearLayout.VERTICAL; texts.setPadding(dp(8), 0, 0, 0)
+        texts.addView(tv(label, DS.T_TITLE, Color.WHITE))
+        if (sub != null) texts.addView(tv(sub, DS.T_SUB, MUT).apply { setPadding(0, dp(2), 0, 0) })
+        r.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        r.foreground = ripple(); r.contentDescription = label
+        r.safeClick { close(); action() }; body.addView(r)
+    }
+    private fun textDialog(title: String, hint: String, initial: String = "", numeric: Boolean = false,
+                           okLabel: String = "Save", done: (String) -> Unit) {
+        val input = EditText(this); input.hint = hint; input.setText(initial)
+        input.contentDescription = hint; input.setTextColor(Color.WHITE); input.setHintTextColor(DS.FAINT)
+        if (numeric) input.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        AlertDialog.Builder(this).setTitle(title).setView(input)
+            .setPositiveButton(okLabel) { _, _ -> done(input.text.toString().trim()) }
+            .setNegativeButton("Cancel", null).show()
+    }
+    private fun shareText(text: String, title: String = "Share") {
+        try {
+            val i = Intent(Intent.ACTION_SEND).setType("text/plain")
+                .putExtra(Intent.EXTRA_TEXT, text).putExtra(Intent.EXTRA_SUBJECT, title)
+            startActivity(Intent.createChooser(i, title))
+        } catch (e: Throwable) { toast("Sharing is not available on this phone.") }
+    }
+    private fun toggleView(on: Boolean, desc: String, changed: (Boolean) -> Unit): FrameLayout {
+        val track = FrameLayout(this)
+        track.layoutParams = LinearLayout.LayoutParams(dp(52), dp(32))
+        track.contentDescription = desc; track.isSelected = on
+        fun draw(v: Boolean) {
+            track.background = bg(if (v) RED else DS.SURFACE2, 16)
+            track.removeAllViews()
+            val knob = View(this); knob.background = bg(Color.WHITE, 13)
+            knob.layoutParams = FrameLayout.LayoutParams(dp(26), dp(26),
+                if (v) Gravity.END or Gravity.CENTER_VERTICAL else Gravity.START or Gravity.CENTER_VERTICAL)
+                .apply { leftMargin = dp(3); rightMargin = dp(3) }
+            track.addView(knob); track.isSelected = v
+        }
+        var state = on; draw(state)
+        track.safeClick { state = !state; draw(state); changed(state) }
+        return track
+    }
+    private fun toggleRow(card: LinearLayout, icon: Icon, title: String, sub: String?,
+                          key: String, def: Boolean = false, after: ((Boolean) -> Unit)? = null) {
+        val r = LinearLayout(this); r.orientation = LinearLayout.HORIZONTAL; r.gravity = Gravity.CENTER_VERTICAL
+        r.setPadding(dp(16), dp(11), dp(16), dp(11)); r.minimumHeight = dp(60)
+        r.addView(IconView(this, icon, Color.WHITE, 23).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)) })
+        val texts = LinearLayout(this); texts.orientation = LinearLayout.VERTICAL; texts.setPadding(dp(8), 0, dp(8), 0)
+        texts.addView(tv(title, DS.T_TITLE, Color.WHITE))
+        if (sub != null) texts.addView(tv(sub, DS.T_SUB, MUT, false, 2).apply { setPadding(0, dp(3), 0, 0) })
+        r.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        r.addView(toggleView(prefBool(key, def), title) { v -> setPrefBool(key, v); after?.invoke(v) })
+        r.contentDescription = title
+        card.addView(r)
+    }
+    private fun fourCover(songs: List<Song>, size: Int, label: String): FrameLayout {
+        val frame = FrameLayout(this)
+        frame.layoutParams = LinearLayout.LayoutParams(dp(size), dp(size))
+        frame.background = bg(DS.SURFACE2, DS.R_CARD); frame.clipToOutline = true
+        frame.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, dp(DS.R_CARD).toFloat()) }
+        val covers = songs.map { it.coverUrl }.filter { it.isNotBlank() }.distinct().take(4)
+        if (covers.size < 4) {
+            val one = img(covers.firstOrNull(), size, size, DS.R_CARD, label, Icon.LIST)
+            one.layoutParams = FrameLayout.LayoutParams(-1, -1); frame.addView(one)
+        } else {
+            val half = size / 2
+            covers.forEachIndexed { i, url ->
+                val im = img(url, half, half, 0, label)
+                im.layoutParams = FrameLayout.LayoutParams(dp(half), dp(half),
+                    (if (i % 2 == 0) Gravity.START else Gravity.END) or
+                    (if (i < 2) Gravity.TOP else Gravity.BOTTOM))
+                frame.addView(im)
+            }
+        }
+        return frame
+    }
+    private fun playlistRow(l: LinearLayout, p: Playlist) {
+        val songs = playlistSongs(p)
+        val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
+        row.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        row.setPadding(dp(DS.PAGE), dp(7), dp(4), dp(7)); row.minimumHeight = dp(72)
+        row.addView(fourCover(songs, 56, p.name))
+        val texts = LinearLayout(this); texts.orientation = LinearLayout.VERTICAL; texts.setPadding(dp(14), 0, dp(4), 0)
+        texts.addView(tv(p.name, DS.T_TITLE, Color.WHITE))
+        texts.addView(tv("Playlist • ${songs.size} songs" + if (p.shared) " • Shared" else "" +
+            (p.owner?.let { " • by $it" } ?: ""), DS.T_SUB, MUT).apply { setPadding(0, dp(3), 0, 0) })
+        row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(iconBtn(Icon.MORE_VERT, 22, desc = "More options for playlist ${p.name}") { playlistMenu(p) })
+        row.foreground = ripple(); row.contentDescription = "Playlist: ${p.name}"
+        row.safeClick { showPlaylist(p) }; l.addView(row)
+    }
+    private fun playlistMenu(p: Playlist) = sheet(p.name) { body, close ->
+        sheetItem(body, Icon.PLAY, "Play", null, close) { playQueue(playlistSongs(p), 0); openPlayer() }
+        sheetItem(body, Icon.SHARE, "Share playlist", "Anyone with the link can listen", close) { sharePlaylist(p) }
+        sheetItem(body, Icon.DOWNLOAD, "Download playlist", null, close) {
+            playlistSongs(p).take(100).forEach { downloadSong(it) } }
+        sheetItem(body, Icon.PERSON, "Rename playlist", null, close) {
+            textDialog("Rename playlist", "Playlist name", p.name) { n ->
+                if (n.isNotBlank()) { p.name = n; savePlaylists(); sync(); currentPage?.invoke() } } }
+        sheetItem(body, Icon.CLOSE, "Delete playlist", null, close) {
+            AlertDialog.Builder(this).setTitle("Delete \"${p.name}\"?")
+                .setPositiveButton("Delete") { _, _ ->
+                    playlists.remove(p); savePlaylists(); sync(); showTab("library") }
+                .setNegativeButton("Cancel", null).show() }
+    }
+    private fun createPlaylist(name: String, first: Song? = null, shared: Boolean = false): Playlist {
+        val p = Playlist("pl" + System.currentTimeMillis().toString(36), name.ifBlank { "My playlist" },
+            mutableListOf(), shared)
+        if (first != null) p.ids.add(first.id)
+        playlists.add(0, p); savePlaylists(); sync()
+        if (shared) sharePlaylist(p)
+        return p
+    }
+    private fun showCreatePlaylist(first: Song? = null) = sheet("Add to playlist") { body, close ->
+        if (first != null) {
+            val head = LinearLayout(this); head.orientation = LinearLayout.HORIZONTAL; head.gravity = Gravity.CENTER_VERTICAL
+            head.addView(img(first.coverUrl, DS.THUMB, DS.THUMB, DS.R_THUMB, first.title))
+            val ht = LinearLayout(this); ht.orientation = LinearLayout.VERTICAL; ht.setPadding(dp(12), 0, 0, 0)
+            ht.addView(tv(cleanTitle(first.title), DS.T_TITLE, Color.WHITE, true))
+            ht.addView(tv(first.artist, DS.T_SUB, MUT).apply { setPadding(0, dp(3), 0, 0) })
+            head.addView(ht, LinearLayout.LayoutParams(0, -2, 1f)); body.addView(head)
+        }
+        val nameIn = EditText(this); nameIn.hint = "New playlist name"; nameIn.contentDescription = "New playlist name"
+        nameIn.setTextColor(Color.WHITE); nameIn.setHintTextColor(DS.FAINT)
+        nameIn.background = bg(CARD, 12); nameIn.setPadding(dp(16), dp(14), dp(16), dp(14))
+        nameIn.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) }
+        body.addView(nameIn)
+        var shareChoice = false
+        val privRow = LinearLayout(this); privRow.orientation = LinearLayout.HORIZONTAL
+        privRow.setPadding(0, dp(12), 0, dp(4))
+        fun choice(label: String, value: Boolean): TextView {
+            val t = tv(label, DS.T_BODY, Color.WHITE, true); t.gravity = Gravity.CENTER
+            t.background = bg(CHIP, DS.R_PILL); t.setPadding(dp(16), dp(10), dp(16), dp(10))
+            t.contentDescription = label
+            t.safeClick { shareChoice = value
+                privRow.getChildAt(0).background = bg(if (!value) Color.WHITE else CHIP, DS.R_PILL)
+                (privRow.getChildAt(0) as TextView).setTextColor(if (!value) Color.BLACK else Color.WHITE)
+                privRow.getChildAt(1).background = bg(if (value) Color.WHITE else CHIP, DS.R_PILL)
+                (privRow.getChildAt(1) as TextView).setTextColor(if (value) Color.BLACK else Color.WHITE) }
+            return t
+        }
+        privRow.addView(choice("Private", false), LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
+        privRow.addView(choice("Anyone with link", true))
+        (privRow.getChildAt(0) as TextView).background = bg(Color.WHITE, DS.R_PILL)
+        (privRow.getChildAt(0) as TextView).setTextColor(Color.BLACK)
+        body.addView(privRow)
+        val create = bigButton(if (first != null) "Create and add song" else "Create playlist", RED, Color.WHITE) {
+            val n = nameIn.text.toString().trim()
+            if (n.isBlank()) { toast("Give the playlist a name first."); return@bigButton }
+            val p = createPlaylist(n, first, shareChoice); close(); toast("Playlist created")
+            if (first == null) showPlaylist(p)
+        }
+        create.contentDescription = if (first != null) "Create and add song" else "Create playlist"
+        body.addView(create)
+        if (playlists.isNotEmpty()) {
+            body.addView(tv("Add to an existing playlist", DS.T_SUB, MUT, true).apply { setPadding(0, dp(18), 0, dp(6)) })
+            playlists.forEach { p ->
+                val has = first != null && p.ids.contains(first.id)
+                sheetItem(body, if (has) Icon.CHECK else Icon.LIST, p.name,
+                    "${playlistSongs(p).size} songs" + if (has) " • already in" else "", close) {
+                    if (first != null && !has) { p.ids.add(first.id); savePlaylists(); sync(); toast("Added to ${p.name}") }
+                    else if (first == null) showPlaylist(p)
+                }
+            }
+        }
+    }
+    private fun showPlaylist(p: Playlist) { pushBack(); closeOverlays(); page { l ->
+        val songs = playlistSongs(p)
+        backHeader(l, p.name, "Playlist • ${songs.size} songs" + if (p.shared) " • Shared link" else "")
+        val hero = fourCover(songs, minOf(screenDp() - DS.PAGE * 2, 300), p.name)
+        hero.layoutParams = LinearLayout.LayoutParams(dp(minOf(screenDp() - DS.PAGE * 2, 300)),
+            dp(minOf(screenDp() - DS.PAGE * 2, 300))).apply {
+            gravity = Gravity.CENTER_HORIZONTAL; setMargins(dp(DS.PAGE), dp(8), dp(DS.PAGE), 0) }
+        l.addView(hero)
+        if (p.shared) l.addView(tv("Anyone with the link can listen", DS.T_SUB, MUT).apply {
+            gravity = Gravity.CENTER; setPadding(dp(DS.PAGE), dp(12), dp(DS.PAGE), 0) })
+        playShuffleRow(l, songs)
+        val actions = HorizontalScrollView(this); actions.isHorizontalScrollBarEnabled = false
+        val arow = LinearLayout(this); arow.orientation = LinearLayout.HORIZONTAL
+        arow.setPadding(dp(DS.PAGE), dp(10), dp(DS.PAGE), dp(4))
+        fun act(icon: Icon, label: String, click: () -> Unit) {
+            val b = LinearLayout(this); b.orientation = LinearLayout.HORIZONTAL; b.gravity = Gravity.CENTER
+            b.background = bg(CHIP, DS.R_PILL); b.setPadding(dp(16), 0, dp(16), 0)
+            b.layoutParams = LinearLayout.LayoutParams(-2, dp(44)).apply { rightMargin = dp(8) }
+            b.addView(IconView(this, icon, Color.WHITE, 19))
+            b.addView(tv("  $label", DS.T_BODY, Color.WHITE, true))
+            b.contentDescription = label; b.safeClick { click() }; arow.addView(b)
+        }
+        act(Icon.SHARE, "Share") { sharePlaylist(p) }
+        act(Icon.DOWNLOAD, "Download") { songs.take(100).forEach { downloadSong(it) } }
+        act(Icon.PLUS, "Add songs") { showAddSongs(p) }
+        act(Icon.HEART, "Like") { songs.forEach { liked.add(it.id) }; sync(); toast("Liked ${songs.size} songs") }
+        actions.addView(arow); l.addView(actions)
+        if (songs.isEmpty()) l.addView(emptyState(Icon.LIST, "No songs yet", "Add songs to this playlist.",
+            "Add songs") { showAddSongs(p) })
+        songs.forEachIndexed { i, s -> l.addView(songRow(s, songs, "${i + 1} • ${s.artist}")) }
+    } }
+    private fun showAddSongs(p: Playlist, weddingPart: Int = -1) {
+        pushBack(); closeOverlays()
+        var query = ""
+        fun render() { page { l ->
+            backHeader(l, "Add songs", "Tap a song to add it to ${p.name}")
+            val search = EditText(this); search.hint = "Search songs"; search.contentDescription = "Search songs to add"
+            search.setHintTextColor(DS.FAINT); search.setTextColor(Color.WHITE); search.textSize = 15f
+            search.background = bg(CARD, DS.R_PILL); search.setPadding(dp(18), dp(12), dp(18), dp(12))
+            search.setText(query); search.setSelection(query.length)
+            search.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(DS.PAGE), dp(6), dp(DS.PAGE), dp(8)) }
+            search.setOnEditorActionListener { _, _, _ -> query = search.text.toString(); render(); true }
+            l.addView(search)
+            val list = visibleSongSingles().filter { query.isBlank() || matches(query, it.title, it.artist) }.take(60)
+            list.forEach { s ->
+                val row = songRow(s, list)
+                row.contentDescription = "Add song: ${cleanTitle(s.title)} by ${s.artist}"
+                row.safeClick {
+                    if (weddingPart >= 0) addToWeddingPart(weddingPart, s)
+                    else if (!p.ids.contains(s.id)) { p.ids.add(s.id); savePlaylists(); sync() }
+                    toast("Added ${cleanTitle(s.title)}"); goBack()
+                }
+                l.addView(row)
+            }
+        } }
+        render()
+    }
+    private fun sharePlaylist(p: Playlist) {
+        p.shared = true; savePlaylists()
+        toast("Making share link…")
+        exec.execute {
+            val d = api.sharePlaylist(p.name, p.ids, p.id)
+            val url = d?.str("url") ?: d?.str("shareId")?.let { "$BASE/?pl=$it" }
+                ?: "$BASE/?pl=local:" + android.net.Uri.encode(p.name) + ":" + p.ids.take(200).joinToString(",")
+            if (d?.str("shareId") != null) { p.shareId = d.str("shareId"); savePlaylists() }
+            ui.post { shareText("${p.name} — listen on YidMusic\n$url", "Share playlist") }
+        }
+    }
+    private fun importPlaylistDialog() {
+        textDialog("Import playlist", "Paste a playlist link", "", okLabel = "Import") { text ->
+            if (text.isBlank()) return@textDialog
+            toast("Importing playlist…")
+            exec.execute {
+                val token = Regex("[?&]pl=([^\\s&]+)").find(text)?.groupValues?.get(1)
+                    ?.let { android.net.Uri.decode(it) } ?: text.trim()
+                var name = "Imported playlist"; var ids: List<String> = emptyList()
+                if (token.startsWith("local:")) {
+                    val parts = token.removePrefix("local:").split(":", limit = 2)
+                    if (parts.size == 2) { name = parts[0].ifBlank { name }; ids = parts[1].split(",").filter { it.isNotBlank() } }
+                } else {
+                    val d = api.sharedPlaylist(token)
+                    if (d != null) {
+                        name = d.strOr("name", name)
+                        val a = d.optJSONArray("ids")
+                        if (a != null) ids = (0 until a.length()).map { a.optString(it) }
+                    }
+                }
+                if (ids.isEmpty()) ids = Catalog.songs.map { it.id }.filter { text.contains(it) }
+                val playable = ids.filter { Catalog.byId.containsKey(it) }
+                ui.post {
+                    if (playable.isEmpty()) toast("Could not import that playlist. Check the link and try again.")
+                    else {
+                        val p = Playlist("pl" + System.currentTimeMillis().toString(36), name,
+                            playable.toMutableList(), shared = true, owner = "Shared with me")
+                        playlists.add(0, p); savePlaylists(); sync(); showPlaylist(p)
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Radio / mixes / daily / charts (server first, local scoring) ----
+    private fun radioQueue(seed: Song, limit: Int = 50): List<Song> {
+        val pool = visibleSingles().filter { it.id != seed.id && !disliked.contains(it.id) }
+        val rnd = java.util.Random((seed.id + java.time.LocalDate.now().toString()).hashCode().toLong())
+        val scored = pool.map { s ->
+            var score = rnd.nextInt(20)
+            if (s.artists.any { seed.artists.contains(it) }) score += 50
+            if (s.album != null && s.album == seed.album) score -= 40
+            if (seed.wedding && s.wedding) score += 20 else if (s.wedding) score -= 30
+            val y1 = Catalog.year(seed)?.toIntOrNull(); val y2 = Catalog.year(s)?.toIntOrNull()
+            if (y1 != null && y2 != null && abs(y1 - y2) <= 3) score += 10
+            if (s.isVideo == seed.isVideo) score += 10
+            if (liked.contains(s.id)) score += 15
+            if (history.take(50).contains(s.id)) score -= 60
+            s to score
+        }.sortedByDescending { it.second }.map { it.first }
+        val out = mutableListOf(seed); var lastArtist = ""; var run = 0
+        for (s in scored) {
+            if (out.size >= limit) break
+            if (s.artist == lastArtist && run >= 2) continue
+            if (s.artist == lastArtist) run++ else { lastArtist = s.artist; run = 1 }
+            out.add(s)
+        }
+        return out
+    }
+    private fun startRadio(seed: Song) {
+        radioSeed = seed; clipEndSec = -1
+        playQueue(radioQueue(seed), 0); openPlayer()
+        exec.execute {
+            val ids = api.radioIds(seed.id, history.take(50)) ?: return@execute
+            val songs = ids.mapNotNull { Catalog.byId[it] }.filter { it.id != seed.id }
+            if (songs.size >= 10 && radioSeed?.id == seed.id) ui.post {
+                val cur = currentSong()
+                if (cur?.id == seed.id) { queue = listOf(seed) + songs; windowEnd = minOf(queue.size, windowEnd) }
+            }
+        }
+    }
+    private fun showRadio() {
+        val seed = radioSeed ?: currentSong() ?: visibleSongSingles().firstOrNull() ?: return
+        pushBack(); closeOverlays(); page { l ->
+            backHeader(l, "Radio", "Based on ${seed.artist} • Endless similar songs")
+            val list = if (queue.isNotEmpty() && radioSeed != null) queue else radioQueue(seed)
+            playShuffleRow(l, list)
+            val stop = tv("Stop radio", DS.T_TITLE, DS.ERROR, true)
+            stop.setPadding(dp(DS.PAGE), dp(10), dp(DS.PAGE), dp(6)); stop.contentDescription = "Stop radio"
+            stop.safeClick { radioSeed = null; toast("Radio stopped"); goBack() }; l.addView(stop)
+            section(l, "Up next")
+            list.take(40).forEach { l.addView(songRow(it, list)) }
+        }
+    }
+    private val moods = listOf(
+        Triple("relax", "Relax", listOf("relax", "calm", "nigun", "ניגון", "slow", "shabbos", "שבת")),
+        Triple("workout", "Workout", listOf("workout", "dance", "ריקוד", "freilich", "פרייליך", "energy")),
+        Triple("wedding", "Wedding", listOf("wedding", "חתונה", "dance", "chuppah", "חופה")),
+        Triple("late-night", "Late Night", listOf("night", "לילה", "nigun", "ניגון", "kumzitz", "קומזיץ")),
+        Triple("happy", "Happy", listOf("happy", "simcha", "שמחה", "freilich", "פרייליך")),
+        Triple("focus", "Focus", listOf("focus", "instrumental", "piano", "violin", "calm")))
+    private fun moodSongs(id: String): List<Song> {
+        val mood = moods.firstOrNull { it.first == id } ?: return emptyList()
+        val seed = (id + java.time.LocalDate.now().toString()).hashCode().toLong()
+        val matched = visibleSingles().filter { s ->
+            val t = (s.title + " " + s.artist + " " + (s.album ?: "")).lowercase()
+            mood.third.any { t.contains(it) } || (id == "wedding" && s.wedding)
+        }
+        val pool = if (matched.size >= 12) matched else visibleSingles()
+        return pool.shuffled(java.util.Random(seed)).take(50)
+    }
+    private fun dailyMix(): List<Song> {
+        val seed = (java.time.LocalDate.now().toString() + (user?.email ?: "")).hashCode().toLong()
+        val loved = visibleSingles().filter { liked.contains(it.id) || followed.contains(it.artist) ||
+            history.take(80).contains(it.id) }
+        val fresh = visibleSongSingles().take(120)
+        return (loved.shuffled(java.util.Random(seed)).take(25) +
+            fresh.shuffled(java.util.Random(seed + 1)).take(25)).distinctBy { it.id }
+    }
+    private fun playCounts(): Map<String, Int> {
+        val out = HashMap<String, Int>()
+        try {
+            val o = JSONObject(prefs.getString("stats", "{}") ?: "{}")
+            val songs = o.optJSONObject("songs") ?: JSONObject()
+            val keys = songs.keys(); while (keys.hasNext()) { val k = keys.next()
+                out[k] = songs.optJSONObject(k)?.optInt("p") ?: 0 }
+        } catch (e: Throwable) {}
+        return out
+    }
+    private fun topChartSongs(): List<Song> {
+        val counts = playCounts()
+        val played = visibleSongSingles().filter { (counts[it.id] ?: 0) > 0 }
+            .sortedByDescending { counts[it.id] }
+        val loved = visibleSongSingles().filter { liked.contains(it.id) }
+        val fresh = visibleSongSingles()
+        return (played + loved + fresh).distinctBy { it.id }.take(50)
+    }
+    private fun mixCard(l: LinearLayout, title: String, sub: String, songs: List<Song>, desc: String) {
+        val card = LinearLayout(this); card.orientation = LinearLayout.VERTICAL
+        val w = shelfCardW()
+        card.layoutParams = LinearLayout.LayoutParams(dp(w), -2).apply { rightMargin = dp(DS.GAP) }
+        val art = fourCover(songs, w, title); card.addView(art)
+        cardTexts(card, title, sub)
+        card.contentDescription = desc
+        card.safeClick { if (songs.isNotEmpty()) { playQueue(songs, 0); openPlayer() } else toast("No songs here yet.") }
+        l.addView(card)
+    }
+    private fun madeForYou(l: LinearLayout) {
+        section(l, "Made for you", "Daily mix, mood mixes and top charts")
+        val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
+        row.setPadding(dp(DS.PAGE), 0, dp(4), dp(4))
+        val hs = HorizontalScrollView(this); hs.isHorizontalScrollBarEnabled = false
+        hs.overScrollMode = View.OVER_SCROLL_NEVER
+        mixCard(row, "Daily Mix", "Made for you • Updated every day", dailyMix(), "Daily Mix")
+        mixCard(row, "Top Charts", "Most played and loved", topChartSongs(), "Top Charts")
+        moods.forEach { m -> mixCard(row, m.second, "Mood mix • Updated every day", moodSongs(m.first), "Mood mix: ${m.second}") }
+        hs.addView(row); l.addView(hs)
+    }
+    private fun showTopCharts() { pushBack(); closeOverlays(); page { l ->
+        backHeader(l, "Top Charts", "Your most played, liked and newest songs")
+        val songs = topChartSongs(); val counts = playCounts()
+        playShuffleRow(l, songs)
+        songs.forEachIndexed { i, s ->
+            val plays = counts[s.id] ?: 0
+            l.addView(songRow(s, songs, "#${i + 1} • ${s.artist}" + if (plays > 0) " • $plays plays" else ""))
+        }
+        section(l, "Top artists")
+        shelf(l, Catalog.artists().take(14).map { artistCard(it) })
+        section(l, "Top albums")
+        shelf(l, Catalog.albums().take(12).map { albumCard(it) })
+    } }
+    private fun showMoodMixes() { pushBack(); closeOverlays(); page { l ->
+        backHeader(l, "Mood mixes", "Made for you • Updated every day")
+        val daily = dailyMix()
+        section(l, "Daily Mix"); playShuffleRow(l, daily)
+        daily.take(10).forEach { l.addView(songRow(it, daily)) }
+        moods.forEach { m ->
+            val songs = moodSongs(m.first)
+            section(l, m.second, "${songs.size} songs")
+            songs.take(5).forEach { l.addView(songRow(it, songs)) }
+            val all = tv("Play ${m.second} mix", DS.T_TITLE, Color.WHITE, true)
+            all.setPadding(dp(DS.PAGE), dp(8), dp(DS.PAGE), dp(8)); all.contentDescription = "Play ${m.second} mix"
+            all.safeClick {
+                exec.execute { val ids = api.mixIds(m.first)
+                    val remote = ids?.mapNotNull { Catalog.byId[it] }.orEmpty()
+                    ui.post { playQueue(if (remote.size >= 10) remote else songs, 0); openPlayer() } }
+            }; l.addView(all)
+        }
+    } }
+
+    // ---- Notifications (derived on read; server list when live) ----
+    private data class Notif(val key: String, val title: String, val sub: String,
+                             val at: Long, val song: Song?, val album: Album?, val artist: String?)
+    private fun derivedNotifs(): List<Notif> {
+        val out = mutableListOf<Notif>()
+        val cutoff = System.currentTimeMillis() - 30L * 24 * 3600 * 1000
+        if (prefBool("notifAlbums", true)) {
+            Catalog.albums().filter { it.recent > cutoff }.take(20).forEach { a ->
+                out.add(Notif("album:" + a.key, "New album: ${a.name}", a.artist, a.recent, a.list.firstOrNull(), a, a.artist)) }
+        }
+        if (prefBool("notifFollowed", true) && followed.isNotEmpty()) {
+            visibleSingles().filter { followed.contains(it.artist) && it.added > cutoff }
+                .groupBy { it.artist }.forEach { (artist, songs) ->
+                    val newest = songs.maxByOrNull { it.added }!!
+                    out.add(Notif("singer:$artist:" + newest.added / 86400000, "New from $artist",
+                        "${songs.size} new songs", newest.added, newest, null, artist)) }
+        }
+        Catalog.weddings().take(5).forEach { w ->
+            val at = w.list.maxOfOrNull { it.added } ?: 0L
+            if (at > cutoff) out.add(Notif("wedding:" + w.key, "New wedding", w.name, at, w.list.firstOrNull(), null, w.artist))
+        }
+        return out.sortedByDescending { it.at }.take(50)
+    }
+    private fun unreadNotifs(): Int {
+        val seen = prefs.getLong("notifSeenAt", 0L)
+        return derivedNotifs().count { it.at > seen }
+    }
+    private fun showNotifications() {
+        pushBack(); closeOverlays()
+        val gen = pageGen; showLoading("Loading notifications…")
+        exec.execute {
+            val remote = api.notifications() // graceful: null -> derived below
+            ui.post { if (gen == pageGen) page { l ->
+                backHeader(l, "Notifications", "New albums and singers you follow")
+                val items = derivedNotifs()
+                val seen = prefs.getLong("notifSeenAt", 0L)
+                val mark = tv("Mark all as read", DS.T_TITLE, Color.WHITE, true)
+                mark.setPadding(dp(DS.PAGE), dp(10), dp(DS.PAGE), dp(6)); mark.contentDescription = "Mark all as read"
+                mark.safeClick { prefs.edit().putLong("notifSeenAt", System.currentTimeMillis()).apply()
+                    exec.execute { api.postJson("/api/notifications/read", JSONObject().put("all", true)) }
+                    showNotifications() }
+                l.addView(mark)
+                if (items.isEmpty()) l.addView(emptyState(Icon.BELL, "Nothing new yet",
+                    "New albums and songs from singers you follow will appear here."))
+                val todayStart = java.time.LocalDate.now().atStartOfDay(java.time.ZoneId.systemDefault())
+                    .toInstant().toEpochMilli()
+                var lastGroup = ""
+                items.forEach { n ->
+                    val group = if (n.at >= todayStart) "Today" else "Earlier"
+                    if (group != lastGroup) { lastGroup = group; section(l, group) }
+                    val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
+                    row.gravity = Gravity.CENTER_VERTICAL; row.layoutDirection = View.LAYOUT_DIRECTION_LTR
+                    row.setPadding(dp(DS.PAGE), dp(7), dp(DS.PAGE), dp(7)); row.minimumHeight = dp(68)
+                    row.addView(img(n.song?.coverUrl, DS.THUMB, DS.THUMB, DS.R_THUMB, n.title, Icon.BELL))
+                    val texts = LinearLayout(this); texts.orientation = LinearLayout.VERTICAL
+                    texts.setPadding(dp(12), 0, dp(8), 0)
+                    texts.addView(tv(n.title, DS.T_TITLE, Color.WHITE, n.at > seen, 2))
+                    texts.addView(tv(n.sub, DS.T_SUB, MUT).apply { setPadding(0, dp(3), 0, 0) })
+                    row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+                    if (n.at > seen) { val dot = View(this); dot.background = bg(RED, 5)
+                        dot.layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)); row.addView(dot) }
+                    row.foreground = ripple(); row.contentDescription = "Notification: ${n.title}"
+                    row.safeClick {
+                        when {
+                            n.album != null -> showAlbum(n.album)
+                            n.song != null -> { playSong(visibleSingles(), n.song); openPlayer() }
+                        }
+                    }
+                    l.addView(row)
+                }
+                l.addView(tv("Only singers you follow get new-song alerts. Follow a singer on their page.",
+                    DS.T_SUB, MUT, false, 2).apply { setPadding(dp(DS.PAGE), dp(16), dp(DS.PAGE), 0) })
+                if (remote == null) { /* derived list shown; server list joins when live */ }
+            } }
+        }
+    }
+
+    // ---- Follow ----
+    private fun followRow(l: LinearLayout, a: Artist) {
+        val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(dp(DS.PAGE), dp(12), dp(DS.PAGE), dp(4))
+        val following = followed.contains(a.name)
+        val btn = LinearLayout(this); btn.orientation = LinearLayout.HORIZONTAL; btn.gravity = Gravity.CENTER
+        btn.background = bg(if (following) Color.WHITE else RED, DS.R_PILL)
+        btn.setPadding(dp(20), 0, dp(20), 0)
+        btn.layoutParams = LinearLayout.LayoutParams(-2, dp(46))
+        btn.addView(IconView(this, if (following) Icon.CHECK else Icon.PLUS,
+            if (following) Color.BLACK else Color.WHITE, 19))
+        btn.addView(tv(if (following) "  Following" else "  Follow", 15f,
+            if (following) Color.BLACK else Color.WHITE, true))
+        btn.contentDescription = if (following) "Following ${a.name}" else "Follow ${a.name}"
+        btn.isSelected = following
+        btn.safeClick {
+            if (followed.contains(a.name)) followed.remove(a.name) else followed.add(a.name)
+            saveSet("followed", followed); sync(); currentPage?.invoke()
+        }
+        row.addView(btn)
+        val bell = iconBtn(Icon.BELL, 24, if (following) RED else MUT,
+            desc = if (following) "New music alerts on for ${a.name}" else "New music alerts off for ${a.name}") {
+            if (!followed.contains(a.name)) { followed.add(a.name); saveSet("followed", followed); sync() }
+            toast("New music alerts are on for ${a.name}"); currentPage?.invoke()
+        }
+        row.addView(bell)
+        row.addView(tv(if (following) "New music alerts are on" else "Follow for new music alerts",
+            DS.T_SUB, MUT).apply { setPadding(dp(4), 0, 0, 0) })
+        l.addView(row)
+    }
+
+    // ---- Sleep timer / share clip / ringtone ----
+    private fun sleepLabel(): String = when {
+        sleepEndOfSong -> "End of this song"
+        sleepAtMs > System.currentTimeMillis() ->
+            "${((sleepAtMs - System.currentTimeMillis()) / 60000).coerceAtLeast(1)} minutes left"
+        else -> "Off"
+    }
+    private fun showSleepTimer() = sheet("Sleep timer") { body, close ->
+        body.addView(tv("Music gets quieter, then stops by itself. Now: ${sleepLabel()}",
+            DS.T_SUB, MUT, false, 2).apply { setPadding(0, 0, 0, dp(8)) })
+        listOf(5, 10, 15, 30, 45, 60).forEach { mins ->
+            sheetItem(body, Icon.MOON, if (mins == 60) "1 hour" else "$mins minutes", null, close) {
+                sleepAtMs = System.currentTimeMillis() + mins * 60000L; sleepEndOfSong = false
+                prefs.edit().putLong("sleepAtMs", sleepAtMs).putInt("sleepDefault", mins).apply()
+                toast("Sleep timer: $mins minutes")
+            }
+        }
+        sheetItem(body, Icon.MUSIC, "End of this song", null, close) {
+            sleepEndOfSong = true; sleepAtMs = 0L; toast("Music will stop at the end of this song") }
+        sheetItem(body, Icon.CLOSE, "Turn off timer", null, close) {
+            sleepAtMs = 0L; sleepEndOfSong = false
+            prefs.edit().remove("sleepAtMs").apply(); controller?.volume = 1f; toast("Sleep timer off") }
+    }
+    private fun checkSleepAndClip() {
+        val c = controller ?: return
+        if (sleepAtMs > 0) {
+            val left = sleepAtMs - System.currentTimeMillis()
+            if (left <= 0) { c.pause(); c.volume = 1f; sleepAtMs = 0L
+                prefs.edit().remove("sleepAtMs").apply(); toast("Sleep timer finished") }
+            else if (left < 10000) c.volume = (left / 10000f).coerceIn(0.05f, 1f)
+        }
+        if (clipEndSec > 0 && c.currentPosition >= clipEndSec * 1000L) {
+            if (clipLoop) c.seekTo(maxOf(0L, (clipEndSec - 30) * 1000L))
+            else { c.pause(); clipEndSec = -1; toast("Clip finished — tap Play for the full song") }
+        }
+    }
+    private fun showShareClip(s: Song, ringtone: Boolean = false) {
+        val durSec = ((controller?.duration?.takeIf { it > 0 } ?: (s.duration ?: 240) * 1000) / 1000).toInt().coerceAtLeast(40)
+        var start = ((controller?.currentPosition ?: 0) / 1000).toInt().coerceIn(0, durSec - 10)
+        var len = if (ringtone) 20 else 30
+        sheet(if (ringtone) "Ringtone maker" else "Share clip") { body, close ->
+            body.addView(tv(cleanTitle(s.title) + " • " + s.artist, DS.T_TITLE, Color.WHITE, true))
+            val rangeLabel = tv("", DS.T_SUB, MUT)
+            fun refreshLabel() { rangeLabel.text = "Clip ${fmtMs(start * 1000L)}–${fmtMs((start + len) * 1000L)} ($len seconds)" }
+            rangeLabel.setPadding(0, dp(6), 0, dp(10)); body.addView(rangeLabel); refreshLabel()
+            body.addView(tv("Start", DS.T_SUB, MUT, true))
+            val startBar = SeekBar(this); startBar.max = (durSec - 10).coerceAtLeast(1); startBar.progress = start
+            startBar.contentDescription = "Clip start"
+            startBar.progressTintList = android.content.res.ColorStateList.valueOf(RED)
+            startBar.thumbTintList = android.content.res.ColorStateList.valueOf(RED)
+            startBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, u: Boolean) { start = p; refreshLabel() }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            }); body.addView(startBar)
+            body.addView(tv("Length", DS.T_SUB, MUT, true).apply { setPadding(0, dp(10), 0, 0) })
+            val lenBar = SeekBar(this); lenBar.max = if (ringtone) 30 else 90; lenBar.progress = len
+            lenBar.contentDescription = "Clip length"
+            lenBar.progressTintList = android.content.res.ColorStateList.valueOf(RED)
+            lenBar.thumbTintList = android.content.res.ColorStateList.valueOf(RED)
+            lenBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, u: Boolean) { len = p.coerceAtLeast(5); refreshLabel() }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            }); body.addView(lenBar)
+            val preview = bigButton("Play preview", CHIP, Color.WHITE) {
+                playSong(listOf(s), s)
+                ui.postDelayed({ controller?.seekTo(start * 1000L); clipEndSec = start + len; clipLoop = false }, 600)
+            }
+            preview.contentDescription = "Play preview"; body.addView(preview)
+            if (ringtone) {
+                var fadeIn = true; var fadeOut = true
+                body.addView(tv("Fade in and fade out are on for a smooth ringtone.",
+                    DS.T_SUB, MUT, false, 2).apply { setPadding(0, dp(10), 0, 0) })
+                val save = bigButton("Save as ringtone", RED, Color.WHITE) {
+                    close(); makeRingtone(s, start, start + len)
+                }
+                save.contentDescription = "Save as ringtone"; body.addView(save)
+                sheetItem(body, Icon.SHARE, "Share file", "Send the ringtone file", close) {
+                    makeRingtone(s, start, start + len, shareOnly = true) }
+            } else {
+                val send = bigButton("Share clip link", RED, Color.WHITE) {
+                    val url = "$BASE/?song=" + android.net.Uri.encode(s.id) + "&t=$start&e=${start + len}"
+                    close(); shareText("${cleanTitle(s.title)} — ${s.artist} (clip ${fmtMs(start * 1000L)}–${fmtMs((start + len) * 1000L)})\n$url",
+                        "Share clip")
+                }
+                send.contentDescription = "Share clip link"; body.addView(send)
+                sheetItem(body, Icon.CLOCK, "Copy link", null, close) {
+                    val url = "$BASE/?song=" + android.net.Uri.encode(s.id) + "&t=$start&e=${start + len}"
+                    val cm = getSystemService(android.content.ClipboardManager::class.java)
+                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("YidMusic clip", url))
+                    toast("Clip link copied") }
+            }
+        }
+    }
+    private fun makeRingtone(s: Song, start: Int, end: Int, shareOnly: Boolean = false) {
+        toast("Making ringtone…")
+        exec.execute {
+            try {
+                val src = if (Downloads.has(this, s.id)) Downloads.file(this, s.id) else {
+                    val tmp = File(cacheDir, "ringtone-src-${s.id.hashCode()}.media")
+                    api.client.newCall(Request.Builder().url(s.streamUrl).build()).execute().use { r ->
+                        if (!r.isSuccessful) throw Exception("HTTP ${r.code}")
+                        tmp.outputStream().use { out -> r.body!!.byteStream().copyTo(out) } }
+                    tmp
+                }
+                if (shareOnly) {
+                    val uri = FileProvider.getUriForFile(this, "com.yidmusic.app.files", src)
+                    ui.post {
+                        val i = Intent(Intent.ACTION_SEND).setType("audio/*")
+                            .putExtra(Intent.EXTRA_STREAM, uri)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        try { startActivity(Intent.createChooser(i, "Share ringtone")) }
+                        catch (e: Throwable) { toast("Sharing is not available on this phone.") }
+                    }
+                } else {
+                    val msg = RingtoneMaker.make(this, src, start, end, cleanTitle(s.title), true)
+                    toast(msg)
+                }
+            } catch (e: Throwable) { toast("Could not make the ringtone. Try again.") }
+        }
+    }
+
+    // ---- Car mode ----
+    private fun showCarMode() {
+        val s = currentSong() ?: visibleSongSingles().firstOrNull() ?: run { toast("No songs yet."); return }
+        if (currentSong() == null) playQueue(visibleSongSingles(), 0)
+        val overlay = FrameLayout(this); overlay.setBackgroundColor(BG); overlay.tag = "overlay"
+        overlay.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        overlay.contentDescription = "Car mode"
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val l = LinearLayout(this); l.orientation = LinearLayout.VERTICAL; l.gravity = Gravity.CENTER_HORIZONTAL
+        l.setPadding(dp(24), dp(16), dp(24), dp(24))
+        val top = LinearLayout(this); top.orientation = LinearLayout.HORIZONTAL; top.gravity = Gravity.CENTER_VERTICAL
+        top.addView(tv("Car mode", 20f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
+        val exit = tv("Exit", 16f, Color.WHITE, true); exit.background = bg(CHIP, DS.R_PILL)
+        exit.setPadding(dp(20), dp(10), dp(20), dp(10)); exit.contentDescription = "Exit car mode"
+        exit.safeClick { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); root.removeView(overlay) }
+        top.addView(exit); l.addView(top, LinearLayout.LayoutParams(-1, -2))
+        l.addView(tv("Set up before driving.", DS.T_SUB, MUT).apply { setPadding(0, dp(6), 0, dp(14)) })
+        val artSize = minOf(screenDp() - 96, 320)
+        val art = img(s.coverUrl, artSize, artSize, 16, s.title)
+        art.layoutParams = LinearLayout.LayoutParams(dp(artSize), dp(artSize))
+        l.addView(art)
+        l.addView(tv(cleanTitle(s.title), 24f, Color.WHITE, true, 2).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(20), 0, 0) })
+        l.addView(tv(s.artist, 17f, MUT).apply { gravity = Gravity.CENTER; setPadding(0, dp(6), 0, 0) })
+        val controls = LinearLayout(this); controls.orientation = LinearLayout.HORIZONTAL
+        controls.gravity = Gravity.CENTER; controls.setPadding(0, dp(26), 0, dp(10))
+        fun big(icon: Icon, desc: String, primary: Boolean = false, click: () -> Unit): FrameLayout {
+            val b = FrameLayout(this); b.background = bg(if (primary) Color.WHITE else CHIP, 44)
+            b.layoutParams = LinearLayout.LayoutParams(dp(if (primary) 96 else 80), dp(if (primary) 96 else 80))
+                .apply { leftMargin = dp(10); rightMargin = dp(10) }
+            b.addView(IconView(this, icon, if (primary) Color.BLACK else Color.WHITE, if (primary) 44 else 36),
+                FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+            b.contentDescription = desc; b.safeClick { click() }; return b
+        }
+        controls.addView(big(Icon.PREV, "Previous song") { controller?.seekToPreviousMediaItem() })
+        controls.addView(big(if (controller?.isPlaying == true) Icon.PAUSE else Icon.PLAY,
+            if (controller?.isPlaying == true) "Pause" else "Play", true) {
+            if (controller?.isPlaying == true) controller?.pause() else controller?.play()
+            ui.postDelayed({ root.removeView(overlay); showCarMode() }, 250) })
+        controls.addView(big(Icon.NEXT, "Next song") { controller?.seekToNextMediaItem() })
+        l.addView(controls)
+        val row2 = LinearLayout(this); row2.orientation = LinearLayout.HORIZONTAL; row2.gravity = Gravity.CENTER
+        fun small(icon: Icon, label: String, click: () -> Unit) {
+            val b = LinearLayout(this); b.orientation = LinearLayout.VERTICAL; b.gravity = Gravity.CENTER_HORIZONTAL
+            b.setPadding(dp(14), dp(10), dp(14), dp(10))
+            b.addView(IconView(this, icon, Color.WHITE, 28))
+            b.addView(tv(label, DS.T_SUB, Color.WHITE, true).apply { gravity = Gravity.CENTER; setPadding(0, dp(6), 0, 0) })
+            b.contentDescription = label; b.safeClick { click() }; row2.addView(b)
+        }
+        small(Icon.HEART, "Like") { liked.add(s.id); sync(); toast("Liked") }
+        small(Icon.RADIO, "Radio") { root.removeView(overlay); startRadio(s) }
+        small(Icon.MIC, "Voice search") { root.removeView(overlay); voiceSearch { q -> showSearchWith(q) } }
+        small(Icon.LIST, "Playlists") { root.removeView(overlay); showTab("library") }
+        l.addView(row2)
+        overlay.addView(l, FrameLayout.LayoutParams(-1, -1))
+        root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    // ---- Voice search ----
+    private fun voiceSearch(done: (String) -> Unit) {
+        voiceCallback = done
+        try {
+            val i = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_PROMPT, "Say a song or singer")
+            @Suppress("DEPRECATION") startActivityForResult(i, 4711)
+        } catch (e: Throwable) { toast("Voice search is not available on this phone.") }
+    }
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 4711) {
+            val text = data?.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull().orEmpty()
+            if (text.isNotBlank()) voiceCallback?.invoke(text) else toast("Did not hear that. Try again.")
+            voiceCallback = null
+        }
+    }
+    private fun showSearchWith(q: String) { showSearch(); ui.postDelayed({
+        val input = findSearchInput(root); input?.setText(q); input?.setSelection(q.length)
+    }, 350) }
+    private fun findSearchInput(v: View): EditText? {
+        if (v is EditText && v.contentDescription?.toString()?.startsWith("Search songs") == true) return v
+        if (v is ViewGroup) for (i in 0 until v.childCount) findSearchInput(v.getChildAt(i))?.let { return it }
+        return null
+    }
+
+    // ---- Kids mode ----
+    private fun showKidsHome() { page { l ->
+        val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
+        row.setPadding(dp(DS.PAGE), dp(10), dp(DS.PAGE), dp(4))
+        row.addView(tv("Kids", 26f, Color.WHITE, true), LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(iconBtn(Icon.LOCK, 24, desc = "Parent PIN to exit Kids mode") { exitKids() })
+        l.addView(row)
+        l.addView(tv("Sing along", DS.T_SUB, MUT).apply { setPadding(dp(DS.PAGE), 0, dp(DS.PAGE), dp(8)) })
+        chipsRow(l, listOf("Songs", "Sing along", "Stories", "Weddings"), "Songs") { showKidsHome() }
+        val songs = visibleSongSingles()
+        if (songs.isEmpty()) {
+            l.addView(emptyState(Icon.SMILE, "No kids songs yet",
+                "Kids songs will appear here when they are marked for kids."))
+            val exit = bigButton("Exit Kids mode", CHIP, Color.WHITE) { exitKids() }
+            exit.layoutParams = LinearLayout.LayoutParams(-1, dp(50)).apply {
+                setMargins(dp(DS.PAGE), dp(8), dp(DS.PAGE), 0) }
+            exit.contentDescription = "Exit Kids mode"; l.addView(exit)
+        } else {
+            section(l, "Play again")
+            shelf(l, songs.take(12).map { songCard(it) })
+            section(l, "Songs")
+            songs.take(30).forEach { l.addView(songRow(it, songs)) }
+        }
+    } }
+    private fun setKidsMode(on: Boolean) {
+        if (on) { setPrefBool("kidsMode", true); toast("Kids mode on"); showTab("home") }
+        else exitKids()
+    }
+    private fun exitKids() {
+        val pinHash = prefs.getString("parentPinHash", null)
+        if (pinHash == null) {
+            setPrefBool("kidsMode", false)
+            if (profiles.firstOrNull { it.id == currentProfileId }?.kind == "kid") switchProfile("main", force = true)
+            toast("Kids mode off"); showTab("home"); return
+        }
+        textDialog("Parent PIN", "Enter parent PIN", numeric = true, okLabel = "Exit Kids mode") { pin ->
+            if (sha256(pin) == pinHash) {
+                setPrefBool("kidsMode", false)
+                if (profiles.firstOrNull { it.id == currentProfileId }?.kind == "kid") switchProfile("main", force = true)
+                toast("Kids mode off"); showTab("home")
+            } else toast("Wrong PIN. Try again.")
+        }
+    }
+    private fun setParentPin() {
+        textDialog("Parent PIN to exit", "New 4-digit PIN", numeric = true) { pin ->
+            if (pin.length < 4) { toast("Use at least 4 numbers."); return@textDialog }
+            prefs.edit().putString("parentPinHash", sha256(pin)).apply()
+            toast("Parent PIN saved"); currentPage?.invoke()
+        }
+    }
+
+    // ---- Family profiles / year stats / smart downloads / EQ / premium ----
+    private fun profileSnapshot(): JSONObject = JSONObject()
+        .put("liked", JSONArray(liked)).put("disliked", JSONArray(disliked))
+        .put("saved", JSONArray(saved)).put("followed", JSONArray(followed))
+        .put("history", JSONArray(history.take(200)))
+        .put("playlists", JSONArray().also { a -> playlists.forEach { a.put(it.toJson()) } })
+    private fun applySnapshot(o: JSONObject?) {
+        if (o == null) { liked = mutableSetOf(); disliked = mutableSetOf(); saved = mutableSetOf()
+            followed = mutableSetOf(); history = mutableListOf(); playlists = mutableListOf(); return }
+        fun arr(k: String) = o.optJSONArray(k)?.let { a -> (0 until a.length()).map { a.optString(it) }.toMutableSet() }
+        liked = arr("liked") ?: mutableSetOf(); disliked = arr("disliked") ?: mutableSetOf()
+        saved = arr("saved") ?: mutableSetOf(); followed = arr("followed") ?: mutableSetOf()
+        history = (arr("history") ?: mutableSetOf()).toMutableList()
+        playlists = mutableListOf()
+        o.optJSONArray("playlists")?.let { a -> for (i in 0 until a.length()) playlists.add(Playlist.fromJson(a.getJSONObject(i))) }
+    }
+    private fun switchProfile(id: String, force: Boolean = false) {
+        val target = profiles.firstOrNull { it.id == id } ?: return
+        val leavingKid = profiles.firstOrNull { it.id == currentProfileId }?.kind == "kid" && target.kind != "kid"
+        val pinHash = prefs.getString("parentPinHash", null)
+        if (leavingKid && pinHash != null && !force) {
+            textDialog("Parent PIN", "Enter parent PIN", numeric = true, okLabel = "Switch") { pin ->
+                if (sha256(pin) == pinHash) switchProfile(id, force = true) else toast("Wrong PIN. Try again.") }
+            return
+        }
+        prefs.edit().putString("profileData_$currentProfileId", profileSnapshot().toString()).apply()
+        currentProfileId = id; saveProfiles()
+        val snap = prefs.getString("profileData_$id", null)
+        applySnapshot(snap?.let { try { JSONObject(it) } catch (e: Throwable) { null } })
+        savePlaylists(); saveSet("followed", followed); sync()
+        toast("Now using ${target.name}")
+        showTab("home")
+    }
+    private fun showFamily() { pushBack(); closeOverlays(); page { l ->
+        backHeader(l, "Family profiles", "Everyone gets their own liked music and playlists")
+        profiles.forEach { p ->
+            val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(dp(DS.PAGE), dp(10), dp(DS.PAGE), dp(10)); row.minimumHeight = dp(72)
+            val av = FrameLayout(this); av.background = bg(if (p.kind == "kid") RED else Color.parseColor("#7B61FF"), 28)
+            av.layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
+            av.addView(IconView(this, if (p.kind == "kid") Icon.SMILE else Icon.PERSON, Color.WHITE, 28),
+                FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+            row.addView(av)
+            val texts = LinearLayout(this); texts.orientation = LinearLayout.VERTICAL; texts.setPadding(dp(14), 0, dp(8), 0)
+            texts.addView(tv(p.name + if (p.id == currentProfileId) " • Using now" else "", DS.T_TITLE, Color.WHITE, p.id == currentProfileId))
+            texts.addView(tv(if (p.kind == "kid") "Kids profile • Kids mode" else "Parent profile",
+                DS.T_SUB, MUT).apply { setPadding(0, dp(3), 0, 0) })
+            row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+            if (p.id != currentProfileId) row.addView(tv("Switch", DS.T_BODY, Color.WHITE, true).apply {
+                background = bg(CHIP, DS.R_PILL); setPadding(dp(16), dp(9), dp(16), dp(9)) })
+            row.foreground = ripple(); row.contentDescription = "Profile: ${p.name}"
+            row.safeClick { if (p.id != currentProfileId) switchProfile(p.id) }
+            l.addView(row)
+        }
+        val add = bigButton("Add family profile", Color.WHITE, Color.BLACK) {
+            if (profiles.size >= 6) { toast("Up to 6 profiles."); return@bigButton }
+            sheet("Add family profile") { body, close ->
+                sheetItem(body, Icon.PERSON, "Parent profile", "Full music", close) {
+                    textDialog("Parent profile", "Name") { n -> if (n.isNotBlank()) {
+                        profiles.add(Profile("pf" + System.currentTimeMillis().toString(36), n, "parent"))
+                        saveProfiles(); showFamily() } } }
+                sheetItem(body, Icon.SMILE, "Kids profile", "Kids songs only, parent PIN to exit", close) {
+                    textDialog("Kids profile", "Child's name") { n -> if (n.isNotBlank()) {
+                        profiles.add(Profile("pf" + System.currentTimeMillis().toString(36), n, "kid"))
+                        saveProfiles(); showFamily() } } }
+            }
+        }
+        add.layoutParams = LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(dp(DS.PAGE), dp(16), dp(DS.PAGE), 0) }
+        add.contentDescription = "Add family profile"; l.addView(add)
+        l.addView(tv("One account for the family. Each profile keeps its own liked music, playlists, followed singers and history on this phone.",
+            DS.T_SUB, MUT, false, 3).apply { setPadding(dp(DS.PAGE), dp(16), dp(DS.PAGE), 0) })
+    } }
+    private fun recordStats() {
+        val now = System.currentTimeMillis()
+        val s = currentSong(); val playing = controller?.isPlaying == true
+        if (s != null && playing && statsLastTick > 0) {
+            val delta = ((now - statsLastTick) / 1000).coerceIn(0, 5)
+            if (delta > 0 && !prefBool("pauseHistory", false)) {
+                try {
+                    val o = JSONObject(prefs.getString("stats", "{}") ?: "{}")
+                    val songs = o.optJSONObject("songs") ?: JSONObject().also { o.put("songs", it) }
+                    val e = songs.optJSONObject(s.id) ?: JSONObject().also { songs.put(s.id, it) }
+                    e.put("s", e.optLong("s") + delta)
+                    val month = java.time.LocalDate.now().toString().take(7)
+                    val m = e.optJSONObject("m") ?: JSONObject().also { e.put("m", it) }
+                    m.put(month, m.optLong(month) + delta)
+                    if (e.optLong("s") >= 30 && e.optInt("counted") == 0) {
+                        e.put("p", e.optInt("p") + 1); e.put("counted", 1) }
+                    o.put("totalSec", o.optLong("totalSec") + delta)
+                    if (now - statsSaveAt > 10000) { statsSaveAt = now
+                        prefs.edit().putString("stats", o.toString()).apply() }
+                } catch (e: Throwable) {}
+            }
+        }
+        statsLastTick = now
+    }
+    private fun showYear() { pushBack(); closeOverlays(); page { l ->
+        val year = java.time.LocalDate.now().year
+        backHeader(l, "Your year in music", "$year")
+        val o = try { JSONObject(prefs.getString("stats", "{}") ?: "{}") } catch (e: Throwable) { JSONObject() }
+        val totalMin = o.optLong("totalSec") / 60
+        val counts = playCounts()
+        val topSongs = counts.entries.sortedByDescending { it.value }
+            .mapNotNull { Catalog.byId[it.key] }.take(10)
+        val topArtist = topSongs.groupBy { it.artist }.maxByOrNull { it.value.size }?.key
+        fun statRow(cards: List<Pair<String, String>>) {
+            val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
+            row.setPadding(dp(DS.PAGE), dp(6), dp(DS.PAGE), dp(6))
+            cards.forEach { (v, label) ->
+                val card = LinearLayout(this); card.orientation = LinearLayout.VERTICAL
+                card.background = bg(CARD, 14); card.setPadding(dp(16), dp(14), dp(16), dp(14))
+                card.layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { rightMargin = dp(10) }
+                card.addView(tv(v, 24f, Color.WHITE, true))
+                card.addView(tv(label, DS.T_SUB, MUT).apply { setPadding(0, dp(4), 0, 0) })
+                row.addView(card)
+            }
+            l.addView(row)
+        }
+        statRow(listOf("$totalMin" to "Minutes listened", "${counts.values.sum()}" to "Songs played"))
+        statRow(listOf("${liked.size}" to "Liked songs", "${followed.size}" to "Singers followed"))
+        if (topArtist != null) { section(l, "Top artist"); l.addView(tv(topArtist, 20f, Color.WHITE, true)
+            .apply { setPadding(dp(DS.PAGE), 0, dp(DS.PAGE), 0) }) }
+        section(l, "Top songs")
+        if (topSongs.isEmpty()) l.addView(tv("Listen to music and your year will grow here.",
+            DS.T_SUB, MUT).apply { setPadding(dp(DS.PAGE), 0, dp(DS.PAGE), 0) })
+        topSongs.forEachIndexed { i, s -> l.addView(songRow(s, topSongs, "#${i + 1} • ${counts[s.id] ?: 0} plays")) }
+        section(l, "Listening by month")
+        val months = LongArray(12)
+        try {
+            val songs = o.optJSONObject("songs") ?: JSONObject()
+            val keys = songs.keys()
+            while (keys.hasNext()) { val m = songs.optJSONObject(keys.next())?.optJSONObject("m") ?: continue
+                val mk = m.keys(); while (mk.hasNext()) { val k = mk.next()
+                    val mi = k.takeLast(2).toIntOrNull()?.minus(1) ?: continue
+                    if (k.startsWith(year.toString()) && mi in 0..11) months[mi] += m.optLong(k) } }
+        } catch (e: Throwable) {}
+        val maxM = months.max().coerceAtLeast(1)
+        val names = listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+        months.forEachIndexed { i, sec ->
+            val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(dp(DS.PAGE), dp(4), dp(DS.PAGE), dp(4))
+            row.addView(tv(names[i], DS.T_SUB, MUT).apply { layoutParams = LinearLayout.LayoutParams(dp(40), -2) })
+            val track = FrameLayout(this); track.background = bg(DS.SURFACE2, 6)
+            track.layoutParams = LinearLayout.LayoutParams(0, dp(14), 1f)
+            val fill = View(this); fill.background = bg(RED, 6)
+            fill.layoutParams = FrameLayout.LayoutParams(
+                maxOf(dp(4), ((screenDp() - 140) * sec / maxM).toInt().let { dp(it) }), -1)
+            track.addView(fill); row.addView(track)
+            row.addView(tv("${sec / 60}m", DS.T_SUB, MUT).apply {
+                setPadding(dp(10), 0, 0, 0); layoutParams = LinearLayout.LayoutParams(dp(52), -2) })
+            l.addView(row)
+        }
+        val share = bigButton("Share my year", Color.WHITE, Color.BLACK) {
+            shareText("My $year in music on YidMusic: $totalMin minutes, ${counts.values.sum()} songs" +
+                (topArtist?.let { ", top artist $it" } ?: ""), "Share my year") }
+        share.layoutParams = LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(dp(DS.PAGE), dp(18), dp(DS.PAGE), 0) }
+        share.contentDescription = "Share my year"; l.addView(share)
+    } }
+    private fun showSmartDownloads() { pushBack(); closeOverlays(); page { l ->
+        backHeader(l, "Smart downloads", "Music ready without internet, by itself")
+        settingsCard(l) { card ->
+            toggleRow(card, Icon.DOWNLOAD, "Smart downloads", "Download by itself in the background",
+                "smartDl", false) { SmartDownloads.schedule(this) }
+            cardDivider(card)
+            toggleRow(card, Icon.HEART, "Liked music", "Keep liked songs on this phone", "smartDlLiked", true)
+            cardDivider(card)
+            toggleRow(card, Icon.CLOCK, "Recently played", "Keep recent songs ready", "smartDlRecent", true)
+            cardDivider(card)
+            toggleRow(card, Icon.BELL, "Followed singers", "New songs from singers you follow", "smartDlFollowed", true)
+            cardDivider(card)
+            toggleRow(card, Icon.REFRESH, "Wi-Fi only", "Never use mobile data for downloads", "smartDlWifi", true) {
+                SmartDownloads.schedule(this) }
+            cardDivider(card)
+            toggleRow(card, Icon.PLAY, "Charging only", "Download only while charging", "smartDlCharging", false) {
+                SmartDownloads.schedule(this) }
+        }
+        val used = Downloads.size(this); val capMb = prefs.getLong("smartDlCapMb", 2048)
+        section(l, "Storage")
+        l.addView(tv("${fmtBytes(used)} of ${fmtBytes(capMb * 1024 * 1024)} used by downloads",
+            DS.T_BODY, MUT).apply { setPadding(dp(DS.PAGE), 0, dp(DS.PAGE), dp(8)) })
+        val track = FrameLayout(this); track.background = bg(DS.SURFACE2, 6)
+        track.layoutParams = LinearLayout.LayoutParams(-1, dp(10)).apply {
+            setMargins(dp(DS.PAGE), 0, dp(DS.PAGE), dp(8)) }
+        val fill = View(this); fill.background = bg(RED, 6)
+        val frac = if (capMb > 0) used.toFloat() / (capMb * 1024 * 1024) else 0f
+        fill.layoutParams = FrameLayout.LayoutParams(dp(((screenDp() - 32) * frac.coerceIn(0f, 1f)).toInt()), -1)
+        track.addView(fill); l.addView(track)
+        settingsCard(l) { card ->
+            settingsRow(card, Icon.DOWNLOAD, "Storage limit", "${fmtBytes(capMb * 1024 * 1024)} for smart downloads") {
+                sheet("Storage limit") { body, close ->
+                    listOf(512L, 1024L, 2048L, 5120L).forEach { mb ->
+                        sheetItem(body, Icon.DOWNLOAD, fmtBytes(mb * 1024 * 1024), null, close) {
+                            prefs.edit().putLong("smartDlCapMb", mb).apply(); showSmartDownloads() } }
+                } }
+            cardDivider(card)
+            settingsRow(card, Icon.PLAY, "Download now", "Run smart downloads once, now") {
+                toast("Downloading…")
+                exec.execute { val n = SmartDownloads.runOnce(this)
+                    ui.post { toast(if (n > 0) "Downloaded $n songs" else "Nothing new to download")
+                        downloaded = setOf("downloaded"); currentPage?.invoke() } } }
+            cardDivider(card)
+            settingsRow(card, Icon.CLOSE, "Remove played downloads", "Only auto downloads — yours stay", danger = true) {
+                val auto = setOf("autoDownloaded")
+                auto.forEach { Downloads.delete(this, it); downloaded.remove(it) }
+                saveSet("autoDownloaded", emptySet()); sync(); toast("Auto downloads removed")
+                currentPage?.invoke() }
+        }
+        if (playlists.isNotEmpty()) {
+            section(l, "Playlists to keep downloaded")
+            settingsCard(l) { card ->
+                playlists.forEachIndexed { i, p ->
+                    if (i > 0) cardDivider(card)
+                    toggleRow(card, Icon.LIST, p.name, "${playlistSongs(p).size} songs", "smartDlPl_" + p.id, false)
+                }
+            }
+        }
+    } }
+    private fun showEqualizer() { pushBack(); closeOverlays(); page { l ->
+        backHeader(l, "Equalizer", "Sound for this phone's speakers")
+        settingsCard(l) { card ->
+            toggleRow(card, Icon.SLIDERS, "Equalizer on", "Use the settings below", "eqOn", false) { applyEq() }
+            cardDivider(card)
+            toggleRow(card, Icon.MUSIC, "Bass boost", "Deeper bass", "eqBassBoost", false) { applyEq() }
+            cardDivider(card)
+            toggleRow(card, Icon.RADIO, "Surround sound", "Wider sound", "eqSurround", false) { applyEq() }
+        }
+        section(l, "Presets")
+        val presets = mapOf("Flat" to listOf(0, 0, 0, 0, 0), "Bass" to listOf(70, 45, 0, 0, 10),
+            "Vocal" to listOf(-10, 10, 60, 45, 10), "Wedding" to listOf(55, 35, 15, 25, 40),
+            "Treble" to listOf(0, 0, 10, 45, 70))
+        chipsRow(l, presets.keys.toList(), prefs.getString("eqPreset", "Flat") ?: "Flat") { name ->
+            prefs.edit().putString("eqPreset", name).apply()
+            presets[name]?.forEachIndexed { i, v -> prefs.edit().putInt("eqBand$i", v).apply() }
+            setPrefBool("eqOn", true); applyEq(); showEqualizer()
+        }
+        val labels = listOf("60 Hz", "230 Hz", "910 Hz", "3.6 kHz", "14 kHz")
+        labels.forEachIndexed { i, label ->
+            val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(dp(DS.PAGE), dp(8), dp(DS.PAGE), dp(8))
+            row.addView(tv(label, DS.T_SUB, MUT).apply { layoutParams = LinearLayout.LayoutParams(dp(64), -2) })
+            val bar = SeekBar(this); bar.max = 200; bar.progress = prefs.getInt("eqBand$i", 0) + 100
+            bar.contentDescription = "Equalizer band $label"
+            bar.progressTintList = android.content.res.ColorStateList.valueOf(RED)
+            bar.thumbTintList = android.content.res.ColorStateList.valueOf(RED)
+            bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, u: Boolean) {
+                    prefs.edit().putInt("eqBand$i", p - 100).apply(); if (u) applyEq() }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+            row.addView(bar, LinearLayout.LayoutParams(0, -2, 1f)); l.addView(row)
+        }
+        val reset = bigButton("Reset equalizer", CHIP, Color.WHITE) {
+            for (i in 0 until 5) prefs.edit().putInt("eqBand$i", 0).apply()
+            prefs.edit().putString("eqPreset", "Flat").apply(); applyEq(); showEqualizer() }
+        reset.layoutParams = LinearLayout.LayoutParams(-1, dp(50)).apply { setMargins(dp(DS.PAGE), dp(16), dp(DS.PAGE), 0) }
+        reset.contentDescription = "Reset equalizer"; l.addView(reset)
+    } }
+    private fun applyEq() {
+        val session = (controller as? ExoPlayer)?.audioSessionId ?: localPlayer?.audioSessionId ?: 0
+        Eq.apply(this, session)
+    }
+    private fun showPremium() { pushBack(); closeOverlays(); page { l ->
+        backHeader(l, "Premium")
+        val hero = LinearLayout(this); hero.orientation = LinearLayout.VERTICAL; hero.gravity = Gravity.CENTER_HORIZONTAL
+        hero.setPadding(dp(32), dp(36), dp(32), dp(20))
+        val circle = FrameLayout(this); circle.background = bg(DS.SURFACE, 44)
+        circle.layoutParams = LinearLayout.LayoutParams(dp(88), dp(88))
+        circle.addView(IconView(this, Icon.CROWN, RED, 42), FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        hero.addView(circle)
+        hero.addView(tv("Premium is coming later", 22f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(20), 0, 0) })
+        hero.addView(tv("Not available yet. Nothing to pay now, and nothing changes in your app today.",
+            DS.T_BODY, MUT, false, 3).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, 0) })
+        l.addView(hero)
+        settingsCard(l) { card ->
+            toggleRow(card, Icon.BELL, "Notify me later", "Tell me when Premium is ready", "premiumNotify", false)
+        }
+    } }
+
+    // ---- Comments & likes ----
+    private fun localComments(songId: String): MutableList<JSONObject> {
+        val out = mutableListOf<JSONObject>()
+        try {
+            val a = JSONArray(prefs.getString("comments_$songId", "[]") ?: "[]")
+            for (i in 0 until a.length()) out.add(a.getJSONObject(i))
+        } catch (e: Throwable) {}
+        return out
+    }
+    private fun showComments(s: Song) {
+        pushBack(); closeOverlays()
+        val gen = pageGen; showLoading("Loading comments…")
+        exec.execute {
+            val remote = api.comments(s.id)
+            val remoteItems = mutableListOf<JSONObject>()
+            var likeCount: Int? = null
+            if (remote != null) {
+                likeCount = remote.optInt("likes", -1).takeIf { it >= 0 }
+                val a = remote.optJSONArray("items") ?: remote.optJSONArray("comments")
+                if (a != null) for (i in 0 until a.length()) a.optJSONObject(i)?.let { remoteItems.add(it) }
+            }
+            val items = (remoteItems + localComments(s.id)).distinctBy {
+                it.optString("text") + it.optLong("at") }.sortedByDescending { it.optLong("at") }
+            ui.post { if (gen == pageGen) page { l ->
+                backHeader(l, "Comments", cleanTitle(s.title) + " • " + s.artist)
+                val head = LinearLayout(this); head.orientation = LinearLayout.HORIZONTAL
+                head.gravity = Gravity.CENTER_VERTICAL; head.setPadding(dp(DS.PAGE), dp(8), dp(DS.PAGE), dp(8))
+                head.addView(img(s.coverUrl, 64, 64, DS.R_THUMB, s.title))
+                val ht = LinearLayout(this); ht.orientation = LinearLayout.VERTICAL; ht.setPadding(dp(14), 0, 0, 0)
+                ht.addView(tv(cleanTitle(s.title), DS.T_TITLE, Color.WHITE, true, 2))
+                ht.addView(tv(s.artist + (likeCount?.let { " • $it likes" } ?: "") +
+                    " • ${items.size} comments", DS.T_SUB, MUT).apply { setPadding(0, dp(3), 0, 0) })
+                head.addView(ht, LinearLayout.LayoutParams(0, -2, 1f)); l.addView(head)
+                val actions = LinearLayout(this); actions.orientation = LinearLayout.HORIZONTAL
+                actions.setPadding(dp(DS.PAGE), dp(6), dp(DS.PAGE), dp(10))
+                fun act(icon: Icon, label: String, active: Boolean, click: () -> Unit) {
+                    val b = LinearLayout(this); b.orientation = LinearLayout.HORIZONTAL; b.gravity = Gravity.CENTER
+                    b.background = bg(if (active) Color.WHITE else CHIP, DS.R_PILL)
+                    b.setPadding(dp(16), 0, dp(16), 0)
+                    b.layoutParams = LinearLayout.LayoutParams(-2, dp(44)).apply { rightMargin = dp(8) }
+                    b.addView(IconView(this, icon, if (active) Color.BLACK else Color.WHITE, 19))
+                    b.addView(tv("  $label", DS.T_BODY, if (active) Color.BLACK else Color.WHITE, true))
+                    b.contentDescription = label; b.isSelected = active; b.safeClick { click() }; actions.addView(b)
+                }
+                act(if (liked.contains(s.id)) Icon.HEART_FILL else Icon.HEART,
+                    if (liked.contains(s.id)) "Liked" else "Like", liked.contains(s.id)) {
+                    if (liked.contains(s.id)) liked.remove(s.id) else liked.add(s.id); sync(); showComments(s) }
+                act(Icon.SHARE, "Share", false) {
+                    shareText("${cleanTitle(s.title)} — ${s.artist}\n$BASE/?song=" + android.net.Uri.encode(s.id), "Share song") }
+                l.addView(actions)
+                if (items.isEmpty()) l.addView(emptyState(Icon.CHAT, "No comments yet",
+                    "Be the first to say something about this song."))
+                val commentLikes = setOf("commentLikes")
+                items.forEach { o ->
+                    val key = s.id + ":" + o.optLong("at") + ":" + o.optString("text").hashCode()
+                    val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
+                    row.setPadding(dp(DS.PAGE), dp(10), dp(DS.PAGE), dp(10))
+                    val av = FrameLayout(this); av.background = bg(Color.parseColor("#7B61FF"), 20)
+                    av.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+                    av.addView(tv((o.strOr("name", "Listener").firstOrNull() ?: 'L').uppercase(),
+                        15f, Color.WHITE, true).apply { gravity = Gravity.CENTER },
+                        FrameLayout.LayoutParams(-1, -1))
+                    row.addView(av)
+                    val texts = LinearLayout(this); texts.orientation = LinearLayout.VERTICAL
+                    texts.setPadding(dp(12), 0, dp(8), 0)
+                    val whenTxt = if (o.optLong("at") > 0)
+                        java.text.SimpleDateFormat("MMM d", java.util.Locale.US).format(java.util.Date(o.optLong("at"))) else ""
+                    texts.addView(tv(o.strOr("name", "Listener") + if (whenTxt.isNotBlank()) " • $whenTxt" else "",
+                        DS.T_SUB, MUT, true))
+                    texts.addView(tv(o.optString("text"), DS.T_BODY, Color.WHITE, false, 6)
+                        .apply { setPadding(0, dp(4), 0, 0) })
+                    row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+                    val likeBtn = iconBtn(if (commentLikes.contains(key)) Icon.HEART_FILL else Icon.HEART, 20,
+                        if (commentLikes.contains(key)) RED else MUT, desc = "Like comment") {
+                        val set = setOf("commentLikes")
+                        if (set.contains(key)) set.remove(key) else set.add(key)
+                        saveSet("commentLikes", set); showComments(s) }
+                    row.addView(likeBtn)
+                    l.addView(row)
+                }
+                val inputRow = LinearLayout(this); inputRow.orientation = LinearLayout.HORIZONTAL
+                inputRow.gravity = Gravity.CENTER_VERTICAL
+                inputRow.setPadding(dp(DS.PAGE), dp(14), dp(DS.PAGE), dp(8))
+                val input = EditText(this); input.hint = "Add a comment…"
+                input.contentDescription = "Add a comment"; input.setHintTextColor(DS.FAINT)
+                input.setTextColor(Color.WHITE); input.textSize = 15f
+                input.background = bg(CARD, DS.R_PILL); input.setPadding(dp(18), dp(12), dp(18), dp(12))
+                inputRow.addView(input, LinearLayout.LayoutParams(0, -2, 1f))
+                val send = iconBtn(Icon.SHARE, 22, desc = "Send comment") {
+                    val text = input.text.toString().trim()
+                    if (text.length < 2) { toast("Write a little more first."); return@iconBtn }
+                    val entry = JSONObject().put("name", user?.name ?: "Listener")
+                        .put("text", text).put("at", System.currentTimeMillis())
+                    val local = localComments(s.id); local.add(0, entry)
+                    val a = JSONArray(); local.take(100).forEach { a.put(it) }
+                    prefs.edit().putString("comments_" + s.id, a.toString()).apply()
+                    exec.execute { api.postComment(s.id, text) }
+                    toast("Comment posted"); showComments(s)
+                }
+                inputRow.addView(send); l.addView(inputRow)
+            } }
+        }
+    }
+
+    // ---- Wedding planner ----
+    private val weddingParts = listOf("Kabbalas Panim", "Chuppah", "First Dance", "Meal", "Second Dance", "Bentching")
+    private fun weddingPartIds(part: Int): MutableList<String> =
+        (prefs.getString("weddingPart$part", "") ?: "").split(",").filter { it.isNotBlank() }.toMutableList()
+    private fun saveWeddingPart(part: Int, ids: List<String>) =
+        prefs.edit().putString("weddingPart$part", ids.joinToString(",")).apply()
+    private fun addToWeddingPart(part: Int, s: Song) {
+        val ids = weddingPartIds(part); if (!ids.contains(s.id)) ids.add(s.id); saveWeddingPart(part, ids)
+    }
+    private fun showWeddingPlanner() { pushBack(); closeOverlays(); page { l ->
+        val ready = weddingParts.indices.count { weddingPartIds(it).isNotEmpty() }
+        backHeader(l, "Wedding planner", "$ready of 6 parts ready")
+        val all = weddingParts.indices.flatMap { weddingPartIds(it) }.mapNotNull { Catalog.byId[it] }
+        playShuffleRow(l, all)
+        val share = tv("Share with band", DS.T_TITLE, Color.WHITE, true)
+        share.setPadding(dp(DS.PAGE), dp(8), dp(DS.PAGE), dp(8)); share.contentDescription = "Share with band"
+        share.safeClick {
+            val text = buildString {
+                append("Wedding music plan\n")
+                weddingParts.forEachIndexed { i, name ->
+                    append("\n${i + 1}. $name\n")
+                    weddingPartIds(i).mapNotNull { Catalog.byId[it] }.forEach { s ->
+                        append("• ${cleanTitle(s.title)} — ${s.artist}\n") }
+                }
+            }
+            shareText(text, "Wedding planner")
+        }
+        l.addView(share)
+        weddingParts.forEachIndexed { i, name ->
+            val songs = weddingPartIds(i).mapNotNull { Catalog.byId[it] }
+            val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
+            row.layoutDirection = View.LAYOUT_DIRECTION_LTR
+            row.setPadding(dp(DS.PAGE), dp(9), dp(DS.PAGE), dp(9)); row.minimumHeight = dp(72)
+            row.addView(fourCover(songs, 56, name))
+            val texts = LinearLayout(this); texts.orientation = LinearLayout.VERTICAL; texts.setPadding(dp(14), 0, dp(8), 0)
+            texts.addView(tv("${i + 1}. $name", DS.T_TITLE, Color.WHITE, true))
+            texts.addView(tv(if (songs.isEmpty()) "Add songs" else "${songs.size} songs • Ready",
+                DS.T_SUB, if (songs.isEmpty()) MUT else RED).apply { setPadding(0, dp(3), 0, 0) })
+            row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(IconView(this, Icon.CHEVRON_RIGHT, MUT, 22))
+            row.foreground = ripple(); row.contentDescription = "Wedding part: $name"
+            row.safeClick { showWeddingPart(i) }; l.addView(row)
+        }
+    } }
+    private fun showWeddingPart(part: Int) { pushBack(); closeOverlays(); page { l ->
+        val name = weddingParts[part]
+        val songs = weddingPartIds(part).mapNotNull { Catalog.byId[it] }
+        backHeader(l, name, "Part ${part + 1} of 6 • Playlist for this part only")
+        val hero = fourCover(songs, minOf(screenDp() - DS.PAGE * 2, 300), name)
+        hero.layoutParams = LinearLayout.LayoutParams(dp(minOf(screenDp() - DS.PAGE * 2, 300)),
+            dp(minOf(screenDp() - DS.PAGE * 2, 300))).apply {
+            gravity = Gravity.CENTER_HORIZONTAL; setMargins(dp(DS.PAGE), dp(8), dp(DS.PAGE), 0) }
+        l.addView(hero)
+        l.addView(tv(if (songs.isEmpty()) "Add songs for this part" else "Ready • ${songs.size} songs",
+            DS.T_SUB, if (songs.isEmpty()) MUT else RED, true).apply {
+            gravity = Gravity.CENTER; setPadding(dp(DS.PAGE), dp(12), dp(DS.PAGE), 0) })
+        // Play this part, then roll straight into the next parts.
+        val rest = (part until 6).flatMap { weddingPartIds(it) }.mapNotNull { Catalog.byId[it] }
+        playShuffleRow(l, rest)
+        val add = tv("Add songs", DS.T_TITLE, Color.WHITE, true)
+        add.setPadding(dp(DS.PAGE), dp(10), dp(DS.PAGE), dp(6)); add.contentDescription = "Add songs to $name"
+        add.safeClick { showAddSongs(Playlist("wedding$part", name), weddingPart = part) }; l.addView(add)
+        songs.forEachIndexed { i, s ->
+            val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
+            row.addView(songRow(s, songs, "${i + 1} • ${s.artist}"), LinearLayout.LayoutParams(0, -2, 1f))
+            val up = iconBtn(Icon.CHEVRON_DOWN, 20, MUT, desc = "Move up ${cleanTitle(s.title)}") {
+                val ids = weddingPartIds(part)
+                if (i > 0) { val t = ids[i - 1]; ids[i - 1] = ids[i]; ids[i] = t; saveWeddingPart(part, ids) }
+                showWeddingPart(part) }
+            up.rotation = 180f; row.addView(up)
+            row.addView(iconBtn(Icon.CLOSE, 20, MUT, desc = "Remove ${cleanTitle(s.title)}") {
+                val ids = weddingPartIds(part); ids.remove(s.id); saveWeddingPart(part, ids)
+                showWeddingPart(part) })
+            l.addView(row)
+        }
+        if (part < 5) l.addView(tv("Next part: ${weddingParts[part + 1]} — starts when $name ends",
+            DS.T_SUB, MUT, false, 2).apply { setPadding(dp(DS.PAGE), dp(16), dp(DS.PAGE), 0) })
+    } }
+
+    // ---- Settings additions ----
+    private fun additionsSettings(l: LinearLayout) {
+        section(l, "Notifications")
+        settingsCard(l) { card ->
+            toggleRow(card, Icon.BELL, "New albums", "When a new album comes out", "notifAlbums", true)
+            cardDivider(card)
+            toggleRow(card, Icon.PERSON, "Followed singers", "New songs from singers you follow", "notifFollowed", true)
+            cardDivider(card)
+            toggleRow(card, Icon.SHARE, "Playlist shares", "When a friend shares a playlist", "notifShares", false)
+            cardDivider(card)
+            settingsRow(card, Icon.BELL, "Notifications", "New albums and followed singers") { showNotifications() }
+        }
+        section(l, "Music for you")
+        settingsCard(l) { card ->
+            settingsRow(card, Icon.STAR, "Daily Mix", "Made for you, updated every day") { showMoodMixes() }
+            cardDivider(card)
+            settingsRow(card, Icon.CHART, "Top Charts", "Most played and loved") { showTopCharts() }
+            cardDivider(card)
+            settingsRow(card, Icon.FLAME, "Mood mixes", "Relax, Workout, Wedding and more") { showMoodMixes() }
+            cardDivider(card)
+            settingsRow(card, Icon.CLOCK, "Your year in music", "Minutes, top songs and top artist") { showYear() }
+            cardDivider(card)
+            settingsRow(card, Icon.RINGS, "Wedding planner", "A playlist for every part of the wedding") { showWeddingPlanner() }
+            cardDivider(card)
+            settingsRow(card, Icon.DOWNLOAD, "Import playlist", "Paste a playlist link") { importPlaylistDialog() }
+        }
+        section(l, "Playback")
+        settingsCard(l) { card ->
+            toggleRow(card, Icon.DOWNLOAD, "Data saver", "Smaller covers, no video preloading, Wi-Fi downloads",
+                "dataSaver", false)
+            cardDivider(card)
+            toggleRow(card, Icon.STAR, "High quality", "Best sound and covers (uses more data)", "highQuality", true)
+            cardDivider(card)
+            toggleRow(card, Icon.REFRESH, "Gapless playback", "Next song starts with no gap", "gapless", true)
+            cardDivider(card)
+            settingsRow(card, Icon.SLIDERS, "Equalizer", "Presets, bass boost and surround") { showEqualizer() }
+            cardDivider(card)
+            settingsRow(card, Icon.MOON, "Sleep timer", "Now: ${sleepLabel()}") { showSleepTimer() }
+            cardDivider(card)
+            settingsRow(card, Icon.SCISSORS, "Ringtone maker", "Make a ringtone from a song") {
+                val s = currentSong() ?: visibleSongSingles().firstOrNull()
+                if (s != null) showShareClip(s, ringtone = true) else toast("No songs yet.") }
+        }
+        section(l, "Kids & family")
+        settingsCard(l) { card ->
+            toggleRow(card, Icon.SMILE, "Kids mode", "Simple, safe songs for kids", "kidsMode", false) { v ->
+                if (v) { toast("Kids mode on"); showTab("home") } else exitKids() }
+            cardDivider(card)
+            settingsRow(card, Icon.LOCK, "Parent PIN to exit",
+                if (prefs.getString("parentPinHash", null) != null) "PIN is set" else "Needed to leave Kids mode") {
+                setParentPin() }
+            cardDivider(card)
+            settingsRow(card, Icon.USERS, "Family profiles", "Parent and kids profiles") { showFamily() }
+        }
+        section(l, "Car")
+        settingsCard(l) { card ->
+            settingsRow(card, Icon.CAR, "Open car mode", "Big buttons for driving") { showCarMode() }
+            cardDivider(card)
+            toggleRow(card, Icon.CAR, "Start car mode automatically", "When connected to the car", "carAuto", false)
+            cardDivider(card)
+            toggleRow(card, Icon.CAR, "Android Auto", "Play in the car with Android Auto", "autoService", false) { v ->
+                setAutoService(v) }
+        }
+        section(l, "Downloads")
+        settingsCard(l) { card ->
+            settingsRow(card, Icon.DOWNLOAD, "Smart downloads", "Liked and followed music, ready by itself") {
+                showSmartDownloads() }
+        }
+        section(l, "Premium")
+        settingsCard(l) { card ->
+            settingsRow(card, Icon.CROWN, "Premium", "Coming later — nothing to pay now") { showPremium() }
+        }
+    }
+    private fun setAutoService(on: Boolean) {
+        try {
+            prefs.edit().putBoolean("serviceBroken", false).apply()
+            val comp = ComponentName(this, PlaybackService::class.java)
+            packageManager.setComponentEnabledSetting(comp,
+                if (on) PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+                else PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                PackageManager.DONT_KILL_APP)
+            toast(if (on) "Android Auto on — it starts next time you open YidMusic."
+                  else "Android Auto off. Music keeps playing in the app.")
+        } catch (e: Throwable) { toast("Could not change Android Auto. Music keeps playing in the app.") }
+    }
+
+    // ---- Instant start / new music / health ----
+    private fun refreshCatalogInstant(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastCatalogAt < 120000) return
+        lastCatalogAt = now
+        exec.execute {
+            try {
+                val before = Catalog.songs.size
+                val fresh = api.loadSongs()
+                ui.post {
+                    if (user == null) return@post
+                    val added = fresh.size - before
+                    Catalog.songs = fresh
+                    if (added > 0) {
+                        toast("$added new songs just added")
+                        if (playerOverlay == null && backStack.isEmpty()) showTab(tab)
+                    }
+                }
+            } catch (e: Throwable) { /* keep playing from the saved catalog */ }
+        }
+    }
+    override fun onResume() {
+        super.onResume()
+        if (user != null && Catalog.songs.isNotEmpty()) refreshCatalogInstant()
+        SmartDownloads.schedule(this)
+    }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent); setIntent(intent); handleIntent(intent)
+    }
+    private fun handleIntent(intent: Intent?) {
+        val action = intent?.action ?: return
+        when (action) {
+            "com.yidmusic.PLAY_PAUSE" -> {
+                if (controller?.isPlaying == true) controller?.pause() else controller?.play()
+                refreshMini() }
+            "com.yidmusic.NEXT" -> controller?.seekToNextMediaItem()
+            "com.yidmusic.OPEN_PLAYER" -> if (currentSong() != null) openPlayer()
+            Intent.ACTION_VIEW -> {
+                val uri = intent.data ?: return
+                val pl = uri.getQueryParameter("pl")
+                val songId = uri.getQueryParameter("song")
+                ui.postDelayed({
+                    when {
+                        pl != null -> importPlaylistDialog()
+                        songId != null -> Catalog.byId[songId]?.let { s ->
+                            playSong(visibleSingles(), s)
+                            val t = uri.getQueryParameter("t")?.toIntOrNull()
+                            val e = uri.getQueryParameter("e")?.toIntOrNull()
+                            if (t != null) ui.postDelayed({
+                                controller?.seekTo(t * 1000L)
+                                if (e != null) { clipEndSec = e; toast("Clip ${fmtMs(t * 1000L)}–${fmtMs(e * 1000L)}") }
+                            }, 700)
+                            openPlayer()
+                        }
+                    }
+                }, 600)
+            }
+        }
+    }
+    private fun updateWidgetSnapshot(s: Song?) {
+        try {
+            val e = prefs.edit()
+                .putString("widgetTitle", s?.let { cleanTitle(it.title) })
+                .putString("widgetArtist", s?.artist)
+                .putBoolean("widgetPlaying", controller?.isPlaying == true)
+            e.apply()
+            YidWidget.refresh(this)
+        } catch (e: Throwable) {}
+    }
+
 }

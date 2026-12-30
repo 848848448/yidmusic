@@ -58,7 +58,8 @@ enum class Icon {
     THUMB_DOWN, DOWNLOAD, PLUS, CHECK, PERSON, DISC, BACK, CLOSE,
     CHEVRON_DOWN, CHEVRON_RIGHT, SHUFFLE, PREV, NEXT, REPEAT, REPEAT_ONE,
     PAUSE, PLAY, CLOCK, MUSIC, GEAR, EYE, EYE_OFF, BOOKMARK, BOOKMARK_FILL,
-    VIDEO, RINGS, CHAT, SHIELD, LOGOUT, REFRESH, INFO, ALERT, RADIO, LIST
+    VIDEO, RINGS, CHAT, SHIELD, LOGOUT, REFRESH, INFO, ALERT, RADIO, LIST,
+    BELL, CAR, MOON, SHARE, MIC, LOCK, SMILE, CROWN, CHART, SLIDERS, STAR, FLAME, SCISSORS, USERS
 }
 
 // Modern line icons drawn on a 24-unit grid, 1.8-unit stroke, round caps —
@@ -185,6 +186,29 @@ class IconView(ctx: Context, var icon: Icon, var color: Int = DS.TEXT, sizeDp: I
             Icon.RADIO -> { circle(12f, 12f, 1.6f, fill)
                 path { m(8.5f, 15.5f); q(6f, 12f, 8.5f, 8.5f); m(15.5f, 8.5f); q(18f, 12f, 15.5f, 15.5f)
                        m(6f, 18f); q(2.5f, 12f, 6f, 6f); m(18f, 6f); q(21.5f, 12f, 18f, 18f) } }
+
+            Icon.BELL -> { path { m(6f, 16f); q(6f, 7f, 12f, 7f); q(18f, 7f, 18f, 16f); l(19.5f, 18f); l(4.5f, 18f); close()
+                                  m(12f, 7f); l(12f, 4.5f) }; path { m(10f, 20.5f); q(12f, 22f, 14f, 20.5f) } }
+            Icon.CAR -> { path { m(4f, 16f); l(5.5f, 10f); q(6f, 8f, 8.5f, 8f); l(15.5f, 8f); q(18f, 8f, 18.5f, 10f); l(20f, 16f)
+                                 m(3.5f, 16f); l(20.5f, 16f); l(20.5f, 19f); l(17.5f, 19f); m(6.5f, 19f); l(3.5f, 19f); l(3.5f, 16f)
+                                 m(7f, 12.5f); l(17f, 12.5f) }; circle(7f, 16.8f, 1.1f, fill); circle(17f, 16.8f, 1.1f, fill) }
+            Icon.MOON -> path { m(20f, 14.5f); q(16.5f, 19f, 11.5f, 19f); q(5f, 18.5f, 5f, 12f); q(5f, 5.5f, 11.5f, 5f); q(8f, 9f, 10.5f, 12f); q(13.5f, 15f, 20f, 14.5f); close() }
+            Icon.SHARE -> { path { m(12f, 15f); l(12f, 4f); m(7.5f, 8f); l(12f, 3.5f); l(16.5f, 8f)
+                                   m(5f, 12f); l(5f, 19f); q(5f, 20f, 6f, 20f); l(18f, 20f); q(19f, 20f, 19f, 19f); l(19f, 12f) } }
+            Icon.MIC -> { rect(9.5f, 3.5f, 14.5f, 14f, 2.5f); path { m(6f, 11f); q(6f, 17f, 12f, 17f); q(18f, 17f, 18f, 11f); m(12f, 17f); l(12f, 20.5f); m(8.5f, 20.5f); l(15.5f, 20.5f) } }
+            Icon.LOCK -> { rect(5.5f, 10.5f, 18.5f, 20f, 2f); path { m(8.5f, 10.5f); l(8.5f, 8f); q(8.5f, 4.5f, 12f, 4.5f); q(15.5f, 4.5f, 15.5f, 8f); l(15.5f, 10.5f) }; circle(12f, 15f, 1.4f, fill) }
+            Icon.SMILE -> { circle(12f, 12f, 8.5f); circle(9f, 10f, 1f, fill); circle(15f, 10f, 1f, fill)
+                            path { m(8f, 14.5f); q(12f, 17.5f, 16f, 14.5f) } }
+            Icon.CROWN -> path { m(4f, 18f); l(3f, 8f); l(8.5f, 12f); l(12f, 5.5f); l(15.5f, 12f); l(21f, 8f); l(20f, 18f); close(); m(4.5f, 20.5f); l(19.5f, 20.5f) }
+            Icon.CHART -> path { m(4f, 20f); l(20f, 20f); m(7f, 20f); l(7f, 13f); m(12f, 20f); l(12f, 8f); m(17f, 20f); l(17f, 11f) }
+            Icon.SLIDERS -> { path { m(5f, 7f); l(19f, 7f); m(5f, 12f); l(19f, 12f); m(5f, 17f); l(19f, 17f) }
+                              circle(15f, 7f, 2.2f); circle(9f, 12f, 2.2f); circle(16f, 17f, 2.2f) }
+            Icon.STAR -> path { m(12f, 4f); l(14.6f, 9.6f); l(20.5f, 10.3f); l(16.2f, 14.2f); l(17.5f, 20f); l(12f, 17f); l(6.5f, 20f); l(7.8f, 14.2f); l(3.5f, 10.3f); l(9.4f, 9.6f); close() }
+            Icon.FLAME -> path { m(12f, 3.5f); q(16f, 8f, 17.5f, 12f); q(18.5f, 16.5f, 15.5f, 19.5f); q(12f, 21.5f, 8.5f, 19.5f); q(5.5f, 16.5f, 7f, 12.5f); q(8f, 10f, 10f, 8f); q(10.5f, 11f, 12f, 12f); q(11.5f, 7.5f, 12f, 3.5f); close() }
+            Icon.SCISSORS -> { circle(6.5f, 7f, 2.8f); circle(6.5f, 17f, 2.8f)
+                               path { m(8.8f, 8.8f); l(20f, 18f); m(8.8f, 15.2f); l(20f, 6f) } }
+            Icon.USERS -> { circle(9f, 8.5f, 3.4f); path { m(3f, 20f); q(3.5f, 14.8f, 9f, 14.8f); q(14.5f, 14.8f, 15f, 20f)
+                            m(15.5f, 5.8f); q(18.5f, 6.5f, 18.5f, 9.5f); m(17.5f, 15.2f); q(20.5f, 16f, 21f, 20f) } }
             Icon.LIST -> path { m(9f, 6f); l(20f, 6f); m(9f, 12f); l(20f, 12f); m(9f, 18f); l(20f, 18f)
                                 m(4.5f, 6f); l(4.6f, 6f); m(4.5f, 12f); l(4.6f, 12f); m(4.5f, 18f); l(4.6f, 18f) }
         }

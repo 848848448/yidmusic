@@ -480,7 +480,7 @@ def song_candidates(nodes, screen_w: int, screen_h: int) -> list[Node]:
                                      n.center[1]))
     skip = {x.lower() for x in BOTTOM_BAR + CHIP_CANDIDATES +
             ["Search", "Settings", "Sign in", "Sign up", "Create account",
-             "Continue with Google", "Play", "Pause", "Home",
+             "Continue with Google", "Play", "Pause", "Home", "Close app", "Wait",
              "Email", "Password", "Name"]}
     out = []
     for n in nodes:
@@ -577,6 +577,8 @@ def scan_logcat_for_crash(logcat: str, package: str) -> list[str]:
             block = lines[i:i + 25]
             if any(package in b for b in block):
                 hits.append("\n".join(block[:15]))
+        elif ("ANR in " + package) in line or ("Input dispatching timed out" in line and package in line):
+            hits.append(line)
         elif "AndroidRuntime" in line and package in line and (
                 "FATAL" in line or "Exception" in line or "Error" in line):
             # Avoid double-reporting the FATAL EXCEPTION header line.
@@ -752,6 +754,9 @@ class Driver:
         return rc, out.decode("utf-8", "replace")
 
     def record(self, name, status, detail="", shot="", hier="", t0=None):
+        if status == "warn":  # zero warnings allowed: a warning is a failure
+            status = "fail"
+            detail = (detail + " [was a warning]").strip()
         step = Step(name=name, status=status,
                     detail=redact(detail, [self.password, self.email]),
                     screenshot=shot, hierarchy=hier,
@@ -889,6 +894,16 @@ class Driver:
             if any(t in low for t in CRASH_DIALOG_TEXTS):
                 return n.label
         return ""
+
+    def recover_anr(self, nodes) -> bool:
+        # ANR dialog: tap Wait (never Close app), give main thread time.
+        if not any("isn't responding" in n.label.lower() for n in nodes):
+            return False
+        wait = best_match(nodes, "Wait", exact=True, clickable_only=True)
+        if wait:
+            self.tap_node(wait, settle=5.0)
+            return True
+        return False
 
     def app_pid(self) -> str:
         _, out = self.shell("pidof", self.package, timeout=15)
@@ -1197,7 +1212,12 @@ class Driver:
     def tap_bottom_bar(self, label: str) -> bool:
         t0 = time.time()
         nodes, _ = self.dump()
-        if self.dismiss_dialogs(nodes):
+        if self.recover_anr(nodes) or self.dismiss_dialogs(nodes):
+            nodes, _ = self.dump()
+        if not self.app_pid():
+            self.shell("monkey", "-p", self.package, "-c",
+                       "android.intent.category.LAUNCHER", "1", timeout=30)
+            time.sleep(4)
             nodes, _ = self.dump()
         node = best_match(nodes, label, exact=True, prefer_bottom=True)
         if node is None or (self.screen_h and node.center
@@ -1455,7 +1475,8 @@ class Driver:
         row = rows[0]
         # Tap the row body, not the trailing More button.
         x = min(row.center[0], int((self.screen_w or 1080) * 0.45))
-        self.tap(x, row.center[1], settle=3.0)
+        tap_at = time.time()
+        self.tap(x, row.center[1], settle=0.5)
         nodes, shot, hier = self.capture("song-tapped")
         if self.crash_dialog(nodes) or not self.app_pid():
             self.record("play a song", "fail",
@@ -1471,7 +1492,13 @@ class Driver:
                             shot, hier, t0)
                 return
         ok, detail, nodes = self.verify_playing("song", timeout=75)
+        start_secs = time.time() - tap_at
         nodes, shot, hier = self.capture("song-playing")
+        # Instant start is a hard requirement: tap -> position advancing
+        # with Pause shown must land inside the budget, not eventually.
+        self.record("instant start", "pass" if (ok and start_secs <= 15) else "fail",
+                    f"tap to verified playing in {start_secs:.1f}s (budget 15s)",
+                    shot, hier, tap_at)
         title1 = player_title(nodes)
         self.record("play a song", "pass" if ok else "fail",
                     f"tapped {row.desc!r}; player {title1!r}; {detail}",
@@ -1575,6 +1602,181 @@ class Driver:
             if attempt < max_swipes:
                 self.swipe_up()
         return nodes, None
+
+
+    def _tap_label(self, label, marker, name, max_swipes=6, back_after=True):
+        """Tap a labelled row (scrolling to it), verify a marker label on
+        the opened screen, optionally go back. Hard failure either way."""
+        t0 = time.time()
+        nodes, node = self.find_visible_scrolling(label, max_swipes=max_swipes)
+        if node is None:
+            nodes, shot, hier = self.capture("add-missing-" + name.replace(" ", "-"))
+            self.record(name, "fail", f"label {label!r} not found on screen",
+                        shot, hier, t0)
+            return False
+        self.tap_node(node, settle=2.0)
+        nodes, found = self.wait_for(
+            lambda ns: best_match(ns, marker, exact=False) or None,
+            timeout=15, label=marker)
+        nodes, shot, hier = self.capture("add-" + name.replace(" ", "-"))
+        ok = bool(found) and not self.crash_dialog(nodes) and bool(self.app_pid())
+        self.record(name, "pass" if ok else "fail",
+                    f"tapped {label!r}; marker {marker!r} " +
+                    ("shown" if found else "NOT shown"), shot, hier, t0)
+        if back_after:
+            self.back(settle=1.2)
+        return ok
+
+    def exercise_additions(self):
+        # --- Library: playlists ---
+        self.tap_bottom_bar("Library")
+        self.wait_catalog(timeout=30)
+        t0 = time.time()
+        nodes, node = self.find_visible_scrolling("New playlist", max_swipes=3)
+        if node is None:
+            nodes, shot, hier = self.capture("add-new-playlist-missing")
+            self.record("additions: new playlist", "fail",
+                        "New playlist row not in Library", shot, hier, t0)
+        else:
+            self.tap_node(node, settle=2.0)
+            nodes, _ = self.dump()
+            field = visible_match(nodes, "New playlist name", self.screen_w,
+                                  self.screen_h, exact=True)
+            create = visible_match(nodes, "Create playlist", self.screen_w,
+                                   self.screen_h, exact=True, clickable_only=True)
+            if field and create:
+                self.tap_node(field, settle=0.8)
+                self.type_text("QA Mix")
+                self.hide_keyboard()
+                nodes, _ = self.dump()
+                create = visible_match(nodes, "Create playlist", self.screen_w,
+                                       self.screen_h, exact=True,
+                                       clickable_only=True) or create
+                self.tap_node(create, settle=2.0)
+                nodes, found = self.wait_for(
+                    lambda ns: best_match(ns, "QA Mix", exact=False) or None,
+                    timeout=15, label="created playlist")
+                nodes, shot, hier = self.capture("add-playlist-created")
+                self.record("additions: new playlist",
+                            "pass" if found else "fail",
+                            "created playlist QA Mix and opened it" if found
+                            else "playlist creation did not open QA Mix",
+                            shot, hier, t0)
+                self.tap_bottom_bar("Library")
+            else:
+                nodes, shot, hier = self.capture("add-playlist-sheet")
+                self.record("additions: new playlist", "fail",
+                            "create-playlist sheet missing name field or "
+                            "Create playlist button", shot, hier, t0)
+                self.back(settle=1.0)
+        for label, marker, name in [
+                ("Import playlist", "Import playlist", "additions: import playlist"),
+                ("Wedding planner", "Wedding part: Kabbalas Panim",
+                 "additions: wedding planner")]:
+            self.tap_bottom_bar("Library")
+            if label == "Import playlist":
+                # Opens a dialog; verify then cancel with Back.
+                self._tap_label(label, marker, name, max_swipes=4)
+            else:
+                self._tap_label(label, marker, name, max_swipes=4)
+        # --- Notifications bell ---
+        self.tap_bottom_bar("Home")
+        self.wait_catalog(timeout=30)
+        self._tap_label("Notifications", "Mark all as read",
+                        "additions: notifications", max_swipes=0)
+        # --- Made for you: Daily Mix plays ---
+        self.tap_bottom_bar("Explore")
+        t0 = time.time()
+        nodes, node = self.find_visible_scrolling("Daily Mix", max_swipes=4)
+        if node is None:
+            nodes, shot, hier = self.capture("add-daily-missing")
+            self.record("additions: daily mix", "fail",
+                        "Daily Mix card not in Explore", shot, hier, t0)
+        else:
+            self.tap_node(node, settle=2.0)
+            ok, detail, nodes = self.verify_playing("daily mix", timeout=45)
+            nodes, shot, hier = self.capture("add-daily-playing")
+            self.record("additions: daily mix", "pass" if ok else "fail",
+                        detail, shot, hier, t0)
+            self.close_player_overlay()
+        # --- Settings additions tap-through ---
+        self.tap_bottom_bar("Home")
+        nodes, _ = self.dump()
+        settings = visible_match(nodes, "Settings", self.screen_w,
+                                 self.screen_h, exact=True,
+                                 clickable_only=True, prefer_top=True)
+        if settings is None:
+            self.record("additions: settings rows", "fail",
+                        "Settings entry not found", t0=time.time())
+            return
+        self.tap_node(settings, settle=2.0)
+        # Presence of toggle rows (scroll the whole settings page).
+        wanted = ["New albums", "Followed singers", "Data saver",
+                  "High quality", "Gapless playback", "Kids mode",
+                  "Parent PIN to exit", "Android Auto", "Sleep timer"]
+        seen = set()
+        for _ in range(8):
+            nodes, _ = self.dump()
+            for n in nodes:
+                if n.desc in wanted or n.text in wanted:
+                    seen.add(n.desc or n.text)
+            if len(seen) >= len(wanted):
+                break
+            self.swipe_up()
+        nodes, shot, hier = self.capture("add-settings-rows")
+        missing = [w for w in wanted if w not in seen]
+        self.record("additions: settings rows",
+                    "pass" if not missing else "fail",
+                    "all addition rows present" if not missing
+                    else f"missing rows: {missing}", shot, hier)
+        # Open each additions page and come back to Settings.
+        pages = [
+            ("Equalizer", "Equalizer on", "additions: equalizer"),
+            ("Smart downloads", "Download now", "additions: smart downloads"),
+            ("Family profiles", "Add family profile", "additions: family"),
+            ("Premium", "Notify me later", "additions: premium"),
+            ("Your year in music", "Share my year", "additions: year stats"),
+            ("Top Charts", "Top artists", "additions: top charts"),
+            ("Mood mixes", "Daily Mix", "additions: mood mixes"),
+            ("Wedding planner", "Share with band", "additions: wedding planner page"),
+        ]
+        for label, marker, name in pages:
+            # Settings rebuilds at the top on Back, so each search
+            # scrolls down from the top of the page.
+            self._tap_label(label, marker, name, max_swipes=8)
+            nodes, _ = self.dump()
+            if not best_match(nodes, "Check for updates", exact=True) and \
+                    not best_match(nodes, "Sign out", exact=True) and \
+                    not best_match(nodes, "Account", exact=True):
+                self.tap_bottom_bar("Home")
+                nodes, _ = self.dump()
+                st = visible_match(nodes, "Settings", self.screen_w,
+                                   self.screen_h, exact=True,
+                                   clickable_only=True, prefer_top=True)
+                if st:
+                    self.tap_node(st, settle=2.0)
+        # Car mode opens and exits cleanly.
+        nodes, node = self.find_visible_scrolling("Open car mode", max_swipes=8)
+        t0 = time.time()
+        if node is None:
+            self.record("additions: car mode", "fail",
+                        "Open car mode row not found", t0=t0)
+        else:
+            self.tap_node(node, settle=2.0)
+            nodes, found = self.wait_for(
+                lambda ns: best_match(ns, "Exit car mode", exact=True) or None,
+                timeout=15, label="car mode")
+            nodes, shot, hier = self.capture("add-car-mode")
+            self.record("additions: car mode", "pass" if found else "fail",
+                        "car mode with Exit shown" if found
+                        else "car mode did not open", shot, hier, t0)
+            if found:
+                exit_node = visible_match(nodes, "Exit car mode", self.screen_w,
+                                          self.screen_h, exact=True,
+                                          clickable_only=True)
+                if exit_node:
+                    self.tap_node(exit_node, settle=1.2)
+        self.tap_bottom_bar("Home")
 
     def exercise_settings(self):
         t0 = time.time()
@@ -1712,6 +1914,7 @@ class Driver:
                     self.exercise_search()
                     self.exercise_song()
                     self.exercise_samples()
+                    self.exercise_additions()
                     self.exercise_settings()
                     # Final state + a scroll on Home for good measure.
                     self.tap_bottom_bar("Home")

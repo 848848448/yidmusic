@@ -4,7 +4,7 @@ android {
     compileSdk = 34
     defaultConfig {
         applicationId = "com.yidmusic.app"; minSdk = 26; targetSdk = 34
-        versionCode = 8; versionName = "1.0.7"
+        versionCode = 9; versionName = "1.1.0"
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID", "\"677889813755-eq4c259aqactfvfj2su4c1ad8t77hbrl.apps.googleusercontent.com\"")
     }
     buildFeatures { buildConfig = true }

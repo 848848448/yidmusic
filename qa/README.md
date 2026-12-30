@@ -36,7 +36,7 @@ Steps:
    Explore / Library**, up to 3 chips on Home, search (default query
    `Avraham`, override with env `QA_SEARCH_QUERY`), a labelled song row (player must appear, position must advance,
    then Next and Pause), a Samples item (same playback proof), and
-   Settings via the labelled profile entry, then the feedback screen.
+   Settings via the labelled profile entry, then the feedback screen, plus additions tap-through (new playlist creation, import, wedding planner, notifications, Daily Mix playback, settings addition rows, equalizer/smart downloads/family/premium/year/top charts/mood mixes/car mode). Instant start is a hard failure: tap to verified playing must be within 15s. There are no warning steps — any warning is recorded as a failure.
 5. `logcat.txt` is collected and scanned. The job **fails** on any hard
    failure (install/launch/sign-in/bottom-bar incl. selected state/
    chips/search/song play+next+pause/samples/settings/feedback/

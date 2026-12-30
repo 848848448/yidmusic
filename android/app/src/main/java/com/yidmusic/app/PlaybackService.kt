@@ -13,8 +13,16 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
+import com.google.common.collect.ImmutableList
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
+import org.json.JSONArray
+import java.io.File
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -153,35 +161,126 @@ class OwnHttpDataSource(private val client: OkHttpClient, private val cookieProv
     }
 }
 
-class PlaybackService : MediaSessionService() {
-    private var session: MediaSession? = null
+// Guarded MediaLibraryService for Android Auto + notification playback.
+// Highest crash risk in the app, so: (1) the in-Activity player stays the
+// default and never waits on this service; (2) onCreate is fully guarded —
+// any failure stops the service and the app keeps working without it;
+// (3) a kill switch (Settings > Android Auto, or the serviceBroken flag
+// after a failed controller connect) disables the component entirely.
+class PlaybackService : MediaLibraryService() {
+    private var session: MediaLibrarySession? = null
+    private var catalog: List<Triple<String, String, String>> = emptyList() // id,title,artist
     override fun onCreate() {
-        super.onCreate()
-        // Read the sign-in cookie fresh on every stream open: the service
-        // starts before sign-in, so a cookie captured here would be empty
-        // or stale and every song would fail/skip.
-        val cookieProvider = { getSharedPreferences("ym", MODE_PRIVATE).getStringSet("cookies", emptySet())?.joinToString("; ") ?: "" }
-        // Downloaded songs play from the phone itself; everything online goes
-        // through the YidMusic-only source above.
-        val dataSourceFactory = DefaultDataSource.Factory(this, OwnHttpDataSource.Factory(cookieProvider))
-        val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-            // Start as soon as a little audio is buffered; keep a healthy
-            // buffer behind it so songs do not stall.
-            .setLoadControl(DefaultLoadControl.Builder()
-                .setBufferDurationsMs(10000, 30000, 500, 1000).build())
-            .setWakeMode(C.WAKE_MODE_NETWORK)
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
-            .setHandleAudioBecomingNoisy(true)
-            .build()
-        val pi = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        session = MediaSession.Builder(this, player).setSessionActivity(pi).build()
+        try {
+            super.onCreate()
+            val prefs = getSharedPreferences("ymdata", MODE_PRIVATE)
+            if (prefs.getBoolean("serviceBroken", false) && !prefs.getBoolean("autoService", false)) {
+                stopSelf(); return
+            }
+            val cookieProvider = { getSharedPreferences("ym", MODE_PRIVATE).getStringSet("cookies", emptySet())?.joinToString("; ") ?: "" }
+            val dataSourceFactory = DefaultDataSource.Factory(this, OwnHttpDataSource.Factory(cookieProvider))
+            val player = ExoPlayer.Builder(this)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .setLoadControl(DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(10000, 30000, 500, 1000).build())
+                .setWakeMode(C.WAKE_MODE_NETWORK)
+                .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
+                .setHandleAudioBecomingNoisy(true)
+                .build()
+            val pi = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            loadCatalog()
+            session = MediaLibrarySession.Builder(this, player, LibraryCallback())
+                .setSessionActivity(pi).build()
+        } catch (e: Throwable) {
+            try {
+                File(filesDir, "last_crash.txt").writeText("YidMusic service start failed\n" + e.stackTraceToString().take(4000))
+                getSharedPreferences("ymdata", MODE_PRIVATE).edit().putBoolean("serviceBroken", true).apply()
+            } catch (x: Throwable) {}
+            try { stopSelf() } catch (x: Throwable) {}
+        }
+    }
+    private fun loadCatalog() {
+        try {
+            val f = File(cacheDir, "catalog.json"); if (!f.exists()) return
+            val arr = JSONArray(f.readText()); val out = ArrayList<Triple<String, String, String>>()
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.str("id") ?: continue
+                out.add(Triple(id, o.strOr("title", "Song"), o.strOr("artist", "")))
+            }
+            catalog = out
+        } catch (e: Throwable) { catalog = emptyList() }
+    }
+    private fun item(id: String, title: String, artist: String, playable: Boolean, browsable: Boolean): MediaItem {
+        val meta = MediaMetadata.Builder().setTitle(title).setArtist(artist)
+            .setIsPlayable(playable).setIsBrowsable(browsable).build()
+        val b = MediaItem.Builder().setMediaId(id).setMediaMetadata(meta)
+        if (playable) b.setUri(Uri.parse("$BASE/api/stream/" + Uri.encode(id)))
+        return b.build()
+    }
+    private inner class LibraryCallback : MediaLibrarySession.Callback {
+        override fun onGetLibraryRoot(session: MediaLibrarySession, browser: MediaSession.ControllerInfo,
+                                      params: LibraryParams?): ListenableFuture<LibraryResult<MediaItem>> =
+            Futures.immediateFuture(LibraryResult.ofItem(
+                item("root", "YidMusic", "", playable = false, browsable = true), params))
+        override fun onGetChildren(session: MediaLibrarySession, browser: MediaSession.ControllerInfo,
+                                   parentId: String, page: Int, pageSize: Int,
+                                   params: LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> {
+            if (catalog.isEmpty()) loadCatalog()
+            val signedIn = getSharedPreferences("ym", MODE_PRIVATE)
+                .getStringSet("cookies", emptySet())?.isNotEmpty() == true
+            val items: List<MediaItem> = when {
+                !signedIn -> listOf(item("signin", "Open YidMusic on your phone to sign in", "", false, false))
+                parentId == "root" -> listOf(
+                    item("new", "New releases", "", false, true),
+                    item("songs", "Songs", "", false, true),
+                    item("liked", "Liked music", "", false, true),
+                    item("downloads", "Downloads", "", false, true))
+                parentId == "liked" -> {
+                    val liked = getSharedPreferences("ymdata", MODE_PRIVATE).getStringSet("liked", emptySet()) ?: emptySet()
+                    catalog.filter { liked.contains(it.first) }.take(100).map { item(it.first, it.second, it.third, true, false) }
+                }
+                parentId == "downloads" -> {
+                    val dl = getSharedPreferences("ymdata", MODE_PRIVATE).getStringSet("downloaded", emptySet()) ?: emptySet()
+                    catalog.filter { dl.contains(it.first) }.take(100).map { item(it.first, it.second, it.third, true, false) }
+                }
+                else -> catalog.take(100).map { item(it.first, it.second, it.third, true, false) }
+            }
+            return Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(items), params))
+        }
+        override fun onSearch(session: MediaLibrarySession, browser: MediaSession.ControllerInfo,
+                              query: String, params: LibraryParams?): ListenableFuture<LibraryResult<Void>> {
+            session.notifySearchResultChanged(browser, query, search(query).size, params)
+            return Futures.immediateFuture(LibraryResult.ofVoid())
+        }
+        override fun onGetSearchResult(session: MediaLibrarySession, browser: MediaSession.ControllerInfo,
+                                       query: String, page: Int, pageSize: Int,
+                                       params: LibraryParams?): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
+            Futures.immediateFuture(LibraryResult.ofItemList(ImmutableList.copyOf(search(query)), params))
+        private fun search(query: String): List<MediaItem> {
+            if (catalog.isEmpty()) loadCatalog()
+            val q = query.lowercase()
+            return catalog.filter { it.second.lowercase().contains(q) || it.third.lowercase().contains(q) }
+                .take(50).map { item(it.first, it.second, it.third, true, false) }
+        }
+        override fun onAddMediaItems(mediaSession: MediaSession, controller: MediaSession.ControllerInfo,
+                                     mediaItems: MutableList<MediaItem>): ListenableFuture<MutableList<MediaItem>> {
+            // Auto hands back ids only; attach the real stream address here.
+            val resolved = mediaItems.map { mi ->
+                if (mi.localConfiguration != null) mi
+                else mi.buildUpon().setUri(Uri.parse("$BASE/api/stream/" + Uri.encode(mi.mediaId))).build()
+            }.toMutableList()
+            return Futures.immediateFuture(resolved)
+        }
     }
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
     override fun onTaskRemoved(rootIntent: Intent?) {
         val p = session?.player
         if (p == null || !p.playWhenReady || p.mediaItemCount == 0) stopSelf()
     }
-    override fun onDestroy() { session?.run { player.release(); release() }; session = null; super.onDestroy() }
+    override fun onDestroy() {
+        try { session?.run { player.release(); release() } } catch (e: Throwable) {}
+        session = null; super.onDestroy()
+    }
 }
