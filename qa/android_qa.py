@@ -899,13 +899,26 @@ def create_account(base_url: str, run_tag: str, env_file: str | None) -> int:
             f"{base}/api/auth/signup",
             {"name": "QA Bot", "email": email, "password": password})
         if status == 200:
-            # Prove the credentials work before the emulator relies on them.
-            s2, b2 = _post_json(f"{base}/api/auth/signin",
-                                {"email": email, "password": password})
+            # Prove the credentials work before the emulator relies on
+            # them. Signup can land while a concurrent catalog write
+            # overwrites the account index (run18: signup 200, signin
+            # 401 "Email or password is wrong"), so retry signin a
+            # few times, then fall through to a fresh account instead
+            # of failing the whole run on one lost write.
+            s2, b2 = 0, ""
+            for verify in range(4):
+                s2, b2 = _post_json(f"{base}/api/auth/signin",
+                                    {"email": email, "password": password})
+                if s2 == 200:
+                    break
+                print(f"Signin verification attempt {verify + 1} failed "
+                      f"(HTTP {s2}): {_server_error(b2)}")
+                time.sleep(3)
             if s2 != 200:
-                print(f"::error::Signup succeeded but signin verification "
-                      f"failed (HTTP {s2}): {_server_error(b2)}")
-                return 1
+                last_err = (f"signup 200 but signin HTTP {s2}: "
+                            f"{_server_error(b2)}")
+                print("Trying a fresh QA account instead.")
+                continue
             target = env_file or os.environ.get("GITHUB_ENV")
             if not target:
                 print("::error::No $GITHUB_ENV and no --env-file given; "

@@ -1263,6 +1263,32 @@ class TestScanAndSwipeRegression(unittest.TestCase):
         self.assertTrue(state["scrolled"])
 
 
+    def test_create_account_retries_signin_then_fresh_account(self):
+        # Run18: signup 200, signin 401 (lost account write). The
+        # driver must retry signin, then a fresh account, not fail.
+        import tempfile, os
+        calls = []
+        def fake_post(url, payload, timeout=30):
+            calls.append(url.rsplit("/", 1)[-1])
+            if url.endswith("/signup"):
+                return 200, "{}"
+            # First account never verifies; second verifies at once.
+            signups = calls.count("signup")
+            return (200, "{}") if signups >= 2 else (401, '{"error":"wrong"}')
+        orig_post, orig_sleep = qa._post_json, qa.time.sleep
+        qa._post_json = fake_post
+        qa.time.sleep = lambda *_: None
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                env = os.path.join(td, "env")
+                rc = qa.create_account("https://example.invalid", "18", env)
+                self.assertEqual(rc, 0)
+                self.assertIn("QA_EMAIL=", open(env).read())
+        finally:
+            qa._post_json, qa.time.sleep = orig_post, orig_sleep
+        self.assertEqual(calls.count("signup"), 2)
+
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
