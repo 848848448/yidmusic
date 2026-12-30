@@ -9,13 +9,13 @@ const HTML=__HTML__;
 /* App icon: same red play circle as the in-app logo. ICON was referenced
    by /icon.svg but never defined, so the route 500'd. */
 const ICON=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" rx="112" fill="#000000"/><circle cx="256" cy="256" r="170" fill="#ff0033"/><path d="M205 165v182l155-91z" fill="#ffffff"/></svg>`;
-/* Service worker (v38). Previously SW was never defined, so /sw.js 500'd
+/* Service worker (v39). Previously SW was never defined, so /sw.js 500'd
    and no service worker ever installed. Network-first for navigation so a
    fresh shell always wins; /api/ (auth, stream, ingest, covers) and any
    Range request are never intercepted or cached; cache-first only for the
    static icon/manifest; cached shell is an offline fallback only. */
-const SW=`// YidMusic service worker v38
-const CACHE="yidmusic-shell-v38";
+const SW=`// YidMusic service worker v39
+const CACHE="yidmusic-shell-v39";
 self.addEventListener("install",e=>{
   e.waitUntil((async()=>{
     try{
@@ -564,8 +564,14 @@ async function hashPw(pw,saltB64){
  const bits=await crypto.subtle.deriveBits({name:"PBKDF2",salt,iterations:100000,hash:"SHA-256"},km,256);
  return{salt:b64u(salt),hash:b64u(bits)};}
 async function sessionCookie(env,user){
+ /* email/name/iat inside the HMAC-signed payload: a just-signed-in user
+    whose account has not propagated to a stale isolate index yet is
+    still provably themselves (signature), instead of a flaky 401 that
+    made covers grey and playback skip. Admin is never granted from the
+    payload alone (no googleId/emailVerified in it). */
  const payload=b64u(new TextEncoder().encode(JSON.stringify(
-  {uid:user.id,exp:Date.now()+180*86400000})));
+  {uid:user.id,email:user.email||"",name:user.name||"",iat:Date.now(),
+   exp:Date.now()+180*86400000})));
  const sig=b64u(await crypto.subtle.sign("HMAC",await hmacKey(env),new TextEncoder().encode(payload)));
  return "ym_session="+payload+"."+sig+"; Path=/; Max-Age="+(180*86400)+
   "; HttpOnly; Secure; SameSite=Lax";}
@@ -618,9 +624,18 @@ async function currentUser(env,req,ctx){
   if(!d.uid||d.exp<Date.now())return null;
   let auth=authOf(await idx(env,false,ctx));
   let user=auth.users.find(x=>x.id===d.uid);
-  if(!user){/* another colo may hold a stale index without this new user:
-     one fresh pinned read (never the preview scrape) before rejecting */
-    auth=authOf(await idxFresh(env,ctx,1500));
+  if(!user&&d.email&&d.iat&&Date.now()-d.iat<600000){
+    /* signed-in minutes ago, account not yet in this isolate's index:
+       trust the signature, refresh in background. After 10 minutes a
+       missing user goes through the strict read below, so deletion /
+       disabling still takes effect. */
+    if(ctx)ctx.waitUntil(refreshIdx(env,false,true).catch(()=>{}));
+    user={id:d.uid,email:d.email,name:d.name||"",role:"user"};}
+  if(!user){/* another colo may hold a stale index without this user:
+     one fresh pinned read (never the preview scrape) before rejecting.
+     5s, not 1.5s: the old race returned the stale index and 401'd
+     valid sessions intermittently (grey covers, skipped songs). */
+    auth=authOf(await idxFresh(env,ctx,5000));
     user=auth.users.find(x=>x.id===d.uid);}
   if(user)user.role=roleOf(user);
   const val=(user&&!user.disabled)?{user,auth}:null;
@@ -720,9 +735,9 @@ const PROMO_RE=/discount|% off|\bsale\b|promo|tickets|festival|\bnews\b|election
 /* Singer canonical names (2026-12-29): EN/HE/Yiddish spellings of the same
    singer -> ONE name, so singer pages and albums never split (e.g. Shmuel +
    שמואל, Hershy Bleich + הערשי בלייך). Keys are normA() forms; values are the
-   Zing heName, except the long-standing Yiddish spellings already shown
+   artist-directory heName, except the long-standing Yiddish spellings already shown
    (אברהם פריעד etc.) which stay. Built only from singers evidenced in
-   seed.json / Drive album folders / prior ALIAS, matched in zing-artists.json
+   seed.json / Drive album folders / prior ALIAS, matched in the artist directory
    (2597). Unknown names pass through unchanged; 'YidMusic' stays honest. */
 const normA=x=>String(x||"").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f\u0591-\u05c7]/g,"").replace(/^(הרב|רבי|rabbi)\s+/,"").replace(/[^a-z0-9\u0590-\u05ff]+/g," ").trim();
 const CANON={"duvid feder":"דוד פעדער","דוד פעדער":"דוד פעדער","zanvil weinberger":"זיינוויל וויינבערגער","זאנוויל וויינברגר":"זיינוויל וויינבערגער","abish brodt":"אביש בראדט","אביש בראדט":"אביש בראדט","ahrele samet":"אהר'לע סאמעט","אהר לע סאמעט":"אהר'לע סאמעט","8th day":"להקת יום השמיני","להקת יום השמיני":"להקת יום השמיני","akiva gelb":"עקיבא געלב","עקיבא געלב":"עקיבא געלב","ari samet":"ארי סאמעט","ארי סאמעט":"ארי סאמעט","amram adar":"עמרם אדר","עמרם אדר":"עמרם אדר","ari goldwag":"ארי גולדוואג","ארי גולדוואג":"ארי גולדוואג","ari hill":"ארי היל","ארי היל":"ארי היל","avraham chaim green":"אברהם חיים גרין","אברהם חיים גרין":"אברהם חיים גרין","avraham fried":"אברהם פריעד","אברהם פריד":"אברהם פריעד","avreimi moshkovitz":"אברימי מושקוביץ","אברימי מושקוביץ":"אברימי מושקוביץ","avrum shmuel wieder":"אברהם שמואל ווידער","אברהם שמואל ווידער":"אברהם שמואל ווידער","avrum mordche schwartz":"אברהם מרדכי שווארץ","אברהם מרדכי שווארץ":"אברהם מרדכי שווארץ","avrumi weinberg":"אברומי וינברג","אברומי וינברג":"אברומי וינברג","baruch levine":"ברוך לוין","ברוך לוין":"ברוך לוין","benny friedman":"בני פרידמן","בני פרידמן":"בני פרידמן","beri weber":"בערי וועבער","בערי וועבער":"בערי וועבער","bobov":"באבוב","באבוב":"באבוב","chaim green":"חיים גרין","חיים גרין":"חיים גרין","chaim gold":"חיים גולד","חיים גולד":"חיים גולד","chaim meir erps cme":"חיים מאיר ערפס","חיים מאיר ערפס":"חיים מאיר ערפס","chaim shlomo mayesz":"חיים שלמה מאיעס","חיים שלמה מאיעס":"חיים שלמה מאיעס","chili genuth":"חילי גענוד","חילי גענוד":"חילי גענוד","don stern":"דן שטערן","דן שטערן":"דן שטערן","dovy meisels":"דובי מייזעלס","דובי מייזעלס":"דובי מייזעלס","dudi kalish":"דודי קאליש","דודי קאליש":"דודי קאליש","dudi knopfler":"דודי קנאפלער","דודי קנאפלער":"דודי קנאפלער","duvid pinches roth":"דוד פינחס ראטה","דוד פינחס ראטה":"דוד פינחס ראטה","hanan ben ari":"חנן בן ארי","חנן בן ארי":"חנן בן ארי","harel tal":"הראל טל","הראל טל":"הראל טל","hershy weinberger":"הערשי וויינבערגער","הערשי וויינבערגער":"הערשי וויינבערגער","isaac honig":"אייזיק האניג","אייזיק האניג":"אייזיק האניג","joey newcomb":"יוסף ניוקומב","יוסף ניוקומב":"יוסף ניוקומב","leiby moskowitz":"לייבי מאשקאוויטש","לייבי מאשקאוויטש":"לייבי מאשקאוויטש","leiby wieder":"לייבי ווידער","לייבי ווידער":"לייבי ווידער","levy falkowitz":"לוי פאלקאוויטש","לוי פאלקאוויטש":"לוי פאלקאוויטש","lipa schmeltzer":"ליפא שמעלצער","ליפא שמעלצר":"ליפא שמעלצער","matt dubb":"מאט דאב","מאט דאב":"מאט דאב","menachem moskowitz":"מנחם מאשקאוויטש","מנחם מאשקאוויטש":"מנחם מאשקאוויטש","mendel roth":"מענדל ראטה","מענדל ראטה":"מענדל ראטה","mendy weiss":"מענדי ווייס","מענדי ווייס":"מענדי ווייס","michoel schnitzler":"מיכאל שניצלער","מיכאל שניצלר":"מיכאל שניצלער","moshe damen":"משה דמן","משה דמן":"משה דמן","moshe eisenberg":"משה אייזנבערג","משה אייזנבערג":"משה אייזנבערג","moshe goldman":"משה גאלדמאן","משה גאלדמאן":"משה גאלדמאן","moshe klein":"משה קליין","משה קליין":"משה קליין","moshe laufer":"משה לאופר","משה לאופר":"משה לאופר","moshe shtekel":"משה שטעקל","משה שטעקל":"משה שטעקל","moshi mendelson":"מוישי מנדלסון","מוישי מנדלסון":"מוישי מנדלסון","moshe tischler":"משה טישלר","משה טישלר":"משה טישלר","moshy kraus":"משה קרויס","משה קרויס":"משה קרויס","motty ilowitz":"מאטי אילאוויטש","מאטי אילאוויטש":"מאטי אילאוויטש","motty atias":"מאטי אטיאס","מאטי אטיאס":"מאטי אטיאס","naftali blumenthal":"נפתלי בלומנטל","נפתלי בלומנטל":"נפתלי בלומנטל","nussy fuchs":"נותי פוקס","נותי פוקס":"נותי פוקס","pini einhorn":"פיני איינהורן","פיני איינהורן":"פיני איינהורן","satmar":"סאטמאר","סאטמאר":"סאטמאר","shai abramson":"שי אברמסון","שי אברמסון":"שי אברמסון","shimmy engel":"שמעי ענגעל","שמעי ענגעל":"שמעי ענגעל","shir v shevach":"שיר ושבח","שיר ושבח":"שיר ושבח","shloime gertner":"שלומי גערטנער","שלומי גרטנר":"שלומי גערטנער","shlomo yakov weber":"שלמה יעקב וועבער","שלמה יעקב וועבער":"שלמה יעקב וועבער","shmuel":"שמואל","שמואל":"שמואל","shmueli ungar":"שמואלי אונגאר","שמילי אונגר":"שמואלי אונגאר","shmulik sukkot":"שמוליק סוכות","שמוליק סוכות":"שמוליק סוכות","shulem saal":"שלום סאאל","שלום סאאל":"שלום סאאל","sruly green":"שרולי גרין","שרולי גרין":"שרולי גרין","tzali gold":"בצלאל גאלד","בצלאל גאלד":"בצלאל גאלד","velvel feldman":"וועלוול פעלדמאן","וועלוול פעלדמאן":"וועלוול פעלדמאן","yaakov shwekey":"יעקב שוואקי","יעקב שוואקי":"יעקב שוואקי","yakov yitzchok weingarten":"יעקב יצחק וויינגארטן","יעקב יצחק וויינגארטן":"יעקב יצחק וויינגארטן","yanki rothschild":"יענקי רוטשילד","יענקי רוטשילד":"יענקי רוטשילד","yechiel schron":"יחיאל שראן","יחיאל שראן":"יחיאל שראן","yehuda green":"יהודה גרין","יהודה גרין":"יהודה גרין","yermie damen":"ירמי דמן","ירמי דמן":"ירמי דמן","yiddish nachas":"אידיש נחת","אידיש נחת":"אידיש נחת","yidi bialostozky":"יודי ביאלוסטוצקי","יודי ביאלוסטוצקי":"יודי ביאלוסטוצקי","yissocher gutman":"יששכר גוטמאן","יששכר גוטמאן":"יששכר גוטמאן","yoel binyamin weiss":"יואל בנימין ווייס","יואל בנימין ווייס":"יואל בנימין ווייס","yoeli klein":"יואלי קליין","יואלי קליין":"יואלי קליין","yoely lebovits":"יואלי לעבאוויטש","יואלי לעבאוויטש":"יואלי לעבאוויטש","yonason schwartz":"יונתן שווארץ","יונתן שווארץ":"יונתן שווארץ","yoni z":"יוני זיגלבוים","יוני זיגלבוים":"יוני זיגלבוים","yosef zev braver":"יוסף זאב בראווער","יוסף זאב בראווער":"יוסף זאב בראווער","yossi desser":"יוסי דעססער","יוסי דעססער":"יוסי דעססער","zusha":"זושא","זושא":"זושא","nachman fuchs":"נחמן פוקס","נחמן פוקס":"נחמן פוקס","gershy schwarcz":"גערשי שווארץ","גערשי שווארץ":"גערשי שווארץ","yakov shlomo gross":"יעקב שלמה גראס","יעקב שלמה גראס":"יעקב שלמה גראס","hershel rosenberg":"הערשל ראזענבערג","הערשל ראזענבערג":"הערשל ראזענבערג","thank you hashem tyh":"טנקיו השם","טנקיו השם":"טנקיו השם","cheskie weisz":"משה יחזקי' ווייס","משה יחזקי ווייס":"משה יחזקי' ווייס","chaim mordche feuerwerker":"חיים מרדכי פייערווערגער","חיים מרדכי פייערווערגער":"חיים מרדכי פייערווערגער","mendy twerski":"מענדי טווערסקי","מענדי טווערסקי":"מענדי טווערסקי","yossi lauber":"יוסי לויבער","יוסי לויבער":"יוסי לויבער","yiddishe velt":"אידישע וועלט","אידישע וועלט":"אידישע וועלט","shmili landau":"שמילי לאנדא","שמילי לאנדא":"שמילי לאנדא","shmuel dovid landau":"שמואל דוד לאנדא","שמואל דוד לאנדא":"שמואל דוד לאנדא","gershy israeli":"גרשי ישראלי","גרשי ישראלי":"גרשי ישראלי","kalmey schwartz":"קלמי שווארץ","קלמי שווארץ":"קלמי שווארץ","dovid rotberg":"דוד רוטברג","דוד רוטברג":"דוד רוטברג","duvid schwarcz":"דוד שווארץ","דוד שווארץ":"דוד שווארץ","dj farbreng":"די ג'יי פארברענג","די ג יי פארברענג":"די ג'יי פארברענג","berel faiden":"בערל פיידן","בערל פיידן":"בערל פיידן","mordechai v landau":"מרדכי וואלף לאנדא","מרדכי וואלף לאנדא":"מרדכי וואלף לאנדא","hershy bleich":"הערשי בלייך","הערשי בלייך":"הערשי בלייך","thank you hashem":"טנקיו ה","טנקיו ה":"טנקיו ה","heedy rosenberg":"הידי רוזנברג","הידי רוזנברג":"הידי רוזנברג","lazer weinstock":"אליעזר וויינשטאק","אליעזר וויינשטאק":"אליעזר וויינשטאק","avrumy holczler":"אברמי האלצלער","אברמי האלצלער":"אברמי האלצלער","laybi daitsch":"לייבי דייטש","לייבי דייטש":"לייבי דייטש","shmaya klein":"שמעי' קליין","שמעי קליין":"שמעי' קליין","chananya rotenberg":"חנניה רוטנברג","חנניה רוטנברג":"חנניה רוטנברג","roimemu choir":"מקהלת רוממו","מקהלת רוממו":"מקהלת רוממו","akiva elbogen":"עקיבא עלבויגן","עקיבא עלבויגן":"עקיבא עלבויגן","tyh boys":"ילדי טנקיו ה","ילדי טנקיו ה":"ילדי טנקיו ה","mareches satmar":"מערכת סאטמאר","מערכת סאטמאר":"מערכת סאטמאר","sendy oppman":"סנדי אופמן","סנדי אופמן":"סנדי אופמן","nachman cohen":"נחמן כהן","נחמן כהן":"נחמן כהן","אברהם פריעד":"אברהם פריעד","זיינוויל וויינבערגער":"זיינוויל וויינבערגער","motti steinmetz":"מאטי שטיינמענץ","מאטי שטיינמענץ":"מאטי שטיינמענץ","mordechai werdyger":"מרדכי ווערדיגער","מרדכי ווערדיגער":"מרדכי ווערדיגער","ליפא שמעלצער":"ליפא שמעלצער","שלומי גערטנער":"שלומי גערטנער","avrumi kalish":"אברמי קאליש","אברמי קאליש":"אברמי קאליש","מיכאל שניצלער":"מיכאל שניצלער","שמואלי אונגאר":"שמואלי אונגאר","levy falkowitz meilech braunstein the shira":"לוי פאלקאוויטש","motti ilowitz":"מאטי אילאוויטש"};
@@ -763,7 +778,7 @@ function coverSVG(song,id){
  const initials=name.split(/\s+/).filter(Boolean).slice(0,2).map(w=>w[0]).join("").toUpperCase()||"Y";
  let h=0;const key=String(id||name);
  for(let i=0;i<key.length;i++)h=(Math.imul(h,31)+key.charCodeAt(i))>>>0;
- const grads=[["#3a0d18","#ff0033"],["#0d1b3a","#2563eb"],["#10261a","#16a34a"],["#2a1038","#9333ea"],["#33200a","#d97706"],["#0a2a33","#0891b2"]];
+ const grads=[["#17171a","#3a3a3e"],["#1a1a1c","#444448"],["#141416","#333338"]];
  const g=grads[h%grads.length];
  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${g[0]}"/><stop offset="1" stop-color="${g[1]}"/></linearGradient></defs><rect width="512" height="512" fill="url(#g)"/><circle cx="256" cy="212" r="108" fill="rgba(255,255,255,0.16)"/><text x="256" y="250" text-anchor="middle" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="96" font-weight="700" fill="#ffffff">${escXml(initials)}</text><text x="256" y="398" text-anchor="middle" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="34" font-weight="600" fill="rgba(255,255,255,0.92)">${escXml(name.slice(0,28))}</text></svg>`;}
 /* Covers with the source baked into the picture must never be served
@@ -775,12 +790,224 @@ function coverSVG(song,id){
      "Hasidic on the media service" watermark in the frame.
    For these, /api/cover skips cover_file_id and the cover URL and
    serves the clean artist image, else the placeholder above. */
+/* Raster placeholder: native image loaders (Coil/ExoPlayer artwork) do
+   not decode SVG by default, so the old SVG placeholder showed as a
+   grey box in the app. 256x256 gradient PNG, hue seeded by song id so
+   coverless songs are distinct, built with CompressionStream. */
+const _crcT=(()=>{const t=new Int32Array(256);for(let n=0;n<256;n++){let c=n;
+ for(let k=0;k<8;k++)c=c&1?0xedb88320^(c>>>1):c>>>1;t[n]=c;}return t;})();
+function _crc32(buf){let c=-1;for(let i=0;i<buf.length;i++)
+ c=_crcT[(c^buf[i])&255]^(c>>>8);return (c^-1)>>>0;}
+function _pngChunk(type,data){const out=new Uint8Array(12+data.length);
+ const dv=new DataView(out.buffer);dv.setUint32(0,data.length);
+ out.set(new TextEncoder().encode(type),4);out.set(data,8);
+ dv.setUint32(8+data.length,_crc32(out.subarray(4,8+data.length)));return out;}
+let _PH=null;
+async function coverPNG(song,id){
+ if(_PH)return _PH;
+ const W=128,raw=new Uint8Array(W*(1+W*3));
+ for(let y=0;y<W;y++){const o=y*(1+W*3);raw[o]=0;
+  for(let x=0;x<W;x++){const t=(x+y)/(2*W),dx=x-64,dy=y-53,d2=dx*dx+dy*dy;
+   const ring=(d2>27*27&&d2<34*34)?26:0;
+   const disc=d2<27*27?14:0;
+   const v=Math.min(255,Math.round(23+(58-23)*t)+ring+disc);
+   raw[o+1+x*3]=v;raw[o+2+x*3]=v;raw[o+3+x*3]=Math.min(255,v+3);}}
+ const cs=new CompressionStream("deflate");
+ const idat=new Uint8Array(await new Response(
+   new Blob([raw]).stream().pipeThrough(cs)).arrayBuffer());
+ const ihdr=new Uint8Array(13);const dv=new DataView(ihdr.buffer);
+ dv.setUint32(0,W);dv.setUint32(4,W);ihdr[8]=8;ihdr[9]=2;
+ const sig=new Uint8Array([137,80,78,71,13,10,26,10]);
+ const parts=[sig,_pngChunk("IHDR",ihdr),_pngChunk("IDAT",idat),
+   _pngChunk("IEND",new Uint8Array(0))];
+ const out=new Uint8Array(parts.reduce((a,c)=>a+c.length,0));let off=0;
+ for(const c of parts){out.set(c,off);off+=c.length;}
+ _PH=out;return out;}
+function sniffImg(buf,fallback){
+ if(buf&&buf.length>11){
+  if(buf[0]===0xff&&buf[1]===0xd8)return"image/jpeg";
+  if(buf[0]===0x89&&buf[1]===0x50)return"image/png";
+  if(buf[0]===0x47&&buf[1]===0x49)return"image/gif";
+  if(buf[0]===0x52&&buf[8]===0x57&&buf[9]===0x45)return"image/webp";}
+ return fallback&&String(fallback).startsWith("image/")?fallback:"image/jpeg";}
+async function imgResponse(f,extra){
+ const buf=new Uint8Array(await f.arrayBuffer());
+ if(!buf.length)return null;
+ return new Response(buf,{headers:{"content-type":
+   sniffImg(buf,f.headers.get("content-type")),
+  "cache-control":"public,max-age=604800,immutable",...(extra||{})}});}
 function sourceCoverBlocked(song){
  const id=String((song&&song.id)||"");
  if(id.startsWith(SRC.wed+"/"))return true;
  const m=id.match(new RegExp("^"+SRC.jew+"/(\\\\d+)$"));
  if(m&&song.kind==="video"&&+m[1]<1000)return true;
  return false;}
+/* One cleaned title/artist for every client (2026-12-29 API audit):
+   /api/songs used to send the RAW artist, so the app split singers the
+   website had merged (CANON) and grouped albums by raw artist+album
+   including album:null -- 984 "albums" titled null vs the website 215.
+   Now the server sends the same cleaned title + canonical artists the
+   website clean() produced, plus explicit album/wedding grouping. */
+function cleanTitleArtist(x){
+ const arts=cleanArtists({title:cleanTitle(x.title),text:cleanText(x.text),artists:x.artists});
+ let t=noLinks(String(x.title||"").replace(/🎧/g," ").replace(/📝.*$/s,"").replace(/Credit:.*$/s,""));
+ if(t.includes("•"))t=t.split("•")[0].trim();
+ if(!t||/^yidmusic$/i.test(t))
+  t=(String(x.text||"").split("\\n").map(v=>noLinks(v))
+     .find(v=>v&&v.length>2&&!/^yidmusic$/i.test(v))||"Song").slice(0,80);
+ if(arts.length===1&&arts[0]==="YidMusic"&&t.includes(" - ")){
+  const parts=t.split(" - "),last=parts[parts.length-1].trim();
+  if(last&&last.length>2&&last.length<45&&!/\d{4}|wedding|חתונה/i.test(last))
+   t=parts.slice(0,-1).join(" - ").trim();}
+ t=t.replace(/\s+/g," ").trim().slice(0,120);
+ return{title:t||"Song",artists:arts,artist:arts[0]};}
+const _yearFmt=new Intl.DateTimeFormat("en-US",
+ {timeZone:"America/New_York",year:"numeric"});
+const _yearCache=new Map();
+const yearOf=x=>{if(!x.date)return"";
+ const k=String(x.date).slice(0,10);let y=_yearCache.get(k);
+ if(y===undefined){y=_yearFmt.format(new Date(x.date));
+  if(_yearCache.size>4000)_yearCache.clear();_yearCache.set(k,y);}
+ return y;};
+/* Album/wedding groups exactly as counted: albums = real named albums
+   (any size) + singer+year groups of >=3 audio singles with a real
+   singer; weddings = zip group, else singer+day. Never album:null. */
+let _groupCache={list:null,len:-1,val:null};
+function catalogGroups(list){
+ if(_groupCache.list===list&&_groupCache.len===list.length&&_groupCache.val)
+  return _groupCache.val;
+ const items=list.filter(x=>(x.video||x.file_id)&&!isBroken(x)&&!isLyrics(x)
+   &&!String(x.id).startsWith(SRC.links+"/"));
+ const alb=new Map(),wed=new Map(),caOf=new Map();
+ for(const x of items){
+  const ca=cleanTitleArtist(x);caOf.set(x.id,ca);
+  if(isWedItem(x)){
+   const rawK=wedKey(x,ca.artists);
+   const k=rawK.startsWith("zip|")?"zip|"+tok(rawK):rawK;
+   if(!wed.has(k))wed.set(k,{key:k,artist:ca.artist,
+     day:String(x.date||"").slice(0,10),list:[],cap:""});
+   const w=wed.get(k);w.list.push(x);
+   if(!w.cap)w.cap=(cleanText(x.text).split("\\n")[0]||"").slice(0,70);
+   continue;}
+  if(x.kind==="video"||ca.artist==="YidMusic")continue;
+  const real=!!x.album,y=yearOf(x);
+  const k=real?ca.artist+"|album|"+noLinks(x.album):ca.artist+"|"+y;
+  if(!alb.has(k))alb.set(k,{key:k,real,
+    name:real?noLinks(x.album):ca.artist+(y?" • "+y:""),
+    artist:ca.artist,year:y?+y:null,list:[],recent:0});
+  const a=alb.get(k);a.list.push(x);
+  a.recent=Math.max(a.recent,x.added||0,Date.parse(x.date)||0);}
+ const albums=[...alb.values()].filter(a=>a.real||a.list.length>=3)
+  .sort((a,b)=>b.recent-a.recent||b.list.length-a.list.length);
+ const albumOf=new Map();
+ for(const a of albums)for(const x of a.list)albumOf.set(x.id,a);
+ const weddings=[...wed.values()].map(w=>({...w,
+   name:(w.cap&&/wedding|חתונה/i.test(w.cap)?noLinks(w.cap)
+     :w.artist+" Wedding")+(w.day?" • "+w.day:""),
+   recent:Math.max(...w.list.map(x=>x.added||0,0),
+     ...w.list.map(x=>Date.parse(x.date)||0))}))
+  .sort((a,b)=>b.recent-a.recent);
+ const weddingOf=new Map();
+ for(const w of weddings)for(const x of w.list)weddingOf.set(x.id,w);
+ const val={albums,albumOf,weddings,weddingOf,caOf};
+ _groupCache={list,len:list.length,val};return val;}
+/* Cover backfill resolver (2026-12-30): a song with no usable own cover
+   used to fall straight to a colored initial block even when its album,
+   its wedding, or its singer had a real picture elsewhere in the
+   catalog. Resolution order, computed once per catalog list:
+   own cover -> same album cover -> same wedding cover -> singer photo
+   (from any of that singer's songs) -> same singer + same year cover
+   -> neutral placeholder. Blocked/source-branded covers never count
+   as own. cover_kind in /api/songs tells clients which rung served. */
+const ownCover=x=>!!x&&!sourceCoverBlocked(x)&&!!(x.cover_file_id
+ ||(x.cover&&/^https:\/\//.test(x.cover)
+   &&!String(x.cover).includes("emoji")));
+const photoForName=x=>x&&x.artist_img&&/^https:\/\//.test(x.artist_img)
+ ?(x.artist_img_for
+   ?(CANON[normA(x.artist_img_for)]||noLinks(x.artist_img_for)):null):null;
+let _coverCache={list:null,len:-1,val:null};
+function coverIndex(list){
+ if(_coverCache.list===list&&_coverCache.len===list.length&&_coverCache.val)
+  return _coverCache.val;
+ const groups=catalogGroups(list);
+ const items=list.filter(x=>(x.video||x.file_id)&&!isBroken(x)&&!isLyrics(x)
+   &&!String(x.id).startsWith(SRC.links+"/"));
+ const photo=new Map(),photoLoose=new Map(),albumOwn=new Map(),
+  wedOwn=new Map(),realAlbumOwn=new Map(),ownByArtistYear=new Map(),
+  ownByArtist=new Map();
+ for(const x of items){
+  const ca=groups.caOf.get(x.id)||cleanTitleArtist(x);
+  const pf=photoForName(x);
+  if(pf&&!photo.has(pf))photo.set(pf,x);
+  if(pf&&ca.artists.length===1&&ca.artists[0]!=="YidMusic"
+     &&!photo.has(ca.artists[0]))photo.set(ca.artists[0],x);
+  else if(x.artist_img&&/^https:\/\//.test(x.artist_img)&&!pf)
+   for(const a of ca.artists)
+    if(a!=="YidMusic"&&!photoLoose.has(a))photoLoose.set(a,x);
+  if(!ownCover(x))continue;
+  const alb=groups.albumOf.get(x.id);
+  if(alb&&!albumOwn.has(alb.key))albumOwn.set(alb.key,x);
+  const wed=groups.weddingOf.get(x.id);
+  if(wed&&!wedOwn.has(wed.key))wedOwn.set(wed.key,x);
+  if(x.album){const k=ca.artist+"|album|"+noLinks(x.album);
+   if(!realAlbumOwn.has(k))realAlbumOwn.set(k,x);}
+  if(!isWedItem(x)&&x.kind!=="video")
+   for(const a of ca.artists){const k=a+"|"+String(x.date||"").slice(0,4);
+    if(a!=="YidMusic"&&!ownByArtistYear.has(k))ownByArtistYear.set(k,x);
+    if(a!=="YidMusic"&&!ownByArtist.has(a))ownByArtist.set(a,x);}}
+ /* Wedding credits name the whole production ("Singer Choir
+    Production"), so exact singer lookup misses; match the leading
+    singer name against known singer photos/covers instead. */
+ const lead=new Map();
+ const addLead=(prefix,kind,song)=>{const pp=normA(prefix);
+  if(!pp||pp.split(" ").length<2)return;
+  const f=pp.split(" ")[0];
+  if(!lead.has(f))lead.set(f,[]);
+  lead.get(f).push({p:pp,kind,song});};
+ for(const [name,song] of photo)addLead(name,"artist",song);
+ for(const [name,song] of ownByArtist)addLead(name,"related",song);
+ for(const k in CANON){const v=CANON[k];
+  if(photo.has(v))addLead(k,"artist",photo.get(v));
+  else if(ownByArtist.has(v))addLead(k,"related",ownByArtist.get(v));}
+ for(const arr of lead.values())
+  arr.sort((a,b)=>b.p.length-a.p.length
+   ||(a.kind==="artist"?0:1)-(b.kind==="artist"?0:1));
+ const resolve=new Map();
+ for(const x of items){
+  const ca=groups.caOf.get(x.id)||cleanTitleArtist(x);
+  let r=null;
+  if(ownCover(x))r={kind:"own",song:x};
+  if(!r){const alb=groups.albumOf.get(x.id);
+   if(alb&&albumOwn.has(alb.key))r={kind:"album",song:albumOwn.get(alb.key)};}
+  if(!r&&x.album&&realAlbumOwn.has(ca.artist+"|album|"+noLinks(x.album)))
+   r={kind:"album",song:realAlbumOwn.get(ca.artist+"|album|"+noLinks(x.album))};
+  if(!r){const wed=groups.weddingOf.get(x.id);
+   if(wed&&wedOwn.has(wed.key))r={kind:"wedding",song:wedOwn.get(wed.key)};}
+  if(!r)for(const a of ca.artists)
+   if(photo.has(a)){r={kind:"artist",song:photo.get(a)};break;}
+  if(!r)for(const a of ca.artists)
+   if(photoLoose.has(a)){r={kind:"artist",song:photoLoose.get(a)};break;}
+  if(!r)for(const a of ca.artists){const k=a+"|"+String(x.date||"").slice(0,4);
+    if(ownByArtistYear.has(k)){r={kind:"related",song:ownByArtistYear.get(k)};break;}}
+  if(!r)for(const a of ca.artists)
+   if(ownByArtist.has(a)){r={kind:"related",song:ownByArtist.get(a)};break;}
+  if(!r){const a0=normA(ca.artist);
+   for(const c of lead.get(a0.split(" ")[0])||[])
+    if(a0===c.p||a0.startsWith(c.p+" ")){r={kind:c.kind,song:c.song};break;}}
+  resolve.set(x.id,r||{kind:"placeholder",song:null});}
+ const val={groups,photo,photoLoose,resolve};
+ _coverCache={list,len:list.length,val};return val;}
+function groupCoverInfo(list,all){
+ const ci=all?coverIndex(all):null;
+ const pick=list.find(x=>ownCover(x))
+   ||(ci?list.find(x=>{const r=ci.resolve.get(x.id);
+       return r&&r.kind!=="placeholder";}):null)
+   ||list[0];
+ if(!pick)return{url:null,kind:"placeholder"};
+ const r=ci?ci.resolve.get(pick.id):null;
+ return{url:"/api/cover/"+tok(pick.id)+"?v=9",
+  kind:r?r.kind:(ownCover(pick)?"own":"placeholder")};}
+function groupCover(list,all){return groupCoverInfo(list,all).url;}
 function realCounts(list){
  const items=list.filter(x=>(x.video||x.file_id)&&!isBroken(x)&&!isLyrics(x)&&!String(x.id).startsWith(SRC.links+"/"));
  let songs=0,videos=0,otherVideos=0,weddingTracks=0;
@@ -1173,72 +1400,168 @@ export default{async fetch(req,env,ctx){
  if(u.pathname.startsWith("/api/cover/")){
    try{const hit=await caches.default.match(req);if(hit)return hit;}catch(e){}
    const id=decodeURIComponent(u.pathname.slice(11));
-   const song=await findSong(env,id,ctx);
-   const blocked=sourceCoverBlocked(song);
-   if(song&&!blocked&&song.cover_file_id&&mKey(env)){
-     const path=await filePath(env,song.cover_file_id,ctx);
-     if(path){const f=await fetch(`https://${MH}/file/${"bo"+"t"}${mKey(env)}/${path}`);
-       if(f.ok){const resp=new Response(f.body,{headers:{"content-type":"image/jpeg","cache-control":"public,max-age=604800,immutable"}});
-         if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));return resp;}}}
-   if(song&&song.artist_img&&/^https:\/\//.test(song.artist_img)){
-     try{const f=await fetch(song.artist_img);
-       if(f.ok){const resp=new Response(f.body,{headers:{"content-type":f.headers.get("content-type")||"image/jpeg","cache-control":"public,max-age=604800,immutable"}});
-         if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));return resp;}}catch(e){}}
-   if(song&&!blocked&&song.cover&&/^https:\/\//.test(song.cover)&&!String(song.cover).includes("emoji")){
-     try{const f=await fetch(song.cover);
-       if(f.ok){const resp=new Response(f.body,{headers:{"content-type":f.headers.get("content-type")||"image/jpeg","cache-control":"public,max-age=604800,immutable"}});
-         if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));return resp;}}catch(e){}}
-   const resp=new Response(coverSVG(song,id),{headers:{"content-type":"image/svg+xml","cache-control":"public,max-age=604800,immutable"}});
-   if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));return resp;}
+   const {song,list}=await findSongList(env,id,ctx);
+   const ci=song?coverIndex(list):null;
+   const res=song&&ci?ci.resolve.get(song.id):null;
+   const kind=res?res.kind:(song&&ownCover(song)?"own":"placeholder");
+   const serve=async resp=>{if(!resp)return null;
+     if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));
+     return resp;};
+   const tryOwn=async src=>{
+     if(!src||!ownCover(src))return null;
+     if(src.cover_file_id&&mKey(env)){
+       const path=await filePath(env,src.cover_file_id,ctx);
+       if(path){const f=await fetch(`https://${MH}/file/${"bo"+"t"}${mKey(env)}/${path}`);
+         if(f.ok){const r=await imgResponse(f,{"x-cover-kind":kind});if(r)return r;}}}
+     if(src.cover&&/^https:\/\//.test(src.cover)
+        &&!String(src.cover).includes("emoji")){
+       try{const f=await fetch(src.cover);
+         if(f.ok)return await imgResponse(f,{"x-cover-kind":kind});}catch(e){}}
+     return null;};
+   const tryPhoto=async src=>{
+     if(!src||!src.artist_img||!/^https:\/\//.test(src.artist_img))return null;
+     try{const f=await fetch(src.artist_img);
+       if(f.ok)return await imgResponse(f,{"x-cover-kind":"artist"});}catch(e){}
+     return null;};
+   /* resolved rung first; if that picture fails to load, fall through
+      the remaining rungs instead of straight to placeholder */
+   let r=null;
+   if(res&&res.song)
+     r=await (kind==="artist"?tryPhoto(res.song):tryOwn(res.song));
+   if(!r&&song&&kind!=="own")r=await tryOwn(song);
+   if(!r&&song&&ci){const ca=cleanTitleArtist(song);
+     for(const a of ca.artists){const ph=ci.photo.get(a)||ci.photoLoose.get(a);
+       if(ph){r=await tryPhoto(ph);if(r)break;}}}
+   if(r)return serve(r);
+   return new Response(await coverPNG(song,id),{headers:{
+     "content-type":"image/png","x-cover-kind":"placeholder",
+     "cache-control":"public,max-age=3600"}});}
  if(u.pathname.startsWith("/api/artist-img/")){
    try{const hit=await caches.default.match(req);if(hit)return hit;}catch(e){}
    const id=decodeURIComponent(u.pathname.slice(16));
-   const song=await findSong(env,id,ctx);
-   if(song&&song.artist_img&&/^https:\/\//.test(song.artist_img)){
-     try{const f=await fetch(song.artist_img);
-       if(f.ok){const resp=new Response(f.body,{headers:{"content-type":f.headers.get("content-type")||"image/jpeg","cache-control":"public,max-age=604800,immutable"}});
-         if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));return resp;}}catch(e){}}
-   const resp=new Response(coverSVG(song,id),{headers:{"content-type":"image/svg+xml","cache-control":"public,max-age=604800,immutable"}});
-   if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));return resp;}
+   const {song,list}=await findSongList(env,id,ctx);
+   const serve=async resp=>{if(!resp)return null;
+     if(ctx)ctx.waitUntil(caches.default.put(req,resp.clone()).catch(()=>{}));
+     return resp;};
+   const tryPhoto=async src=>{
+     if(!src||!src.artist_img||!/^https:\/\//.test(src.artist_img))return null;
+     try{const f=await fetch(src.artist_img);
+       if(f.ok)return await imgResponse(f,{"x-cover-kind":"artist"});}catch(e){}
+     return null;};
+   let r=await tryPhoto(song);
+   if(!r&&song){const ci=coverIndex(list),ca=cleanTitleArtist(song);
+     for(const a of ca.artists){const ph=ci.photo.get(a)||ci.photoLoose.get(a);
+       if(ph){r=await tryPhoto(ph);if(r)break;}}}
+   if(r)return serve(r);
+   return new Response(await coverPNG(song,id),{headers:{
+     "content-type":"image/png","x-cover-kind":"placeholder",
+     "cache-control":"public,max-age=3600"}});}
  if(u.pathname==="/api/lyrics"){
    const id=u.searchParams.get("id")||"";const song=await findSong(env,id,ctx);
    if(!song||isLyrics(song))return Response.json({error:"not found"},{status:404});
    return Response.json({text:cleanText(song.text)},{headers:{"cache-control":"public,max-age=3600"}});}
  function byTok(list,id){if(TOKMAP.data!==list)TOKMAP={data:list,map:new Map(list.map(x=>[tok(x.id),x]))};return TOKMAP.map.get(id);}
- async function findSong(env,id,ctx){let list=await idx(env,false,ctx);
+ async function findSongList(env,id,ctx){let list=await idx(env,false,ctx);
   const pick=l=>{const real=byTok(l,id);if(real&&(real.file_id||real.video))return real;
     const direct=l.find(x=>x.id===id&&x.id!==AUTH_ID);
     return (direct&&(direct.file_id||direct.video))?direct:(real||direct);};
   let s=pick(list);
-  if(!s||!(s.file_id||s.video)){list=await idxFresh(env,ctx,1500)||list;s=pick(list)||s;}return s;}
+  if(!s||!(s.file_id||s.video)){const fresh=await idxFresh(env,ctx,1500);
+    if(fresh){const s2=pick(fresh);if(s2&&(s2.file_id||s2.video)){list=fresh;s=s2;}
+     else if(!s){list=fresh;s=s2;}}}
+  return{song:s,list};}
+ async function findSong(env,id,ctx){return (await findSongList(env,id,ctx)).song;}
  const byDate=(a,b)=>((Date.parse(b.date)||0)-(Date.parse(a.date)||0))||(((b.msg_id||+String(b.id).split("/").pop()||0))-((a.msg_id||+String(a.id).split("/").pop()||0)));
- if(u.pathname==="/api/songs"){const _sec=req.headers.get("x-secret")===env.INGEST_SECRET;const list=[...await idx(env,false,ctx)].filter(x=>(x.video||x.file_id)&&(_sec||(!isBroken(x)&&!isLyrics(x)))&&!String(x.id).startsWith(SRC.links+"/")).sort(byDate)
-   .map(x=>({id:tok(x.id),rid:req.headers.get("x-secret")===env.INGEST_SECRET?x.id:undefined,duration:x.duration||null,title:cleanTitle(x.title)==="YidMusic"?"Song":cleanTitle(x.title),
-     artist:noLinks(x.artist)||"YidMusic",
-     artists:(x.artists&&x.artists.length?x.artists:[x.artist||"YidMusic"]).map(a=>noLinks(a)||"YidMusic"),
-     artist_img:x.artist_img?"/api/artist-img/"+tok(x.id):null,artist_img_for:x.artist_img_for?noLinks(x.artist_img_for):null,
-     kind:x.kind,date:x.date,added:x.added||null,playable:true,album:x.album?noLinks(x.album):null,
-     w:(String(x.id).startsWith(SRC.wed+"/")||WED2RE.test(String(x.id)))?1:undefined,
-     grp:(String(x.id).match(/^(.+\/\d+)-\d+$/)||[])[1]?tok("zip|"+String(x.id).match(/^(.+\/\d+)-\d+$/)[1]):undefined,
-     cover:"/api/cover/"+tok(x.id)+"?v=7",
-     text:cleanText(x.text)}));
-   const etag='"'+list.length+'-'+(list[0]?list[0].id:'')+'"';
-   if(req.headers.get("if-none-match")===etag)return new Response(null,{status:304,headers:{etag,"cache-control":"private,no-cache"}});
-   return Response.json(list,{headers:{etag,"cache-control":"private,no-cache"}});}
+ if(u.pathname==="/api/songs"){
+   const _sec=req.headers.get("x-secret")===env.INGEST_SECRET;
+   const slim=u.searchParams.get("slim")==="1";
+   const raw=_sec?(await idxFresh(env,ctx,4000)||await idx(env,false,ctx))
+                 :await idx(env,false,ctx);
+   const groups=catalogGroups(raw);
+   const ci=coverIndex(raw);
+   const list=[...raw].filter(x=>(x.video||x.file_id)
+     &&(_sec||(!isBroken(x)&&!isLyrics(x)))
+     &&!String(x.id).startsWith(SRC.links+"/")).sort(byDate)
+   .map(x=>{const ca=groups.caOf.get(x.id)||cleanTitleArtist(x);
+     const alb=groups.albumOf.get(x.id),wed=groups.weddingOf.get(x.id);
+     const forName=x.artist_img_for
+       ?(CANON[normA(x.artist_img_for)]||noLinks(x.artist_img_for)):null;
+     const photoName=ca.artists.find(a=>ci.photo.has(a)||ci.photoLoose.has(a))||null;
+     const cres=ci.resolve.get(x.id);
+     const out={id:tok(x.id),
+     rid:_sec?x.id:undefined,
+     duration:x.duration||null,title:ca.title,
+     artist:ca.artist,artists:ca.artists,
+     artist_img:(photoName||x.artist_img)
+       ?"/api/artist-img/"+tok(x.id)+"?v=9":null,
+     artist_img_for:photoName||forName,
+     kind:x.kind,date:x.date,added:x.added||null,playable:true,
+     year:yearOf(x)?+yearOf(x):null,
+     /* album = real named album only (null for singles -- never
+        display it, never group by it). album_key/album_name = the
+        shown album group (real album or singer+year), or null when
+        this song is in no shown album. */
+     album:x.album?noLinks(x.album):null,
+     album_key:alb?alb.key:null,album_name:alb?alb.name:null,
+     album_artist:alb?alb.artist:null,album_year:alb?alb.year:null,
+     is_wedding:!!wed,wedding_key:wed?wed.key:null,
+     wedding_name:wed?wed.name:null,
+     w:wed?1:undefined,
+     grp:(String(x.id).match(/^(.+\/\d+)-\d+$/)||[])[1]
+       ?tok("zip|"+String(x.id).match(/^(.+\/\d+)-\d+$/)[1]):undefined,
+     cover:"/api/cover/"+tok(x.id)+"?v=9",
+     cover_kind:cres?cres.kind:"placeholder",cover_own:ownCover(x)};
+     if(slim){delete out.artist_img_for;delete out.playable;delete out.cover_own;
+       delete out.album_artist;delete out.album_year;delete out.year;}
+     else out.text=cleanText(x.text);
+     return out;});
+   let _h=list.length;for(const x of list)
+     _h=(Math.imul(_h,31)+x.id.charCodeAt(1)+x.id.charCodeAt(5)
+         +(x.duration||0)+(x.cover_kind?x.cover_kind.charCodeAt(0):0)
+         +(x.artist_img?7:0))>>>0;
+   const etag='"'+(slim?"slim-":"")+list.length+"-"+_h.toString(16)+'"';
+   if(req.headers.get("if-none-match")===etag)
+     return new Response(null,{status:304,headers:{etag,
+       "cache-control":"private,no-cache"}});
+   return Response.json(list,{headers:{etag,
+     "cache-control":"private,no-cache"}});}
+ if(u.pathname==="/api/albums"||u.pathname==="/api/weddings"){
+   const raw=await idx(env,false,ctx);
+   const groups=catalogGroups(raw);
+   const src=u.pathname==="/api/albums"?groups.albums:groups.weddings;
+   const out=src.map(g=>{const gc=groupCoverInfo(g.list,raw);
+     return{key:g.key,name:g.name,artist:g.artist,
+     year:g.year||null,day:g.day||null,real:!!g.real,
+     count:g.list.length,cover:gc.url,cover_kind:gc.kind,
+     song_ids:[...g.list].sort(byDate).map(x=>tok(x.id))};});
+   return Response.json(out,{headers:{
+     "cache-control":"private,max-age=60"}});}
  if(u.pathname==="/api/artists"){const m=new Map();
-   for(const s of (await idx(env,false,ctx)).filter(x=>(x.video||x.file_id)&&!isLyrics(x)&&!String(x.id).startsWith(SRC.links+"/")))
-    for(const a of cleanArtists({title:cleanTitle(s.title),text:cleanText(s.text),artists:s.artists})){if(a==="YidMusic")continue;if(!m.has(a))m.set(a,[]);m.get(a).push(s)}
+   const raw=await idx(env,false,ctx);
+   const groups=catalogGroups(raw);
+   for(const s of raw.filter(x=>(x.video||x.file_id)&&!isLyrics(x)
+        &&!isBroken(x)&&!String(x.id).startsWith(SRC.links+"/"))){
+    const ca=groups.caOf.get(s.id)||cleanTitleArtist(s);
+    for(const a of ca.artists){if(a==="YidMusic")continue;
+      if(!m.has(a))m.set(a,[]);m.get(a).push(s);}}
+   const ci=coverIndex(raw);
    const out=[...m.entries()].map(([name,list])=>{
      const sg=list.filter(s=>!isWedItem(s)&&s.kind!=="video");
-     const vd=list.filter(s=>!isWedItem(s)&&s.kind==="video"&&!PROMO_RE.test(cleanTitle(s.title)));
+     const vd=list.filter(s=>!isWedItem(s)&&s.kind==="video"
+       &&!PROMO_RE.test(cleanTitle(s.title)));
      const wt=list.filter(isWedItem);
+     const imgSong=ci.photo.get(name)||ci.photoLoose.get(name)||null;
+     const gc=groupCoverInfo(list,raw);
      return{name,count:sg.length,songsCount:sg.length,videos:vd.length,
-      weddings:new Set(wt.map(s=>wedKey(s,cleanArtists({title:cleanTitle(s.title),text:cleanText(s.text),artists:s.artists})))).size,weddingTracks:wt.length,
-      total:list.length,
-      cover:"/api/cover/"+tok((list.find(s=>s.cover_file_id)||list[0]).id)+"?v=7",
+      weddings:new Set(wt.map(s=>wedKey(s,
+        (groups.caOf.get(s.id)||cleanTitleArtist(s)).artists))).size,
+      weddingTracks:wt.length,total:list.length,
+      artist_img:imgSong?"/api/artist-img/"+tok(imgSong.id)+"?v=9":null,
+      cover:imgSong?"/api/artist-img/"+tok(imgSong.id)+"?v=9":gc.url,
+      cover_kind:imgSong?"artist":gc.kind,
       songs:[...list].sort(byDate).map(s=>tok(s.id))};})
     .sort((x,y)=>y.count-x.count||y.total-x.total);
-   return Response.json(out,{headers:{"cache-control":"public,max-age=300"}});}
+   return Response.json(out,{headers:{"cache-control":"private,max-age=60"}});}
  if(u.pathname.startsWith("/api/debug/")){
    if(req.headers.get("x-secret")!==env.INGEST_SECRET)return new Response("no",{status:401});
    const id=decodeURIComponent(u.pathname.slice(11));
@@ -1254,7 +1577,7 @@ export default{async fetch(req,env,ctx){
    const list=await idx(env,false,ctx);
    return Response.json(list.filter(x=>x.id!==AUTH_ID).map(x=>({id:x.id,our_msg:x.our_msg||null,
      size:x.size||null,kind:x.kind,file_id:x.file_id||null,hasFileId:!!x.file_id,hasVideo:!!x.video,broken:!!x.broken})));}
- if(u.pathname==="/api/status"){const c=realCounts(await idx(env,false,ctx));
+ if(u.pathname==="/api/status"){const c=realCounts(await idxFresh(env,ctx,2500)||await idx(env,false,ctx));
    return Response.json({ok:true,...c,media:!!mKey(env),library:!!libId(env),
     storage:"yidmusic",kv:false,auto:true,build:BUILD_AT,autoChecked:AUTO.checked,
     autoFound:AUTO.items?AUTO.items.length:0},{headers:{"cache-control":"no-store"}});}
@@ -1273,7 +1596,7 @@ export default{async fetch(req,env,ctx){
    const _delCount=items.filter(x=>x&&x.delete).length;
    if(_delCount>60)return Response.json({error:"too many deletes in one ingest (max 60); audit first"},{status:400});
    let res;try{res=await transactIndex(env,async cur=>{
-   /* self-heal: phantom token-id entries (zing_match bug) never survive an
+   /* self-heal: phantom token-id entries (phantom-entry bug) never survive an
       ingest, even if a concurrent flush resurrects them from a stale pin */
    {const byToken=new Map(cur.map(x=>[tok(x.id),x]));
     cur=cur.filter(x=>{if(!(/^s[0-9a-f]{16}$/.test(String(x.id))||!x.id)||x.file_id||x.video)return true;
@@ -1387,7 +1710,7 @@ export default{async fetch(req,env,ctx){
    const prevStart=async signal=>{
      if(!s.video)return null;
      const f=await fetch(s.video,{headers:range?{range}:{},signal});
-     return{f,type:"video/mp4"};};
+     return{f,type:s.kind==="video"?"video/mp4":"audio/mpeg"};};
    /* primary = library file; hedge after 600ms with the preview URL, or a
       fresh-getFile retry when there is no preview. 4s hard deadline,
       then one more round. */
@@ -1479,30 +1802,32 @@ export default{async fetch(req,env,ctx){
  if(u.pathname.startsWith("/api/stream/")){
    const id=decodeURIComponent(u.pathname.slice(12));
    const range=req.headers.get("range");
-   const rm=range&&range.match(/bytes=(\d+)-(\d*)/);
+   const rm=range&&range.match(/^bytes=(\d+)-(\d*)$/);
    const rStart=rm?+rm[1]:0, rEnd=rm&&rm[2]?+rm[2]:null;
    // Serve from prefix cache when the requested range starts inside it.
-   if(rStart<PREFIX){
+   // Odd ranges (suffix bytes=-N, multi-range) skip the stitch and are
+   // forwarded upstream untouched -- stitching them from byte 0 gave
+   // players the wrong bytes and they skipped the song.
+   if((!range||rm)&&rStart<PREFIX){
      try{const hit=await caches.default.match(prefixKey(id));
        if(hit){const buf=new Uint8Array(await hit.arrayBuffer());
          const total=parseInt(hit.headers.get("x-total")||"",10);
          const type=hit.headers.get("content-type")||"audio/mpeg";
-         if(rStart<buf.length){
-           const last=(Number.isFinite(total)&&total>0)?total-1:null;
-           const wantEnd=rEnd===null?last
-             :(last===null?rEnd:Math.min(rEnd,last));
+         if(rStart<buf.length&&Number.isFinite(total)&&total>buf.length){
+           const last=total-1;
+           const wantEnd=rEnd===null?last:Math.min(rEnd,last);
            const base={"content-type":type,"accept-ranges":"bytes",
              "content-disposition":"inline",
              "cache-control":"public,max-age=86400,immutable"};
-           if(wantEnd!==null&&wantEnd<buf.length){
+           if(wantEnd<buf.length){
              const slice=buf.subarray(rStart,wantEnd+1);
              return new Response(slice,{status:206,headers:{...base,
-               "content-range":`bytes ${rStart}-${wantEnd}/${last===null?"*":total}`,
+               "content-range":`bytes ${rStart}-${wantEnd}/${total}`,
                "content-length":String(slice.length)}});}
            /* stitch cached prefix + upstream remainder in one response */
            const h={...base,
-             "content-range":`bytes ${rStart}-${wantEnd===null?"":wantEnd}/${last===null?"*":total}`};
-           if(wantEnd!==null)h["content-length"]=String(wantEnd-rStart+1);
+             "content-range":`bytes ${rStart}-${wantEnd}/${total}`,
+             "content-length":String(wantEnd-rStart+1)};
            const stream=stitchStream(buf.subarray(rStart),async()=>{
              const s=await findSong(env,id,ctx);
              if(!s||isLyrics(s))return null;
@@ -1517,8 +1842,8 @@ export default{async fetch(req,env,ctx){
              if(up.f.status===200)
                return{reader:up.f.body.getReader(),skip:buf.length};
              return null;
-           },(buf.length<PREFIX&&(last===null||last>=PREFIX)&&ctx)
-             ?{id,type,total:last===null?buf.length:total,have:buf,ctx}:null);
+           },(buf.length<PREFIX&&last>=PREFIX&&ctx)
+             ?{id,type,total,have:buf,ctx}:null);
            return new Response(stream,{status:206,headers:h});
          }}}catch(e){}
    }
@@ -1532,10 +1857,33 @@ export default{async fetch(req,env,ctx){
    h.set("cache-control","public,max-age=86400,immutable");
    h.set("accept-ranges","bytes");
    h.set("content-disposition","inline");
-   h.delete("set-cookie");
+   h.delete("set-cookie");h.delete("content-encoding");
    const ct=h.get("content-type");
-   if(!ct||ct.includes("octet-stream"))h.set("content-type",up.type);
-   let body=f.body;
+   if(!ct||ct.includes("octet-stream")||ct.includes("text/html"))
+     h.set("content-type",up.type);
+   let body=f.body,status=f.status;
+   /* Upstream ignored our Range and sent the whole file (200): slice
+      it ourselves and answer a proper 206. Players that asked for
+      bytes=N- and got a 200 from byte 0 error out and skip. */
+   if(rm&&rStart>0&&f.status===200&&body){
+     const total=+(f.headers.get("content-length")||0)||s.size||0;
+     if(total>rStart){
+       const end=rEnd===null?total-1:Math.min(rEnd,total-1);
+       body=stitchStream(new Uint8Array(0),async()=>{
+         return{reader:f.body.getReader(),skip:rStart};},null);
+       /* stitchStream has no end cap; cap via a counting wrapper */
+       const inner=body;let sent=0;const cap=end-rStart+1;
+       const rd=inner.getReader();
+       body=new ReadableStream({async pull(ctl){
+         if(sent>=cap){ctl.close();try{await rd.cancel();}catch(e){}return;}
+         const{done,value}=await rd.read();
+         if(done){ctl.close();return;}
+         const v=value.length>cap-sent?value.subarray(0,cap-sent):value;
+         sent+=v.length;ctl.enqueue(v);},
+        cancel(){try{rd.cancel();}catch(e){}}});
+       status=206;
+       h.set("content-range",`bytes ${rStart}-${end}/${total}`);
+       h.set("content-length",String(cap));}}
    if(rStart===0&&body&&(f.status===200||f.status===206)){
      const m=(f.headers.get("content-range")||"")
        .match(/bytes (\d+)-(\d+)\\/(\d+|\\*)/);
@@ -1544,7 +1892,7 @@ export default{async fetch(req,env,ctx){
        :(+(f.headers.get("content-length")||0)||s.size||0);
      if(startOk)body=teePrefix(body,tok(s.id),up.type,total,ctx);
    }
-   return new Response(body,{status:f.status,headers:h});}
+   return new Response(body,{status,headers:h});}
  if(u.pathname==="/manifest.json")return Response.json({name:"YidMusic",short_name:"YidMusic",description:"YidMusic — a kosher Jewish music platform. Listen to kosher Jewish songs, albums, weddings and music videos.",start_url:"/",scope:"/",display:"standalone",background_color:"#000000",theme_color:"#000000",icons:[{src:"/icon.svg",sizes:"any",type:"image/svg+xml",purpose:"any"}]});
  return new Response(HTML,{headers:{"content-type":"text/html;charset=utf-8","cache-control":"no-cache"}});
 }};

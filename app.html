@@ -17,7 +17,7 @@ input,textarea{-webkit-user-select:text;user-select:text}
 img{-webkit-user-drag:none}
 html,body{overflow-x:hidden;overflow-x:clip;margin:0;background:var(--bg);color:var(--txt);font-family:Roboto,"Segoe UI",Arial,sans-serif}
 button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;padding:0}
-img{display:block;object-fit:cover;background:linear-gradient(135deg,#3a0d18,#1c1c1c)}
+img{display:block;object-fit:cover;background:#1c1c1e}
 svg.ic{width:24px;height:24px;fill:currentColor;flex:none;display:block}
 ::-webkit-scrollbar{display:none}*{scrollbar-width:none}
 /* ---------- top bar ---------- */
@@ -30,7 +30,7 @@ svg.ic{width:24px;height:24px;fill:currentColor;flex:none;display:block}
 .tbtn{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;color:#fff;position:relative}
 .tbtn:active{background:#272727}
 .tbtn .dot{position:absolute;top:7px;right:8px;width:8px;height:8px;border-radius:50%;background:var(--red)}
-.avatar{width:32px;height:32px;border-radius:50%;background:#7b61ff;display:grid;place-items:center;font-weight:600;font-size:15px;margin-left:4px}
+.avatar{width:32px;height:32px;border-radius:50%;background:#3a3a3e;display:grid;place-items:center;font-weight:600;font-size:15px;margin-left:4px}
 #topSearch{display:none}
 /* ---------- layout ---------- */
 #side{display:none}
@@ -484,9 +484,9 @@ const noSrcText=x=>String(x||'').split('\n')
 /* Singer canonical names (2026-12-29): EN/HE/Yiddish spellings of the same
    singer -> ONE name, so singer pages and albums never split (e.g. Shmuel +
    שמואל, Hershy Bleich + הערשי בלייך). Keys are norm0() forms; values are the
-   Zing heName, except the long-standing Yiddish spellings already shown
+   artist-directory heName, except the long-standing Yiddish spellings already shown
    (אברהם פריעד etc.) which stay. Built only from singers evidenced in
-   seed.json / Drive album folders / prior ALIAS, matched in zing-artists.json
+   seed.json / Drive album folders / prior ALIAS, matched in the artist directory
    (2597). Unknown names pass through unchanged; 'YidMusic' stays honest. */
 const CANON={"duvid feder":"דוד פעדער","דוד פעדער":"דוד פעדער","zanvil weinberger":"זיינוויל וויינבערגער","זאנוויל וויינברגר":"זיינוויל וויינבערגער","abish brodt":"אביש בראדט","אביש בראדט":"אביש בראדט","ahrele samet":"אהר'לע סאמעט","אהר לע סאמעט":"אהר'לע סאמעט","8th day":"להקת יום השמיני","להקת יום השמיני":"להקת יום השמיני","akiva gelb":"עקיבא געלב","עקיבא געלב":"עקיבא געלב","ari samet":"ארי סאמעט","ארי סאמעט":"ארי סאמעט","amram adar":"עמרם אדר","עמרם אדר":"עמרם אדר","ari goldwag":"ארי גולדוואג","ארי גולדוואג":"ארי גולדוואג","ari hill":"ארי היל","ארי היל":"ארי היל","avraham chaim green":"אברהם חיים גרין","אברהם חיים גרין":"אברהם חיים גרין","avraham fried":"אברהם פריעד","אברהם פריד":"אברהם פריעד","avreimi moshkovitz":"אברימי מושקוביץ","אברימי מושקוביץ":"אברימי מושקוביץ","avrum shmuel wieder":"אברהם שמואל ווידער","אברהם שמואל ווידער":"אברהם שמואל ווידער","avrum mordche schwartz":"אברהם מרדכי שווארץ","אברהם מרדכי שווארץ":"אברהם מרדכי שווארץ","avrumi weinberg":"אברומי וינברג","אברומי וינברג":"אברומי וינברג","baruch levine":"ברוך לוין","ברוך לוין":"ברוך לוין","benny friedman":"בני פרידמן","בני פרידמן":"בני פרידמן","beri weber":"בערי וועבער","בערי וועבער":"בערי וועבער","bobov":"באבוב","באבוב":"באבוב","chaim green":"חיים גרין","חיים גרין":"חיים גרין","chaim gold":"חיים גולד","חיים גולד":"חיים גולד","chaim meir erps cme":"חיים מאיר ערפס","חיים מאיר ערפס":"חיים מאיר ערפס","chaim shlomo mayesz":"חיים שלמה מאיעס","חיים שלמה מאיעס":"חיים שלמה מאיעס","chili genuth":"חילי גענוד","חילי גענוד":"חילי גענוד","don stern":"דן שטערן","דן שטערן":"דן שטערן","dovy meisels":"דובי מייזעלס","דובי מייזעלס":"דובי מייזעלס","dudi kalish":"דודי קאליש","דודי קאליש":"דודי קאליש","dudi knopfler":"דודי קנאפלער","דודי קנאפלער":"דודי קנאפלער","duvid pinches roth":"דוד פינחס ראטה","דוד פינחס ראטה":"דוד פינחס ראטה","hanan ben ari":"חנן בן ארי","חנן בן ארי":"חנן בן ארי","harel tal":"הראל טל","הראל טל":"הראל טל","hershy weinberger":"הערשי וויינבערגער","הערשי וויינבערגער":"הערשי וויינבערגער","isaac honig":"אייזיק האניג","אייזיק האניג":"אייזיק האניג","joey newcomb":"יוסף ניוקומב","יוסף ניוקומב":"יוסף ניוקומב","leiby moskowitz":"לייבי מאשקאוויטש","לייבי מאשקאוויטש":"לייבי מאשקאוויטש","leiby wieder":"לייבי ווידער","לייבי ווידער":"לייבי ווידער","levy falkowitz":"לוי פאלקאוויטש","לוי פאלקאוויטש":"לוי פאלקאוויטש","lipa schmeltzer":"ליפא שמעלצער","ליפא שמעלצר":"ליפא שמעלצער","matt dubb":"מאט דאב","מאט דאב":"מאט דאב","menachem moskowitz":"מנחם מאשקאוויטש","מנחם מאשקאוויטש":"מנחם מאשקאוויטש","mendel roth":"מענדל ראטה","מענדל ראטה":"מענדל ראטה","mendy weiss":"מענדי ווייס","מענדי ווייס":"מענדי ווייס","michoel schnitzler":"מיכאל שניצלער","מיכאל שניצלר":"מיכאל שניצלער","moshe damen":"משה דמן","משה דמן":"משה דמן","moshe eisenberg":"משה אייזנבערג","משה אייזנבערג":"משה אייזנבערג","moshe goldman":"משה גאלדמאן","משה גאלדמאן":"משה גאלדמאן","moshe klein":"משה קליין","משה קליין":"משה קליין","moshe laufer":"משה לאופר","משה לאופר":"משה לאופר","moshe shtekel":"משה שטעקל","משה שטעקל":"משה שטעקל","moshi mendelson":"מוישי מנדלסון","מוישי מנדלסון":"מוישי מנדלסון","moshe tischler":"משה טישלר","משה טישלר":"משה טישלר","moshy kraus":"משה קרויס","משה קרויס":"משה קרויס","motty ilowitz":"מאטי אילאוויטש","מאטי אילאוויטש":"מאטי אילאוויטש","motty atias":"מאטי אטיאס","מאטי אטיאס":"מאטי אטיאס","naftali blumenthal":"נפתלי בלומנטל","נפתלי בלומנטל":"נפתלי בלומנטל","nussy fuchs":"נותי פוקס","נותי פוקס":"נותי פוקס","pini einhorn":"פיני איינהורן","פיני איינהורן":"פיני איינהורן","satmar":"סאטמאר","סאטמאר":"סאטמאר","shai abramson":"שי אברמסון","שי אברמסון":"שי אברמסון","shimmy engel":"שמעי ענגעל","שמעי ענגעל":"שמעי ענגעל","shir v shevach":"שיר ושבח","שיר ושבח":"שיר ושבח","shloime gertner":"שלומי גערטנער","שלומי גרטנר":"שלומי גערטנער","shlomo yakov weber":"שלמה יעקב וועבער","שלמה יעקב וועבער":"שלמה יעקב וועבער","shmuel":"שמואל","שמואל":"שמואל","shmueli ungar":"שמואלי אונגאר","שמילי אונגר":"שמואלי אונגאר","shmulik sukkot":"שמוליק סוכות","שמוליק סוכות":"שמוליק סוכות","shulem saal":"שלום סאאל","שלום סאאל":"שלום סאאל","sruly green":"שרולי גרין","שרולי גרין":"שרולי גרין","tzali gold":"בצלאל גאלד","בצלאל גאלד":"בצלאל גאלד","velvel feldman":"וועלוול פעלדמאן","וועלוול פעלדמאן":"וועלוול פעלדמאן","yaakov shwekey":"יעקב שוואקי","יעקב שוואקי":"יעקב שוואקי","yakov yitzchok weingarten":"יעקב יצחק וויינגארטן","יעקב יצחק וויינגארטן":"יעקב יצחק וויינגארטן","yanki rothschild":"יענקי רוטשילד","יענקי רוטשילד":"יענקי רוטשילד","yechiel schron":"יחיאל שראן","יחיאל שראן":"יחיאל שראן","yehuda green":"יהודה גרין","יהודה גרין":"יהודה גרין","yermie damen":"ירמי דמן","ירמי דמן":"ירמי דמן","yiddish nachas":"אידיש נחת","אידיש נחת":"אידיש נחת","yidi bialostozky":"יודי ביאלוסטוצקי","יודי ביאלוסטוצקי":"יודי ביאלוסטוצקי","yissocher gutman":"יששכר גוטמאן","יששכר גוטמאן":"יששכר גוטמאן","yoel binyamin weiss":"יואל בנימין ווייס","יואל בנימין ווייס":"יואל בנימין ווייס","yoeli klein":"יואלי קליין","יואלי קליין":"יואלי קליין","yoely lebovits":"יואלי לעבאוויטש","יואלי לעבאוויטש":"יואלי לעבאוויטש","yonason schwartz":"יונתן שווארץ","יונתן שווארץ":"יונתן שווארץ","yoni z":"יוני זיגלבוים","יוני זיגלבוים":"יוני זיגלבוים","yosef zev braver":"יוסף זאב בראווער","יוסף זאב בראווער":"יוסף זאב בראווער","yossi desser":"יוסי דעססער","יוסי דעססער":"יוסי דעססער","zusha":"זושא","זושא":"זושא","nachman fuchs":"נחמן פוקס","נחמן פוקס":"נחמן פוקס","gershy schwarcz":"גערשי שווארץ","גערשי שווארץ":"גערשי שווארץ","yakov shlomo gross":"יעקב שלמה גראס","יעקב שלמה גראס":"יעקב שלמה גראס","hershel rosenberg":"הערשל ראזענבערג","הערשל ראזענבערג":"הערשל ראזענבערג","thank you hashem tyh":"טנקיו השם","טנקיו השם":"טנקיו השם","cheskie weisz":"משה יחזקי' ווייס","משה יחזקי ווייס":"משה יחזקי' ווייס","chaim mordche feuerwerker":"חיים מרדכי פייערווערגער","חיים מרדכי פייערווערגער":"חיים מרדכי פייערווערגער","mendy twerski":"מענדי טווערסקי","מענדי טווערסקי":"מענדי טווערסקי","yossi lauber":"יוסי לויבער","יוסי לויבער":"יוסי לויבער","yiddishe velt":"אידישע וועלט","אידישע וועלט":"אידישע וועלט","shmili landau":"שמילי לאנדא","שמילי לאנדא":"שמילי לאנדא","shmuel dovid landau":"שמואל דוד לאנדא","שמואל דוד לאנדא":"שמואל דוד לאנדא","gershy israeli":"גרשי ישראלי","גרשי ישראלי":"גרשי ישראלי","kalmey schwartz":"קלמי שווארץ","קלמי שווארץ":"קלמי שווארץ","dovid rotberg":"דוד רוטברג","דוד רוטברג":"דוד רוטברג","duvid schwarcz":"דוד שווארץ","דוד שווארץ":"דוד שווארץ","dj farbreng":"די ג'יי פארברענג","די ג יי פארברענג":"די ג'יי פארברענג","berel faiden":"בערל פיידן","בערל פיידן":"בערל פיידן","mordechai v landau":"מרדכי וואלף לאנדא","מרדכי וואלף לאנדא":"מרדכי וואלף לאנדא","hershy bleich":"הערשי בלייך","הערשי בלייך":"הערשי בלייך","thank you hashem":"טנקיו ה","טנקיו ה":"טנקיו ה","heedy rosenberg":"הידי רוזנברג","הידי רוזנברג":"הידי רוזנברג","lazer weinstock":"אליעזר וויינשטאק","אליעזר וויינשטאק":"אליעזר וויינשטאק","avrumy holczler":"אברמי האלצלער","אברמי האלצלער":"אברמי האלצלער","laybi daitsch":"לייבי דייטש","לייבי דייטש":"לייבי דייטש","shmaya klein":"שמעי' קליין","שמעי קליין":"שמעי' קליין","chananya rotenberg":"חנניה רוטנברג","חנניה רוטנברג":"חנניה רוטנברג","roimemu choir":"מקהלת רוממו","מקהלת רוממו":"מקהלת רוממו","akiva elbogen":"עקיבא עלבויגן","עקיבא עלבויגן":"עקיבא עלבויגן","tyh boys":"ילדי טנקיו ה","ילדי טנקיו ה":"ילדי טנקיו ה","mareches satmar":"מערכת סאטמאר","מערכת סאטמאר":"מערכת סאטמאר","sendy oppman":"סנדי אופמן","סנדי אופמן":"סנדי אופמן","nachman cohen":"נחמן כהן","נחמן כהן":"נחמן כהן","אברהם פריעד":"אברהם פריעד","זיינוויל וויינבערגער":"זיינוויל וויינבערגער","motti steinmetz":"מאטי שטיינמענץ","מאטי שטיינמענץ":"מאטי שטיינמענץ","mordechai werdyger":"מרדכי ווערדיגער","מרדכי ווערדיגער":"מרדכי ווערדיגער","ליפא שמעלצער":"ליפא שמעלצער","שלומי גערטנער":"שלומי גערטנער","avrumi kalish":"אברמי קאליש","אברמי קאליש":"אברמי קאליש","מיכאל שניצלער":"מיכאל שניצלער","שמואלי אונגאר":"שמואלי אונגאר","levy falkowitz meilech braunstein the shira":"לוי פאלקאוויטש","motti ilowitz":"מאטי אילאוויטש"};
 const ALIAS={};for(const k in CANON)(ALIAS[CANON[k]]??=[]).push(k);
@@ -513,7 +513,7 @@ function clean(s){
  return{...s,name:nm,artists:arts,artist:arts[0],artist_img_for:imgFor,text:tx,_ts:Date.parse(s.date)||0,
   _nn:norm0(nm),_na:norm0(arts.join(' ')+' '+arts.flatMap(a=>ALIAS[a]||[]).join(' ')),_nx:tx?norm0(tx):'',
   artist_img:s.artist_img&&!String(s.artist_img).startsWith('http')?s.artist_img:(s.artist_img?'/api/artist-img/'+encodeURIComponent(s.id):null),
-  cover:s.cover&&!s.cover.includes('emoji')&&!String(s.cover).startsWith('http')?s.cover:'/api/cover/'+encodeURIComponent(s.id)+'?v=7',
+  cover:s.cover&&!s.cover.includes('emoji')&&!String(s.cover).startsWith('http')?s.cover:'/api/cover/'+encodeURIComponent(s.id)+'?v=9',
   playable:!!(s.playable||s.video||s.file_id),hasVideo:s.kind==='video',label:s.kind==='video'?'Video':'Song'}}
 const byDate=(a,b)=>((b._ts||0)-(a._ts||0))||((b.added||0)-(a.added||0));
 let _sortedCache=null,_playCache=null,_artCache=null,_byIdMap=null,_albCache=null,_wedCache=null,_singCache=null,_newCache=null,_songCache=null,_vidList=null;
@@ -542,7 +542,7 @@ try{localStorage.removeItem('ym_bad');
 const playable=()=>_playCache||(_playCache=SONGS.filter(s=>s.playable&&!badIds.has(s.id)&&!disliked.has(s.id)&&!notInterested.has(s.id)&&!(s.kind==='video'&&!realArtist(s))&&!(s.kind==='video'&&PROMO.test(s.name))&&!(settings.restricted&&PROMO.test(s.name))));
 const byId=id=>_byIdMap?_byIdMap.get(id):SONGS.find(s=>s.id===id);
 const fmtDate=s=>{if(s._fmt!==undefined)return s._fmt;if(!s.date)return s._fmt='';const d=new Date(s.date),now=new Date(),day=x=>new Date(x.getFullYear(),x.getMonth(),x.getDate());const diff=Math.round((day(now)-day(d))/864e5);const t=d.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});return s._fmt=(diff===0?'Today '+t:diff===1?'Yesterday '+t:d.toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'}))};
-const year=s=>s.date?new Date(s.date).getFullYear():'';
+const year=s=>s.date?new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric'}).format(new Date(s.date)):'';/* same year definition as server album grouping */
 const fmtN=n=>Number(n||0).toLocaleString();
 const plural=(n,one,many)=>fmtN(n)+' '+(n===1?one:(many||one+'s'));
 const wedKeyOf=s=>s.grp?('zip|'+s.grp):(s.artist+'|'+String(s.date||'').slice(0,10));
@@ -554,7 +554,7 @@ function allArtists(){if(_artCache)return _artCache;const m=new Map();
   const wt=list.filter(isWedding);
   return{name,list:sorted(list),songs:sg.length,videos:vd.length,
    weddings:new Set(wt.map(wedKeyOf)).size,weddingTracks:wt.length,
-   cover:(list.find(s=>s.artist_img&&s.artist_img_for===name)||{}).artist_img||(list.find(s=>s.playable&&s.cover&&!s.cover.startsWith('/api/cover'))||list.find(s=>s.cover&&!s.cover.startsWith('/api/cover'))||{}).cover||('/api/cover/'+encodeURIComponent(list[0].id)+'?v=7'),coverId:list[0].id,
+   cover:(list.find(s=>s.artist_img&&s.artist_img_for===name)||{}).artist_img||bestCoverSong(list).cover,coverId:(list.find(s=>s.artist_img&&s.artist_img_for===name)||bestCoverSong(list)).id,
    plays:list.filter(s=>s.playable).length}})
   .sort((x,y)=>y.songs-x.songs||y.list.length-x.list.length||x.name.localeCompare(y.name));return _artCache}
 /* "12 songs" means 12 songs: videos and weddings are counted as
@@ -601,8 +601,11 @@ function nav(){
   +(playlists.length?`<div class="sh">Playlists</div>`+playlists.map((p,i)=>`<button data-act="openPlaylist" data-i="${i}">${ic('queue')}${esc(p.name)}</button>`).join(''):'')
   +(followed.size?`<div class="sh">Artists you follow</div>`+[...followed].map(a=>`<button data-act="artist" data-n="${esc(a)}">${ic('person')}${esc(a)}</button>`).join(''):'');
 }
-const imgTag=(s,cls,eager)=>{const id=s?s.id:'yidmusic',cov=(s&&s.cover)||('/api/cover/'+encodeURIComponent(id)+'?v=7');
- return `<img loading="${eager?'eager':'lazy'}" ${eager?'fetchpriority="high"':''} decoding="async" class="${cls||''}" alt="" src="${esc(cov)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(id)}?v=7'">`};
+const COVER_RANK={own:0,album:1,wedding:1,artist:2,related:3,placeholder:9};
+const coverRank=s=>COVER_RANK[s&&s.cover_kind]??5;
+const bestCoverSong=list=>[...list].sort((a,b)=>coverRank(a)-coverRank(b))[0];
+const imgTag=(s,cls,eager)=>{const id=s?s.id:'yidmusic',cov=(s&&s.cover)||('/api/cover/'+encodeURIComponent(id)+'?v=9');
+ return `<img loading="${eager?'eager':'lazy'}" ${eager?'fetchpriority="high"':''} decoding="async" class="${cls||''}" alt="" src="${esc(cov)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(id)}?v=9'">`};
 const card=(s,wide)=>`<button class="card ${wide?'wide':''}" data-act="play" data-id="${esc(s.id)}">
  <span class="thumb" style="display:block">${imgTag(s)}<span class="hov"><span>${ic('play')}</span></span></span>
  <div class="t">${esc(s.name)}</div><div class="a">${esc(s.artist)}${fmtDate(s)?'<br><span dir="ltr">'+fmtDate(s)+'</span>':''}</div></button>`;
@@ -616,7 +619,7 @@ const row=(s,opts)=>{opts=opts||{};const isCur=cur&&cur.id===s.id;
 const chips=(list,curv,act)=>`<div class="chips">${list.map(c=>`<button class="chip ${c===curv?'on':''}" data-act="${act}" data-v="${esc(c)}">${esc(c)}</button>`).join('')}</div>`;
 const sec=(title,sub,inner,more,subId)=>`<section class="blk">${(sub||subId)?`<p class="sub"${subId?` id="${subId}"`:''}>${esc(sub||'')}</p>`:''}<h1 class="sec">${esc(title)}${more?`<button class="more" data-act="${more[0]}" data-v="${esc(more[1]||'')}">${more[2]||(more[0]==='moreSec'&&moreOpen[more[1]]?'Show less':'More')}</button>`:''}</h1>${inner}</section>`;
 const artistCircles=list=>`<div class="hrow">${list.map(a=>`<button class="acirc" data-act="artist" data-n="${esc(a.name)}">
- <img loading="lazy" decoding="async" alt="" src="${esc(a.cover)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(a.coverId)}?v=7'"><div class="t">${esc(a.name)}</div><div class="a">${artistLabel(a)}</div></button>`).join('')}</div>`;
+ <img loading="lazy" decoding="async" alt="" src="${esc(a.cover)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(a.coverId)}?v=9'"><div class="t">${esc(a.name)}</div><div class="a">${artistLabel(a)}</div></button>`).join('')}</div>`;
 
 /* weddings: separate, grouped per wedding, never mixed into singles */
 const isWedding=s=>!!s.w;/* only real wedding tracks; a song ABOUT a wedding is a single */
@@ -629,16 +632,16 @@ function weddings(){if(_wedCache)return _wedCache;const m=new Map();
   const k=s.grp?('zip|'+s.grp):(s.artist+'|'+day);
   if(!m.has(k))m.set(k,{key:k,artist:s.artist,day,list:[],cover:s.cover,coverId:s.id,cap:((s.text||'').split('\n')[0]||'').slice(0,70)});
   m.get(k).list.push(s)}
- return _wedCache=[...m.values()].map(w=>({...w,list:[...w.list].sort((a,b)=>trackNo(a)-trackNo(b)||(a.msg_id||0)-(b.msg_id||0)),
+ return _wedCache=[...m.values()].map(w=>({...w,cover:bestCoverSong(w.list).cover,coverId:bestCoverSong(w.list).id,list:[...w.list].sort((a,b)=>trackNo(a)-trackNo(b)||(a.msg_id||0)-(b.msg_id||0)),
   name:(w.cap&&/wedding|חתונה/i.test(w.cap)?noLinks(w.cap):w.artist+' Wedding')+(w.day?' • '+new Date(w.day+'T12:00').toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'}):'')}))
   .sort((a,b)=>(b.day||'').localeCompare(a.day||''))}
 const weddingCard=w=>`<button class="card wide" data-act="weddingGo" data-v="${esc(w.key)}">
- <span class="thumb" style="display:block"><img loading="lazy" decoding="async" alt="" src="${esc(w.cover)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(w.coverId)}?v=7'"></span>
+ <span class="thumb" style="display:block"><img loading="lazy" decoding="async" alt="" src="${esc(w.cover)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(w.coverId)}?v=9'"></span>
  <div class="t">${esc(w.name)}</div><div class="a">Wedding • ${plural(w.list.length,'track')}</div></button>`;
 function weddingPage(key){const w=weddings().find(x=>x.key===key);if(!w)return toast('Wedding not found');
  view='wedding';curWedding=key;nav();stopSamples();saveState();
  main.innerHTML=`<div class="backRow"><button class="tbtn" data-act="go" data-v="explore">${ic('back')}</button><span class="bt">Wedding</span></div>
- <div class="hero sq"><img alt="" src="${esc(w.cover)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(w.coverId)}?v=7'"><h1>${esc(w.name)}</h1>
+ <div class="hero sq"><img alt="" src="${esc(w.cover)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(w.coverId)}?v=9'"><h1>${esc(w.name)}</h1>
  <div class="meta">${plural(w.list.length,'track')}, in order</div>
  <div class="heroBtns"><button class="btnW" data-act="playList" data-ids="${esc(JSON.stringify(w.list.map(s=>s.id)))}">${ic('play')}Play wedding</button>
  <button class="btnG" data-act="shuffleList" data-ids="${esc(JSON.stringify(w.list.map(s=>s.id)))}">${ic('shuffle')}Shuffle</button></div></div>`
@@ -780,17 +783,17 @@ window.addEventListener('popstate',()=>{
 </script>
 <script>
 /* ---------- views ---------- */
-const GRADS=['linear-gradient(135deg,#ff0033,#7a0018)','linear-gradient(135deg,#7b61ff,#241254)','linear-gradient(135deg,#0ea5a4,#063f3e)','linear-gradient(135deg,#f59e0b,#6b2d00)','linear-gradient(135deg,#2563eb,#0a1e52)','linear-gradient(135deg,#db2777,#500724)'];
+const GRADS=['linear-gradient(135deg,#ff0033,#7a0018)','linear-gradient(135deg,#3a3a3e,#17171a)','linear-gradient(135deg,#0ea5a4,#063f3e)','linear-gradient(135deg,#f59e0b,#6b2d00)','linear-gradient(135deg,#2563eb,#0a1e52)','linear-gradient(135deg,#db2777,#500724)'];
 /* Albums = every existing album grouping: real named albums AND the
    singer+year groupings that already make up the album count. Only audio
    singles with a real singer (songSingles) — weddings, videos and
    non-music never mix in. */
 function albums(){if(_albCache)return _albCache;const m=new Map();for(const s of songSingles()){if(!realArtist(s))continue;const real=!!s.album;const k=real?s.artist+'|album|'+s.album:s.artist+'|'+(year(s)||'');if(!m.has(k))m.set(k,{key:k,name:real?s.album:s.artist+(year(s)?' • '+year(s):''),artist:s.artist,year:year(s),real,list:[],cover:s.cover,coverId:s.id,recent:0});const a=m.get(k);a.list.push(s);a.recent=Math.max(a.recent,s.added||0,s._ts||0)}
- return _albCache=[...m.values()].filter(a=>a.real||a.list.length>=3).sort((a,b)=>b.recent-a.recent||b.list.length-a.list.length)}
+ return _albCache=[...m.values()].filter(a=>a.real||a.list.length>=3).map(a=>({...a,cover:bestCoverSong(a.list).cover,coverId:bestCoverSong(a.list).id})).sort((a,b)=>b.recent-a.recent||b.list.length-a.list.length)}
 const albumSub=a=>'Album • '+a.artist+' • '+plural(a.list.length,'song');
 const albumSubHtml=a=>'Album • <bdi>'+esc(a.artist)+'</bdi> • '+plural(a.list.length,'song');
-const albumCard=(a,i)=>`<button class="albCard" data-act="albumGo" data-v="${esc(a.key)}"><img loading="${i<6?'eager':'lazy'}" ${i<6?'fetchpriority="high"':''} decoding="async" alt="" src="${esc(a.cover)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(a.coverId)}?v=7'"><div class="t">${esc(a.name)}</div><div class="a">${albumSubHtml(a)}</div></button>`;
-const albumShelfCard=a=>`<button class="card" data-act="albumGo" data-v="${esc(a.key)}"><span class="thumb" style="display:block"><img loading="lazy" decoding="async" alt="" src="${esc(a.cover)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(a.coverId)}?v=7'"></span><div class="t">${esc(a.name)}</div><div class="a">${albumSubHtml(a)}</div></button>`;
+const albumCard=(a,i)=>`<button class="albCard" data-act="albumGo" data-v="${esc(a.key)}"><img loading="${i<6?'eager':'lazy'}" ${i<6?'fetchpriority="high"':''} decoding="async" alt="" src="${esc(a.cover)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(a.coverId)}?v=9'"><div class="t">${esc(a.name)}</div><div class="a">${albumSubHtml(a)}</div></button>`;
+const albumShelfCard=a=>`<button class="card" data-act="albumGo" data-v="${esc(a.key)}"><span class="thumb" style="display:block"><img loading="lazy" decoding="async" alt="" src="${esc(a.cover)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(a.coverId)}?v=9'"></span><div class="t">${esc(a.name)}</div><div class="a">${albumSubHtml(a)}</div></button>`;
 function albumsFiltered(){const q=norm0(albQ);let list=q?albums().filter(a=>norm0(a.name).includes(q)||aliasHay(a.artist).includes(q)):albums();
  if(albSort==='A-Z')list=[...list].sort((a,b)=>a.name.localeCompare(b.name)||a.artist.localeCompare(b.artist));
  else if(albSort==='Most songs')list=[...list].sort((a,b)=>b.list.length-a.list.length||b.recent-a.recent);
@@ -828,7 +831,7 @@ function albumPage(key){const a=albums().find(x=>x.key===key)||albums().find(x=>
  view='album';curAlbum=a.key;nav();stopSamples();saveState();
  const list=albumOrder(a.list),ids=list.map(s=>s.id);
  main.innerHTML=`<div class="backRow"><button class="tbtn" data-act="albumsGo" aria-label="Back">${ic('back')}</button><span class="bt">Album</span></div>`
-  +`<div class="hero sq albumHero"><img alt="" src="${esc(a.cover)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(a.coverId)}?v=7'"><h1>${esc(a.name)}</h1>`
+  +`<div class="hero sq albumHero"><img alt="" src="${esc(a.cover)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(a.coverId)}?v=9'"><h1>${esc(a.name)}</h1>`
   +`<div class="meta">${albumSubHtml(a)}</div>`
   +`<div class="heroBtns"><button class="btnW" data-act="playList" data-ids="${esc(JSON.stringify(ids))}">${ic('play')}Play</button>`
   +`<button class="btnG" data-act="shuffleList" data-ids="${esc(JSON.stringify(ids))}">${ic('shuffle')}Shuffle</button></div></div>`
@@ -914,7 +917,7 @@ function artistsPlace(){
   +chips(['Most songs','A-Z','Following'],artSort,'artSort')
   +`<div id="artList" style="margin-top:10px">`
   +(shown.length?shown.map(a=>`<div class="row" data-act="artist" data-n="${esc(a.name)}" role="button">`
-    +`<img loading="lazy" decoding="async" alt="" src="${esc(a.cover)}" style="border-radius:50%" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(a.coverId)}?v=7'">`
+    +`<img loading="lazy" decoding="async" alt="" src="${esc(a.cover)}" style="border-radius:50%" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(a.coverId)}?v=9'">`
     +`<div class="m"><div class="t">${esc(a.name)}</div>`
     +`<div class="a">Artist \u2022 ${artistLabel(a)}${followed.has(a.name)?' \u2022 Following':''}</div></div>`
     +`<button class="dots" data-act="follow" data-n="${esc(a.name)}" aria-label="Follow">${ic(followed.has(a.name)?'check':'add')}</button></div>`).join('')
@@ -994,7 +997,7 @@ function artistPage(name,keepScroll){
  const a=allArtists().find(x=>x.name===name),vids=vlist.filter(s=>vokOk(s)&&!promoRe.test(s.name));
  view='artist';nav();stopSamples();saveState();
  main.innerHTML=`<div class="backRow"><button class="tbtn" data-act="go" data-v="home">${ic('back')}</button><span class="bt">Artist</span></div>
- <div class="hero"><img alt="" src="${esc(a?a.cover:all[0].cover)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(all[0].id)}?v=7'"><h1>${esc(name)}</h1>
+ <div class="hero"><img alt="" src="${esc(a?a.cover:all[0].cover)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(all[0].id)}?v=9'"><h1>${esc(name)}</h1>
  <div class="meta">${a?artistLabel(a):plural(list.length,'song')}${a&&albums().filter(x=>x.artist===name).length?' • '+plural(albums().filter(x=>x.artist===name).length,'album'):''}</div>
  <div class="heroBtns">
   <button class="btnW" data-act="playList" data-ids="${esc(JSON.stringify(list.map(s=>s.id)))}">${ic('play')}Play</button>
@@ -1045,14 +1048,14 @@ function results(){
    <button class="dots" data-act="recentDel" data-v="${esc(x)}">${ic('close')}</button></div>`).join('')
    +`<div class="row" data-act="recentClear" role="button"><div class="m"><div class="t" style="color:#3ea6ff">Clear search history</div></div></div>`);
  if(q&&searchTab==='All'&&(arts[0]||songs[0])){const a=arts[0];
-  h+=sec('Top result','',a?`<button class="topres" data-act="artist" data-n="${esc(a.name)}"><img class="round" loading="lazy" decoding="async" alt="" src="${esc(a.cover)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(a.coverId)}?v=7'"><span><b style="font-size:20px">${esc(a.name)}</b><div style="color:var(--mut)">Artist • ${artistLabel(a)}</div></span></button>`
+  h+=sec('Top result','',a?`<button class="topres" data-act="artist" data-n="${esc(a.name)}"><img class="round" loading="lazy" decoding="async" alt="" src="${esc(a.cover)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(a.coverId)}?v=9'"><span><b style="font-size:20px">${esc(a.name)}</b><div style="color:var(--mut)">Artist • ${artistLabel(a)}</div></span></button>`
    :`<button class="topres" data-act="play" data-id="${esc(songs[0].id)}">${imgTag(songs[0])}<span><b style="font-size:20px">${esc(songs[0].name)}</b><div style="color:var(--mut)">${esc(songs[0].artist)}</div></span></button>`)}
  if((searchTab==='All'||searchTab==='Artists')&&arts.length)
   h+=sec('Artists',plural(arts.length,'artist'),arts.slice(0,10).map(a=>`<div class="row" data-act="artist" data-n="${esc(a.name)}" role="button">
-   <img loading="lazy" decoding="async" alt="" src="${esc(a.cover)}" style="border-radius:50%" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(a.coverId)}?v=7'"><div class="m"><div class="t">${esc(a.name)}</div>
+   <img loading="lazy" decoding="async" alt="" src="${esc(a.cover)}" style="border-radius:50%" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(a.coverId)}?v=9'"><div class="m"><div class="t">${esc(a.name)}</div>
    <div class="a">Artist • ${artistLabel(a)}</div></div></div>`).join(''));
  if((searchTab==='All'||searchTab==='Albums')){const albs=albums().filter(a=>!q||norm0(a.name).includes(norm0(q))||aliasHay(a.artist).includes(norm0(q))).slice(0,10);
-  if(albs.length)h+=sec('Albums',plural(albs.length,'album'),albs.map(a=>`<div class="row" data-act="albumGo" data-v="${esc(a.key)}" role="button"><img loading="lazy" decoding="async" alt="" src="${esc(a.cover)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(a.coverId)}?v=7'"><div class="m"><div class="t">${esc(a.name)}</div><div class="a">${albumSubHtml(a)}</div></div></div>`).join(''))}
+  if(albs.length)h+=sec('Albums',plural(albs.length,'album'),albs.map(a=>`<div class="row" data-act="albumGo" data-v="${esc(a.key)}" role="button"><img loading="lazy" decoding="async" alt="" src="${esc(a.cover)}" onerror="this.onerror=null;this.src='/api/cover/${encodeURIComponent(a.coverId)}?v=9'"><div class="m"><div class="t">${esc(a.name)}</div><div class="a">${albumSubHtml(a)}</div></div></div>`).join(''))}
  if((searchTab==='All'||searchTab==='Playlists')&&pls.length)
   h+=sec('Playlists',plural(pls.length,'playlist'),pls.map(p=>`<div class="row" data-act="openPlaylist" data-i="${p.i}" role="button">${imgTag(byId(p.ids[0])||SONGS[0])}
    <div class="m"><div class="t">${esc(p.name)}</div><div class="a">Playlist • ${plural(realIds(p.ids),'song','songs and videos')}</div></div></div>`).join(''));
@@ -2127,7 +2130,7 @@ function load(first=true){
   +'<div style="text-align:center"><button class="btnW" onclick="load()">Try again</button></div>'});
 }
 document.addEventListener('error',e=>{const t=e.target;
- if(t&&t.tagName==='IMG'&&!t.src.includes('/api/cover/')){t.onerror=null;t.src='/api/cover/'+encodeURIComponent(cur?cur.id:'yidmusic')+'?v=7'}},true);
+ if(t&&t.tagName==='IMG'&&!t.src.includes('/api/cover/')){t.onerror=null;t.src='/api/cover/'+encodeURIComponent(cur?cur.id:'yidmusic')+'?v=9'}},true);
 load();
 /* If the downloads cache was wiped (old SW updates deleted it), the
    saved list lied ("Saved" with no file, tap only removed). Reconcile:
