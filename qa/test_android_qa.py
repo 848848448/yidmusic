@@ -1172,11 +1172,11 @@ class TestScanAndSwipeRegression(unittest.TestCase):
         d.shell = lambda *a, **kw: cmds.append(a) or (0, "")
         d._sleep = lambda *_: None
         self.assertTrue(qa.Driver.swipe_up(d, settle=0))
-        self.assertEqual(cmds[-1], ("input", "swipe", "540", "1824",
-                                    "540", "960", "450"))
+        self.assertEqual(cmds[-1], ("input", "swipe", "540", "1728",
+                                    "540", "1008", "800"))
         cmds.clear()
         self.assertTrue(qa.Driver.swipe_up_many(d, 2, settle=0))
-        self.assertIn("input swipe 540 1824 540 960 450", cmds[-1][0])
+        self.assertIn("input swipe 540 1728 540 1008 800", cmds[-1][0])
 
     def test_scan_records_text_even_when_desc_differs(self):
         d = make_driver()
@@ -1213,6 +1213,54 @@ class TestScanAndSwipeRegression(unittest.TestCase):
             d, ["Top Charts", "Premium"], ["Premium"])
         self.assertIn("Premium", depths)
         self.assertTrue(complete)
+
+
+    def test_scan_one_unmoved_dump_is_not_bottom(self):
+        # Run17: scan declared complete with whole sections unseen.
+        # A swipe eaten by mini/toggle leaves one identical dump;
+        # the scan must swipe again, not call it bottom.
+        d = make_driver()
+        top = [node(text="Top Charts", desc="Top Charts", package=PKG,
+                    clickable=True, bounds=(0, 900, 1080, 1020))]
+        bottom = [node(text="Premium", desc="Premium", package=PKG,
+                       clickable=True, bounds=(0, 900, 1080, 1020))]
+        pages = [top, top, bottom, bottom, bottom]
+        state = {"i": 0}
+        d.ensure_in_app = lambda context="", timeout=25: (
+            pages[min(state["i"], len(pages) - 1)], True)
+        def swipe(settle=0.25):
+            state["i"] += 1
+            return True
+        d.swipe_up = swipe
+        seen, depths, complete, _ = qa.Driver._scan_page(
+            d, ["Premium"], ["Premium"])
+        self.assertIn("Premium", depths)
+        self.assertTrue(complete)
+
+    def test_tap_label_scrolls_to_marker_below_fold(self):
+        # Top Charts opens with 'Top artists' under the song list.
+        d = make_driver()
+        row = app_node("Top Charts", (0, 900, 1080, 1050))
+        opened = [app_node("Top Charts", (0, 200, 1080, 320))]
+        with_marker = opened + [node(text="Top artists", package=PKG,
+                                     bounds=(0, 900, 1080, 1000))]
+        state = {"scrolled": False}
+        d.find_visible_scrolling = lambda label, **kw: ([row], row)
+        d.tap_node = lambda n, settle=0.3, allow_foreign=False: True
+        def swipe(settle=0.25):
+            state["scrolled"] = True
+            return True
+        d.swipe_up = swipe
+        def wait_for(pred, timeout=30, interval=0.1, label=""):
+            nodes = with_marker if state["scrolled"] else opened
+            return nodes, pred(nodes)
+        d.wait_for = wait_for
+        d.capture = lambda label, nodes=None: (nodes or [], "", "")
+        d.back = lambda settle=0.4, verify=True: True
+        ok = qa.Driver._tap_label(d, "Top Charts", "Top artists",
+                                  "additions: top charts")
+        self.assertTrue(ok)
+        self.assertTrue(state["scrolled"])
 
 
 

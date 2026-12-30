@@ -1244,8 +1244,8 @@ class Driver:
                 return False
         w = self.screen_w or 1080
         h = self.screen_h or 2400
-        one = (f"input swipe {w // 2} {int(h * 0.76)} "
-               f"{w // 2} {int(h * 0.40)} 450")
+        one = (f"input swipe {w // 2} {int(h * 0.72)} "
+               f"{w // 2} {int(h * 0.42)} 800")
         self._dirty = True
         self.shell("; ".join([one] * count), timeout=30)
         self._sleep(settle)
@@ -1265,8 +1265,8 @@ class Driver:
                 return False
         w = self.screen_w or 1080
         h = self.screen_h or 2400
-        one = (f"input swipe {w // 2} {int(h * 0.40)} "
-               f"{w // 2} {int(h * 0.76)} 450")
+        one = (f"input swipe {w // 2} {int(h * 0.42)} "
+               f"{w // 2} {int(h * 0.72)} 800")
         self._dirty = True
         self.shell("; ".join([one] * count), timeout=30)
         self._sleep(settle)
@@ -1281,13 +1281,17 @@ class Driver:
         w = self.screen_w or 1080
         h = self.screen_h or 2400
         self._dirty = True
-        # Gentle: 36% of the screen over 450ms. The old fast
-        # 54% swipe flung Settings several screens per scan step
-        # and jumped over rows between dumps (run 52794158707).
+        # Slow drag: 30% of the screen over 800ms. A 450ms swipe is
+        # a fling -- momentum carried Settings several screens past
+        # the finger distance and jumped whole sections between
+        # scan dumps (runs 15/17: every toggle row + Premium/
+        # Family/Smart/Equalizer missing from a "complete" scan,
+        # while the Music-for-you rows were seen). 800ms is a drag,
+        # not a fling, so one step moves ~30% with overlap.
         # Blind jumps (swipe_up_many) use the identical gesture so
         # recorded scan depths stay in the same units.
-        self.shell("input", "swipe", str(w // 2), str(int(h * 0.76)),
-                   str(w // 2), str(int(h * 0.40)), "450", timeout=15)
+        self.shell("input", "swipe", str(w // 2), str(int(h * 0.72)),
+                   str(w // 2), str(int(h * 0.42)), "800", timeout=15)
         self._sleep(settle)
         return True
 
@@ -1964,9 +1968,20 @@ class Driver:
                 if _selected(nodes):
                     ok = True
                     break
-            point = bottom_bar_tap_point(node, self.screen_h)
-            if point is None:
+            # Tap points, in order: label end of the item, item
+            # centre, then the label leaf itself. A mini player /
+            # overlay edge can eat one point; the tab must still
+            # select from another point on the same item.
+            points = [bottom_bar_tap_point(node, self.screen_h),
+                      node.center]
+            leaf = best_match(nodes, label, exact=True,
+                              prefer_bottom=True, package=self.package)
+            if leaf is not None and leaf.center:
+                points.append(leaf.center)
+            points = [pt for pt in points if pt]
+            if not points:
                 break
+            point = points[min(tap_try - 1, len(points) - 1)]
             self.tap(point[0], point[1], settle=0.35)
             nodes, found = self.wait_for(
                 lambda ns: _selected(ns), timeout=5,
@@ -2078,8 +2093,11 @@ class Driver:
                                   f"audio session active"), nodes
                 audio_checked = False  # re-check later; stream may start late
             self._sleep(poll)
+        state = next((n.desc for n in in_package(nodes, self.package)
+                      if n.desc.startswith("Playback state:")), "")
         return False, (f"playback not verified in {timeout}s "
                        f"(pause_ui={saw_pause}, position {first_pos}->{last_pos}, "
+                       f"{state}, "
                        f"title={player_title(nodes, package=self.package)!r})"), nodes
 
     def exercise_chips(self):
@@ -2570,8 +2588,17 @@ class Driver:
     def exercise_samples(self):
         t0 = time.time()
         if not self.tap_bottom_bar("Samples", evidence=False):
-            self.record("samples item", "fail", "Samples tab failed", t0=t0)
-            return
+            # Selected-state failure is already recorded by the tab
+            # tap; if Samples content is nevertheless up, still
+            # exercise a card instead of cascading a second failure.
+            nodes, _ = self.dump()
+            if not sample_candidates(nodes, self.screen_h,
+                                     package=self.package):
+                self.record("samples item", "fail",
+                            "Samples tab failed", t0=t0)
+                return
+            print("Samples content up despite selected-state failure; "
+                  "continuing to card tap")
         nodes, found = self.wait_for(
             lambda ns: sample_candidates(ns, self.screen_h,
                                          package=self.package) or None,
@@ -2716,6 +2743,20 @@ class Driver:
             lambda ns: best_match(ns, marker, exact=False,
                                   package=self.package) or None,
             timeout=6, label=marker)
+        if not found:
+            # Marker may sit below the fold on the opened page (Top
+            # Charts: 'Top artists' is under the whole song list).
+            # Scroll the opened page looking for it before failing --
+            # reachable-by-scroll is shown, not assumed.
+            for _ in range(5):
+                if not self.swipe_up():
+                    break
+                nodes, found = self.wait_for(
+                    lambda ns: best_match(ns, marker, exact=False,
+                                          package=self.package) or None,
+                    timeout=3, label=marker + " (scroll)")
+                if found:
+                    break
         nodes, shot, hier = self.capture("add-" + name.replace(" ", "-"),
                                          nodes=nodes)
         in_app, foreign = foreground_state(nodes, self.package)
@@ -2765,7 +2806,7 @@ class Driver:
                 if in_app else None
         return nodes, node
 
-    def _scan_page(self, collect_labels, wanted, max_depth=28):
+    def _scan_page(self, collect_labels, wanted, max_depth=40):
         """ONE collecting scroll pass over the current page: records
         which `wanted` labels exist anywhere on it and the scroll
         depth at which each `collect_labels` row first becomes a
@@ -2776,6 +2817,7 @@ class Driver:
         seen, depths = set(), {}
         scan_complete = False
         prev_labels = None
+        stuck = 0
         nodes = []
         for depth in range(max_depth + 1):
             nodes, in_app = self.ensure_in_app("page scan")
@@ -2806,12 +2848,20 @@ class Driver:
                 (n.label, n.bounds)
                 for n in in_package(nodes, self.package) if n.label)
             if depth > 0 and labels_now == prev_labels:
-                scan_complete = True  # bottom: a swipe moved nothing
-                break
+                # One unmoved dump is not proof of bottom: the swipe
+                # may have landed on the mini player / a toggle and
+                # not scrolled at all. Only two in a row is bottom.
+                stuck += 1
+                if stuck >= 2:
+                    scan_complete = True
+                    break
+            else:
+                stuck = 0
             prev_labels = labels_now
             if depth < max_depth:
                 self.swipe_up()
-        print(f"page scan: depths={depths} complete={scan_complete}")
+        print(f"page scan: depths={depths} seen={sorted(seen)} "
+              f"complete={scan_complete}")
         return seen, depths, scan_complete, nodes
 
     def exercise_additions_library(self):
@@ -2822,7 +2872,7 @@ class Driver:
         self.tap_bottom_bar("Library", evidence=False)
         labels = ["Import playlist", "Wedding planner", "New playlist"]
         _, depths, complete, nodes = self._scan_page(labels, labels,
-                                                     max_depth=10)
+                                                     max_depth=16)
         for label, marker, name in [
                 ("Import playlist", "Import playlist",
                  "additions: import playlist"),

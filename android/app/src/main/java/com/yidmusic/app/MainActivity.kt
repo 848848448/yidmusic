@@ -337,6 +337,23 @@ class MainActivity : ComponentActivity() {
         }
         initLocalPlayer()
     }
+    // Pause is offered whenever playback is wanted (playing OR buffering):
+    // a buffering song showing Play reads as paused/stopped, and tapping
+    // it would pause the very start the listener is waiting for.
+    private fun wantsPlay(): Boolean {
+        val c = controller ?: return false
+        return c.playWhenReady && c.playbackState != Player.STATE_ENDED
+    }
+    private fun playbackStateLabel(): String {
+        val c = controller ?: return "Playback state: no player"
+        val st = when (c.playbackState) {
+            Player.STATE_BUFFERING -> "buffering"
+            Player.STATE_READY -> if (c.isPlaying) "playing" else "ready"
+            Player.STATE_ENDED -> "ended"
+            else -> "idle"
+        }
+        return "Playback state: $st buffered ${c.bufferedPosition / 1000}s"
+    }
     private fun attachPlayerListener(player: Player) {
         player.addListener(object : Player.Listener {
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
@@ -391,14 +408,27 @@ class MainActivity : ComponentActivity() {
     private fun skipUnplayable(message: String) {
         val c = controller ?: return
         extendQueueAfterStart()
-        if (c.hasNextMediaItem() && consecutiveSkips < 12) {
+        if (consecutiveSkips >= 12) {
+            toast("This song could not play.")
+            refreshMini(); refreshPlayer(); return
+        }
+        // Arm the watchdog for the song we are moving TO, by queue index:
+        // currentMediaItem can still name the dead song right after a
+        // seek, which left the skip target with no start deadline at
+        // all (QA run17: title stuck at 0:00 for the whole 20s).
+        val next = queue.getOrNull(queueIndex + 1)
+        if (c.hasNextMediaItem()) {
             consecutiveSkips++
             if (consecutiveSkips == 1) toast(message)
             c.seekToNextMediaItem(); c.prepare(); c.play()
-            // The skip target gets the same start deadline, so a slow
-            // (not erroring) next song is also moved past in time.
-            c.currentMediaItem?.mediaId?.let { scheduleStartWatchdog(playGen, it) }
+            next?.let { pendingSong = it; scheduleStartWatchdog(playGen, it.id) }
             refreshMini(); refreshPlayer()
+        } else if (next != null) {
+            // Queue window never extended (extend failed / index drift):
+            // start the next song directly instead of sitting dead.
+            consecutiveSkips++
+            if (consecutiveSkips == 1) toast(message)
+            playQueue(queue, queueIndex + 1)
         } else {
             toast("This song could not play.")
             refreshMini(); refreshPlayer()
@@ -412,7 +442,7 @@ class MainActivity : ComponentActivity() {
                 .setMediaSourceFactory(DefaultMediaSourceFactory(factory)
                     .setLoadErrorHandlingPolicy(FastLoadErrorPolicy()))
                 .setLoadControl(DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(if (prefBool("dataSaver", false)) 3000 else 6000, if (prefBool("highQuality", true)) 45000 else 30000, 250, 600).build())
+                    .setBufferDurationsMs(if (prefBool("dataSaver", false)) 3000 else 4000, if (prefBool("highQuality", true)) 45000 else 30000, 250, 250).build())
                 .setWakeMode(C.WAKE_MODE_NETWORK)
                 .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
@@ -704,13 +734,17 @@ class MainActivity : ComponentActivity() {
             val pill = FrameLayout(this)
             if (active) pill.background = bg(DS.SURFACE2, 16)
             pill.layoutParams = LinearLayout.LayoutParams(dp(56), dp(32))
+            pill.isSelected = active; pill.contentDescription = label
+            pill.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             pill.addView(IconView(this, icon, if (active) Color.WHITE else MUT, 23),
                 FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
             l.addView(pill)
             // Selected state on the label as well as the item: whichever
             // node a reader picks for this tab, it must say selected.
             l.addView(tv(label, DS.T_NAV, if (active) Color.WHITE else MUT, active)
-                .apply { gravity = Gravity.CENTER; setPadding(0, dp(3), 0, 0); isSelected = active })
+                .apply { gravity = Gravity.CENTER; setPadding(0, dp(3), 0, 0); isSelected = active
+                    contentDescription = label
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES })
             l.foreground = ripple(true); l.contentDescription = label; l.isSelected = active
             l.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             l.safeClick { if (tab != key || backStack.isNotEmpty()) showTab(key) }
@@ -1864,14 +1898,16 @@ class MainActivity : ComponentActivity() {
     // skips it at once. Skipping at 8s still leaves room inside a
     // 15s tap-to-playing budget for the next song to start.
     private fun scheduleStartWatchdog(gen: Int, id: String) {
-        listOf(4000L, 8000L).forEachIndexed { i, delay ->
+        listOf(2500L, 6000L).forEachIndexed { i, delay ->
             ui.postDelayed({
                 try {
                     if (gen != playGen) return@postDelayed
                     val c = controller ?: return@postDelayed
                     if (c.currentMediaItem?.mediaId != id || c.isPlaying || !c.playWhenReady) return@postDelayed
-                    if (c.playbackState == Player.STATE_ENDED || c.playbackState == Player.STATE_IDLE) return@postDelayed
                     if (c.currentPosition > 2000) return@postDelayed
+                    // IDLE/ENDED with playWhenReady is a dead start, not
+                    // a reason to wait forever: first stage re-prepares,
+                    // second stage skips (below).
                     if (i == 0) {
                         // Already receiving bytes: reopening would throw
                         // the buffer away and restart the cold stream.
@@ -1962,7 +1998,7 @@ class MainActivity : ComponentActivity() {
         mini.visibility = View.VISIBLE; mini.removeAllViews(); mini.translationY = 0f; mini.alpha = 1f
         mini.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         mini.contentDescription = "Now playing: ${cleanTitle(s.title)} by ${s.artist}" +
-            if (controller?.isPlaying == true) " (playing)" else " (paused)"
+            if (wantsPlay()) " (playing)" else " (paused)"
         val progTrack = FrameLayout(this); progTrack.setBackgroundColor(DS.DIVIDER)
         progTrack.layoutParams = LinearLayout.LayoutParams(-1, dp(2))
         val prog = View(this); prog.setBackgroundColor(RED)
@@ -1981,10 +2017,10 @@ class MainActivity : ComponentActivity() {
             .apply { contentDescription = "Now playing: ${cleanTitle(s.title)} by ${s.artist}" })
         texts.addView(tv(s.artist, DS.T_SUB, MUT).apply { setPadding(0, dp(2), 0, 0) })
         row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        val playing = controller?.isPlaying == true
+        val playing = wantsPlay()
         row.addView(iconBtn(if (playing) Icon.PAUSE else Icon.PLAY, 26,
             desc = if (playing) "Pause" else "Play") {
-            if (controller?.isPlaying == true) controller?.pause() else { controller?.volume = 1f; controller?.play() }
+            if (wantsPlay()) controller?.pause() else { controller?.volume = 1f; controller?.play() }
             ui.postDelayed({ refreshMini() }, 120)
         })
         row.addView(iconBtn(Icon.NEXT, 24, desc = "Next song") { seekNextSong() })
@@ -2225,9 +2261,12 @@ class MainActivity : ComponentActivity() {
         val times = LinearLayout(this); times.orientation = LinearLayout.HORIZONTAL
         times.setPadding(0, dp(6), 0, 0)
         val pos = tv("0:00", DS.T_CAPTION, MUT).apply { contentDescription = "Playback position" }
+        val stateView = tv("", 1f, BG).apply { contentDescription = playbackStateLabel()
+            layoutParams = LinearLayout.LayoutParams(-1, dp(1)) }
+        playerViews["state"] = stateView
         val dur = tv("--:--", DS.T_CAPTION, MUT).apply { contentDescription = "Song duration" }
         times.addView(pos, LinearLayout.LayoutParams(0, -2, 1f)); times.addView(dur)
-        l.addView(seek); l.addView(times)
+        l.addView(seek); l.addView(times); l.addView(stateView)
         playerViews["seek"] = seek; playerViews["pos"] = pos; playerViews["dur"] = dur
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
@@ -2248,11 +2287,11 @@ class MainActivity : ComponentActivity() {
             LinearLayout.LayoutParams(0, -2, 1f))
         val playBox = FrameLayout(this); playBox.background = bg(Color.WHITE, 36)
         playBox.layoutParams = LinearLayout.LayoutParams(dp(72), dp(72))
-        val playIcon = IconView(this, if (controller?.isPlaying == true) Icon.PAUSE else Icon.PLAY, Color.BLACK, 34)
+        val playIcon = IconView(this, if (wantsPlay()) Icon.PAUSE else Icon.PLAY, Color.BLACK, 34)
         playBox.addView(playIcon, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-        playBox.contentDescription = if (controller?.isPlaying == true) "Pause" else "Play"
+        playBox.contentDescription = if (wantsPlay()) "Pause" else "Play"
         playBox.safeClick {
-            if (controller?.isPlaying == true) controller?.pause()
+            if (wantsPlay()) controller?.pause()
             else { controller?.volume = 1f; controller?.play() }
             ui.postDelayed({ refreshPlayer() }, 120)
         }
@@ -2327,6 +2366,17 @@ class MainActivity : ComponentActivity() {
         // keep hierarchy dumps from ever seeing an idle UI.
         (playerViews["pos"] as? TextView)?.let { val t = fmtMs(c?.currentPosition ?: 0)
             if (it.text != t) it.text = t }
+        (playerViews["state"] as? TextView)?.let { val d = playbackStateLabel()
+            if (it.contentDescription != d) it.contentDescription = d }
+        // Buffering -> playing flips Pause/Play without a rebuild.
+        val want = wantsPlay()
+        val box = playerViews["playBox"]
+        val wantDesc = if (want) "Pause" else "Play"
+        if (box != null && box.contentDescription != wantDesc) {
+            box.contentDescription = wantDesc
+            (playerViews["playIcon"] as? IconView)?.set(
+                if (want) Icon.PAUSE else Icon.PLAY, Color.BLACK)
+        }
         // The Player title description must always name the song that
         // is actually current, even after a skip/transition that no
         // refresh caught.
@@ -2348,9 +2398,9 @@ class MainActivity : ComponentActivity() {
         if (playerOverlay == null) return
         val s = currentSong() ?: return
         (playerViews["playIcon"] as? IconView)?.set(
-            if (controller?.isPlaying == true) Icon.PAUSE else Icon.PLAY, Color.BLACK)
+            if (wantsPlay()) Icon.PAUSE else Icon.PLAY, Color.BLACK)
         playerViews["playBox"]?.contentDescription =
-            if (controller?.isPlaying == true) "Pause" else "Play"
+            if (wantsPlay()) "Pause" else "Play"
         playerOverlay?.contentDescription =
             "Player: ${cleanTitle(s.title)} by ${s.artist}"
         if ((playerViews["title"] as? TextView)?.text != cleanTitle(s.title)) openPlayer(false)
@@ -2547,9 +2597,17 @@ class MainActivity : ComponentActivity() {
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES })
         if (sub != null) texts.addView(tv(sub, DS.T_SUB, MUT, false, 2).apply { setPadding(0, dp(3), 0, 0) })
         r.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        r.addView(toggleView(prefBool(key, def), title) { v -> setPrefBool(key, v); after?.invoke(v) })
+        val track = toggleView(prefBool(key, def), title) { v ->
+            setPrefBool(key, v); r.isSelected = v; after?.invoke(v) }
+        r.addView(track)
         r.contentDescription = title
+        r.isSelected = prefBool(key, def)
         r.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        // Whole row is the tap target (like every settings app), which
+        // also makes the row a real clickable node for readers/QA --
+        // toggle rows were invisible to the settings scan before.
+        r.foreground = ripple()
+        r.safeClick { track.performClick() }
         card.addView(r)
     }
     private fun fourCover(songs: List<Song>, size: Int, label: String): FrameLayout {
