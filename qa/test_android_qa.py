@@ -96,6 +96,36 @@ class TestHierarchy(unittest.TestCase):
         self.assertEqual([r.label for r in rows],
                          ["A Song Title, Some Singer"])
 
+    def test_labelled_song_rows_and_player(self):
+        xml = """<hierarchy>
+        <node text="" content-desc="Song: Ose Shalom by Singer" class="android.view.View"
+              package="com.yidmusic.app" clickable="true" enabled="true" bounds="[0,900][1080,1080]" />
+        <node text="" content-desc="Album: X by Y" class="android.view.View"
+              package="com.yidmusic.app" clickable="true" enabled="true" bounds="[0,400][500,700]" />
+        <node text="" content-desc="Sample video: Clip by Singer" class="android.view.View"
+              package="com.yidmusic.app" clickable="true" enabled="true" bounds="[0,200][1080,1600]" />
+        <node text="" content-desc="Player: Ose Shalom by Singer" class="android.view.View"
+              package="com.yidmusic.app" clickable="false" enabled="true" bounds="[0,0][1080,2400]" />
+        <node text="0:07" content-desc="Playback position" class="android.widget.TextView"
+              package="com.yidmusic.app" clickable="false" enabled="true" bounds="[40,1800][140,1860]" />
+        <node text="" content-desc="Pause" class="android.view.View"
+              package="com.yidmusic.app" clickable="true" enabled="true" bounds="[470,1900][610,2040]" />
+        <node text="" content-desc="Settings" class="android.view.View"
+              package="com.yidmusic.app" clickable="true" enabled="true" bounds="[950,80][1080,210]" />
+        </hierarchy>"""
+        nodes = qa.parse_hierarchy(xml)
+        self.assertEqual([r.desc for r in qa.song_candidates(nodes, 1080, 2400)],
+                         ["Song: Ose Shalom by Singer"])
+        self.assertEqual([r.desc for r in qa.sample_candidates(nodes, 2400)],
+                         ["Sample video: Clip by Singer"])
+        self.assertEqual(qa.playback_position(nodes), 7)
+        self.assertEqual(qa.parse_time("12:05"), 725)
+        self.assertIsNone(qa.parse_time("--:--"))
+        self.assertEqual(qa.player_title(nodes), "Ose Shalom by Singer")
+        self.assertTrue(qa.is_playing_ui(nodes))
+        self.assertIsNotNone(qa.best_match(nodes, "Settings", exact=True,
+                                           clickable_only=True))
+
 
 class TestCrashScan(unittest.TestCase):
     def test_our_crash_fails(self):

@@ -112,6 +112,7 @@ class MainActivity : ComponentActivity() {
     // No tap may ever throw the listener out of the app: every click in
     // the app goes through here, and a failure is saved + shown, not fatal.
     fun View.safeClick(block: () -> Unit) {
+        isClickable = true; isFocusable = true
         setOnClickListener {
             try { block() } catch (e: Throwable) {
                 try {
@@ -501,7 +502,7 @@ class MainActivity : ComponentActivity() {
         topBar = LinearLayout(this); topBar.orientation = LinearLayout.HORIZONTAL; topBar.gravity = Gravity.CENTER_VERTICAL
         topBar.setPadding(dp(DS.PAGE), dp(8), dp(8), dp(4))
         topBar.addView(logo(30), LinearLayout.LayoutParams(0, -2, 1f))
-        topBar.addView(iconBtn(Icon.SEARCH) { showSearch() })
+        topBar.addView(iconBtn(Icon.SEARCH, desc = "Search") { showSearch() })
         val av = FrameLayout(this)
         av.background = bg(Color.parseColor("#7B61FF"), 18)
         val avText = tv((user?.name?.firstOrNull() ?: 'A').uppercase(), 15f, Color.WHITE, true)
@@ -511,7 +512,7 @@ class MainActivity : ComponentActivity() {
         val avBox = FrameLayout(this)
         avBox.layoutParams = LinearLayout.LayoutParams(dp(48), dp(48)).apply { rightMargin = dp(4) }
         avBox.addView(av, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.CENTER))
-        avBox.foreground = ripple(true)
+        avBox.foreground = ripple(true); avBox.contentDescription = "Settings"
         avBox.safeClick { showSettings() }; topBar.addView(avBox)
         main.addView(topBar)
         content = FrameLayout(this); main.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -557,8 +558,9 @@ class MainActivity : ComponentActivity() {
         ui.post(presenceTimer!!)
         refreshMini()
     }
-    private fun iconBtn(icon: Icon, size: Int = 24, color: Int = DS.TEXT, click: () -> Unit): FrameLayout {
+    private fun iconBtn(icon: Icon, size: Int = 24, color: Int = DS.TEXT, desc: String? = null, click: () -> Unit): FrameLayout {
         val box = FrameLayout(this)
+        if (desc != null) box.contentDescription = desc
         box.layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
         box.addView(IconView(this, icon, color, size), FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         box.foreground = ripple(true)
@@ -582,7 +584,7 @@ class MainActivity : ComponentActivity() {
             l.addView(pill)
             l.addView(tv(label, DS.T_NAV, if (active) Color.WHITE else MUT, active)
                 .apply { gravity = Gravity.CENTER; setPadding(0, dp(3), 0, 0) })
-            l.foreground = ripple(true)
+            l.foreground = ripple(true); l.contentDescription = label; l.isSelected = active
             l.safeClick { if (tab != key || backStack.isNotEmpty()) showTab(key) }
             bottomBar.addView(l, LinearLayout.LayoutParams(0, -1, 1f))
         }
@@ -694,6 +696,7 @@ class MainActivity : ComponentActivity() {
             c.gravity = Gravity.CENTER
             c.setPadding(dp(14), 0, dp(14), 0)
             c.layoutParams = LinearLayout.LayoutParams(-2, dp(40)).apply { rightMargin = dp(8) }
+            c.contentDescription = label; c.isSelected = sel
             c.safeClick { if (!sel) click(label) }; row.addView(c)
         }
         hs.addView(row); l.addView(hs)
@@ -739,6 +742,7 @@ class MainActivity : ComponentActivity() {
         l.layoutParams = LinearLayout.LayoutParams(dp(w), -2).apply { rightMargin = dp(DS.GAP) }
         l.addView(img(a.list.firstOrNull()?.coverUrl, w, w, DS.R_CARD, a.name, Icon.DISC))
         cardTexts(l, a.name, "Album • ${a.artist}")
+        l.contentDescription = "Album: ${a.name} by ${a.artist}"
         l.safeClick { showAlbum(a) }; return l
     }
     // Track titles often carry their number ("12- 2nd Dance 1"); the row
@@ -753,7 +757,8 @@ class MainActivity : ComponentActivity() {
             l.addView(img(s.coverUrl, wide, wide * 9 / 16, DS.R_CARD, s.title, Icon.VIDEO))
         } else l.addView(img(s.coverUrl, w, w, DS.R_CARD, s.title))
         cardTexts(l, cleanTitle(s.title), "${if (s.isVideo) "Video" else "Song"} • ${s.artist}")
-        l.safeClick { val list = Catalog.singles(); playSong(list, s) }; return l
+        l.contentDescription = "${if (s.isVideo) "Video" else "Song"}: ${cleanTitle(s.title)} by ${s.artist}"
+        l.safeClick { val list = Catalog.singles(); playSong(list, s); openPlayer() }; return l
     }
     private fun songRow(s: Song, list: List<Song>, sub: String? = null, inset: Int = DS.PAGE): LinearLayout {
         val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
@@ -775,9 +780,12 @@ class MainActivity : ComponentActivity() {
         else if (downloaded.contains(s.id) && Downloads.has(this, s.id))
             row.addView(IconView(this, Icon.DOWNLOAD, MUT, 18).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)) })
-        row.addView(iconBtn(Icon.MORE_VERT, 22) { songMenu(s, list) })
+        row.addView(iconBtn(Icon.MORE_VERT, 22, desc = "More options for ${cleanTitle(s.title)}") { songMenu(s, list) })
         row.foreground = ripple()
-        row.safeClick { playSong(list, s) }
+        row.contentDescription = (if (playing) "Now playing: " else
+            "${if (s.isVideo) "Video" else "Song"}: ") + "${cleanTitle(s.title)} by ${s.artist}"
+        row.isSelected = playing
+        row.safeClick { playSong(list, s); openPlayer() }
         return row
     }
     private fun songMenu(s: Song, list: List<Song>) {
@@ -808,7 +816,7 @@ class MainActivity : ComponentActivity() {
             r.addView(IconView(this, icon, Color.WHITE, 23).apply {
                 layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)) })
             r.addView(tv(label, DS.T_TITLE, Color.WHITE).apply { setPadding(dp(8), 0, 0, 0) })
-            r.foreground = ripple()
+            r.foreground = ripple(); r.contentDescription = label
             r.safeClick { close(); action() }; sheet.addView(r)
         }
         item(Icon.PLAY, "Play") { playSong(list, s) }
@@ -882,6 +890,7 @@ class MainActivity : ComponentActivity() {
         val l = LinearLayout(this); l.orientation = LinearLayout.VERTICAL
         l.layoutParams = LinearLayout.LayoutParams(dp(width), -2).apply { rightMargin = dp(DS.GAP) }
         l.addView(img(weddingCover(w), width, width * 9 / 16, DS.R_CARD, w.name, Icon.RINGS))
+        l.contentDescription = "Wedding: ${w.name}"
         cardTexts(l, w.name, "Wedding" + (if (w.day.isNotBlank()) " • ${w.day}" else "") + " • ${w.list.size} tracks")
         l.safeClick { showWedding(w) }; return l
     }
@@ -893,6 +902,7 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER; setPadding(dp(2), dp(8), dp(2), 0)
             layoutParams = LinearLayout.LayoutParams(-1, dp(textH(36))) })
         l.addView(tv("${a.songs} songs", DS.T_CAPTION, MUT).apply { gravity = Gravity.CENTER })
+        l.contentDescription = "Artist: ${a.name}"
         l.safeClick { showArtist(a) }; return l
     }
     private fun showSamples() {
@@ -948,7 +958,7 @@ class MainActivity : ComponentActivity() {
                     val iv = IconView(this, icon, Color.WHITE, 25)
                     c.addView(iv, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER)); b.addView(c)
                     b.addView(tv(label, DS.T_NAV, Color.WHITE).apply { gravity = Gravity.CENTER; setPadding(0, dp(4), 0, 0) })
-                    b.safeClick { click(iv) }; rail.addView(b)
+                    b.contentDescription = label; b.safeClick { click(iv) }; rail.addView(b)
                 }
                 railBtn(if (liked.contains(s.id)) Icon.HEART_FILL else Icon.HEART, "Like") { iv ->
                     if (liked.contains(s.id)) liked.remove(s.id) else liked.add(s.id); sync()
@@ -958,6 +968,7 @@ class MainActivity : ComponentActivity() {
                 val railLp = FrameLayout.LayoutParams(dp(68), -2, Gravity.BOTTOM or Gravity.END)
                 railLp.setMargins(0, 0, dp(6), dp(52))
                 card.addView(rail, railLp)
+                card.contentDescription = "Sample video: ${cleanTitle(s.title)} by ${s.artist}"
                 card.safeClick { videoMode = true; playQueue(videos, i); openPlayer() }
             })
         content.addView(rv, FrameLayout.LayoutParams(-1, -1))
@@ -1007,7 +1018,7 @@ class MainActivity : ComponentActivity() {
             texts.addView(tv(sub, DS.T_SUB, MUT).apply { setPadding(0, dp(3), 0, 0) })
             row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
             row.addView(IconView(this, Icon.CHEVRON_RIGHT, MUT, 22))
-            row.foreground = ripple()
+            row.foreground = ripple(); row.contentDescription = title
             row.safeClick { click() }; l.addView(row)
         }
         val like = Catalog.songs.filter { liked.contains(it.id) }
@@ -1030,7 +1041,7 @@ class MainActivity : ComponentActivity() {
         val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
         row.layoutDirection = View.LAYOUT_DIRECTION_LTR
         row.setPadding(dp(4), dp(6), dp(DS.PAGE), dp(6))
-        row.addView(iconBtn(Icon.BACK) { goBack() })
+        row.addView(iconBtn(Icon.BACK, desc = "Back") { goBack() })
         val texts = LinearLayout(this); texts.orientation = LinearLayout.VERTICAL
         texts.addView(tv(title, 19f, Color.WHITE, true))
         if (sub != null) texts.addView(tv(sub, DS.T_SUB, MUT).apply { setPadding(0, dp(2), 0, 0) })
@@ -1222,14 +1233,14 @@ class MainActivity : ComponentActivity() {
         val l = LinearLayout(this); l.orientation = LinearLayout.VERTICAL
         val bar = LinearLayout(this); bar.orientation = LinearLayout.HORIZONTAL; bar.gravity = Gravity.CENTER_VERTICAL
         bar.setPadding(dp(4), dp(10), dp(12), dp(8))
-        bar.addView(iconBtn(Icon.BACK) { root.removeView(overlay) })
+        bar.addView(iconBtn(Icon.BACK, desc = "Back") { root.removeView(overlay) })
         val field = FrameLayout(this); field.background = bg(CARD, DS.R_PILL)
-        val input = EditText(this); input.hint = "Search songs, albums, artists"; input.setHintTextColor(DS.FAINT)
+        val input = EditText(this); input.hint = "Search songs, albums, artists"; input.contentDescription = "Search songs, albums, artists"; input.setHintTextColor(DS.FAINT)
         input.setTextColor(Color.WHITE); input.textSize = 15f; input.background = null
         input.setPadding(dp(18), dp(12), dp(46), dp(12)); input.maxLines = 1
         input.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
         field.addView(input, FrameLayout.LayoutParams(-1, -2))
-        val clear = iconBtn(Icon.CLOSE, 20, MUT) { input.setText("") }
+        val clear = iconBtn(Icon.CLOSE, 20, MUT, desc = "Clear search") { input.setText("") }
         clear.visibility = View.GONE
         field.addView(clear, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END or Gravity.CENTER_VERTICAL))
         bar.addView(field, LinearLayout.LayoutParams(0, -2, 1f))
@@ -1264,7 +1275,7 @@ class MainActivity : ComponentActivity() {
                 t.addView(tv(a.name, 17f, Color.WHITE, true))
                 t.addView(tv("Artist • ${a.songs} songs", DS.T_SUB, MUT).apply { setPadding(0, dp(3), 0, 0) })
                 row.addView(t, LinearLayout.LayoutParams(0, -2, 1f))
-                row.foreground = ripple()
+                row.foreground = ripple(); row.contentDescription = "Artist: ${a.name}"
                 row.safeClick { root.removeView(overlay); showArtist(a) }; results.addView(row)
             }
             if (songs.isNotEmpty()) { section(results, "Songs"); songs.take(25).forEach { results.addView(songRow(it, songs)) } }
@@ -1308,7 +1319,7 @@ class MainActivity : ComponentActivity() {
         r.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         if (click != null) {
             r.addView(IconView(this, Icon.CHEVRON_RIGHT, MUT, 20))
-            r.foreground = ripple(); r.safeClick { click() }
+            r.foreground = ripple(); r.contentDescription = title; r.safeClick { click() }
         }
         card.addView(r)
     }
@@ -1370,7 +1381,7 @@ class MainActivity : ComponentActivity() {
         backHeader(l, "Send feedback", "Tell us what is missing or not working")
         l.addView(tv("${user?.name ?: ""} • ${user?.email ?: ""}", DS.T_SUB, MUT)
             .apply { setPadding(dp(DS.PAGE), dp(8), dp(DS.PAGE), 0) })
-        val input = EditText(this); input.hint = "Write your feedback…"; input.setHintTextColor(DS.FAINT)
+        val input = EditText(this); input.hint = "Write your feedback…"; input.contentDescription = "Write your feedback"; input.setHintTextColor(DS.FAINT)
         input.setTextColor(Color.WHITE); input.textSize = 15f
         input.background = GradientDrawable().apply {
             setColor(CARD); cornerRadius = dp(14).toFloat(); setStroke(dp(1), DS.DIVIDER) }
@@ -1583,6 +1594,8 @@ class MainActivity : ComponentActivity() {
         val s = currentSong()
         if (s == null || playerOverlay != null) { mini.visibility = View.GONE; return }
         mini.visibility = View.VISIBLE; mini.removeAllViews(); mini.translationY = 0f; mini.alpha = 1f
+        mini.contentDescription = "Now playing: ${cleanTitle(s.title)} by ${s.artist}" +
+            if (controller?.isPlaying == true) " (playing)" else " (paused)"
         val progTrack = FrameLayout(this); progTrack.setBackgroundColor(DS.DIVIDER)
         progTrack.layoutParams = LinearLayout.LayoutParams(-1, dp(2))
         val prog = View(this); prog.setBackgroundColor(RED)
@@ -1592,17 +1605,19 @@ class MainActivity : ComponentActivity() {
         val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
         row.layoutDirection = View.LAYOUT_DIRECTION_LTR
         row.setPadding(dp(10), dp(7), dp(4), dp(7)); row.minimumHeight = dp(DS.MINI_H)
+        row.contentDescription = "Now playing: ${cleanTitle(s.title)} by ${s.artist}"
         row.addView(img(s.coverUrl, 48, 48, DS.R_THUMB, s.title, if (s.isVideo) Icon.VIDEO else Icon.MUSIC))
         val texts = LinearLayout(this); texts.orientation = LinearLayout.VERTICAL; texts.setPadding(dp(11), 0, dp(4), 0)
         texts.addView(tv(cleanTitle(s.title), DS.T_TITLE, Color.WHITE))
         texts.addView(tv(s.artist, DS.T_SUB, MUT).apply { setPadding(0, dp(2), 0, 0) })
         row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         val playing = controller?.isPlaying == true
-        row.addView(iconBtn(if (playing) Icon.PAUSE else Icon.PLAY, 26) {
+        row.addView(iconBtn(if (playing) Icon.PAUSE else Icon.PLAY, 26,
+            desc = if (playing) "Pause" else "Play") {
             if (controller?.isPlaying == true) controller?.pause() else { controller?.volume = 1f; controller?.play() }
             ui.postDelayed({ refreshMini() }, 120)
         })
-        row.addView(iconBtn(Icon.NEXT, 24) { controller?.seekToNextMediaItem() })
+        row.addView(iconBtn(Icon.NEXT, 24, desc = "Next song") { controller?.seekToNextMediaItem() })
         mini.addView(row)
         // Tap opens · swipe up opens · swipe down dismisses · swipe sideways skips
         var downX = 0f; var downY = 0f; var dragging = false
@@ -1666,14 +1681,15 @@ class MainActivity : ComponentActivity() {
         val s = currentSong() ?: return
         playerOverlay?.let { root.removeView(it) }
         val overlay = FrameLayout(this); overlay.setBackgroundColor(BG); playerOverlay = overlay
+        overlay.contentDescription = "Player: ${cleanTitle(s.title)} by ${s.artist}"
         overlay.layoutDirection = View.LAYOUT_DIRECTION_LTR
         val scroll = ScrollView(this); scroll.overScrollMode = View.OVER_SCROLL_NEVER
         val l = LinearLayout(this); l.orientation = LinearLayout.VERTICAL
         val side = contentSide(560); l.setPadding(dp(side), dp(8), dp(side), dp(32))
         val top = LinearLayout(this); top.orientation = LinearLayout.HORIZONTAL; top.gravity = Gravity.CENTER_VERTICAL
-        top.addView(iconBtn(Icon.CHEVRON_DOWN, 28) { closePlayer() })
+        top.addView(iconBtn(Icon.CHEVRON_DOWN, 28, desc = "Close player") { closePlayer() })
         top.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        top.addView(iconBtn(Icon.MORE_VERT, 24) { songMenu(s, queue) }); l.addView(top)
+        top.addView(iconBtn(Icon.MORE_VERT, 24, desc = "More options") { songMenu(s, queue) }); l.addView(top)
         val vid = matchingVideo(s)
         if (vid != null) {
             val toggle = LinearLayout(this); toggle.orientation = LinearLayout.HORIZONTAL
@@ -1683,7 +1699,7 @@ class MainActivity : ComponentActivity() {
             fun seg(label: String, active: Boolean, click: () -> Unit): TextView {
                 val t = tv(label, 14f, if (active) Color.BLACK else Color.WHITE, true); t.gravity = Gravity.CENTER
                 t.background = bg(if (active) Color.WHITE else Color.TRANSPARENT, DS.R_PILL)
-                t.safeClick { if (!active) click() }; return t
+                t.contentDescription = label; t.isSelected = active; t.safeClick { if (!active) click() }; return t
             }
             toggle.addView(seg("Song", !videoMode) { videoMode = false; openPlayer(false) },
                 LinearLayout.LayoutParams(0, -1, 1f))
@@ -1765,6 +1781,7 @@ class MainActivity : ComponentActivity() {
                 else -> true
             }
         }
+        art.contentDescription = "Cover: ${cleanTitle(s.title)}"
         l.addView(art)
         val title = tv(cleanTitle(s.title), 20f, Color.WHITE, true, 2).apply {
             setPadding(0, dp(22), 0, 0); gravity = Gravity.START or Gravity.TOP }
@@ -1783,7 +1800,7 @@ class MainActivity : ComponentActivity() {
             b.layoutParams = LinearLayout.LayoutParams(-2, dp(44)).apply { rightMargin = dp(8) }
             b.addView(IconView(this, icon, if (active) Color.BLACK else Color.WHITE, 19))
             b.addView(tv("  $label", DS.T_BODY, if (active) Color.BLACK else Color.WHITE, true))
-            b.safeClick { click() }; arow.addView(b)
+            b.contentDescription = label; b.isSelected = active; b.safeClick { click() }; arow.addView(b)
         }
         action(if (liked.contains(s.id)) Icon.HEART_FILL else Icon.HEART, "Like", liked.contains(s.id)) {
             if (liked.contains(s.id)) liked.remove(s.id) else { liked.add(s.id); disliked.remove(s.id) }
@@ -1797,14 +1814,15 @@ class MainActivity : ComponentActivity() {
         action(Icon.DOWNLOAD, if (downloaded.contains(s.id) && Downloads.has(this, s.id)) "Downloaded" else "Download",
             downloaded.contains(s.id)) { downloadSong(s) }
         actions.addView(arow); l.addView(actions)
-        val seek = SeekBar(this); seek.max = 1000
+        val seek = SeekBar(this); seek.max = 1000; seek.contentDescription = "Seek"
         seek.setPadding(0, dp(18), 0, 0)
         seek.progressTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
         seek.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#4D4D4D"))
         seek.thumbTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
         val times = LinearLayout(this); times.orientation = LinearLayout.HORIZONTAL
         times.setPadding(0, dp(6), 0, 0)
-        val pos = tv("0:00", DS.T_CAPTION, MUT); val dur = tv("--:--", DS.T_CAPTION, MUT)
+        val pos = tv("0:00", DS.T_CAPTION, MUT).apply { contentDescription = "Playback position" }
+        val dur = tv("--:--", DS.T_CAPTION, MUT).apply { contentDescription = "Song duration" }
         times.addView(pos, LinearLayout.LayoutParams(0, -2, 1f)); times.addView(dur)
         l.addView(seek); l.addView(times)
         playerViews["seek"] = seek; playerViews["pos"] = pos; playerViews["dur"] = dur
@@ -1819,28 +1837,29 @@ class MainActivity : ComponentActivity() {
         })
         val controls = LinearLayout(this); controls.orientation = LinearLayout.HORIZONTAL
         controls.gravity = Gravity.CENTER_VERTICAL; controls.setPadding(0, dp(14), 0, dp(10))
-        val shuffleBtn = iconBtn(Icon.SHUFFLE, 22, if (shuffleOn) Color.WHITE else MUT) {
+        val shuffleBtn = iconBtn(Icon.SHUFFLE, 22, if (shuffleOn) Color.WHITE else MUT, desc = "Shuffle") {
             shuffleOn = !shuffleOn; controller?.shuffleModeEnabled = shuffleOn
             toast(if (shuffleOn) "Shuffle on" else "Shuffle off"); openPlayer(false) }
         controls.addView(shuffleBtn, LinearLayout.LayoutParams(0, -2, 1f))
-        controls.addView(iconBtn(Icon.PREV, 32) { controller?.seekToPreviousMediaItem() },
+        controls.addView(iconBtn(Icon.PREV, 32, desc = "Previous song") { controller?.seekToPreviousMediaItem() },
             LinearLayout.LayoutParams(0, -2, 1f))
         val playBox = FrameLayout(this); playBox.background = bg(Color.WHITE, 36)
         playBox.layoutParams = LinearLayout.LayoutParams(dp(72), dp(72))
         val playIcon = IconView(this, if (controller?.isPlaying == true) Icon.PAUSE else Icon.PLAY, Color.BLACK, 34)
         playBox.addView(playIcon, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        playBox.contentDescription = if (controller?.isPlaying == true) "Pause" else "Play"
         playBox.safeClick {
             if (controller?.isPlaying == true) controller?.pause()
             else { controller?.volume = 1f; controller?.play() }
             ui.postDelayed({ refreshPlayer() }, 120)
         }
-        controls.addView(playBox); playerViews["playIcon"] = playIcon
-        controls.addView(iconBtn(Icon.NEXT, 32) { controller?.seekToNextMediaItem() },
+        controls.addView(playBox); playerViews["playIcon"] = playIcon; playerViews["playBox"] = playBox
+        controls.addView(iconBtn(Icon.NEXT, 32, desc = "Next song") { controller?.seekToNextMediaItem() },
             LinearLayout.LayoutParams(0, -2, 1f))
         val repeatIcon = when (repeatMode) {
             Player.REPEAT_MODE_ONE -> Icon.REPEAT_ONE; else -> Icon.REPEAT }
         controls.addView(iconBtn(repeatIcon, 22,
-            if (repeatMode == Player.REPEAT_MODE_OFF) MUT else Color.WHITE) {
+            if (repeatMode == Player.REPEAT_MODE_OFF) MUT else Color.WHITE, desc = "Repeat") {
             repeatMode = when (repeatMode) {
                 Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
                 Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
@@ -1890,6 +1909,8 @@ class MainActivity : ComponentActivity() {
         val s = currentSong() ?: return
         (playerViews["playIcon"] as? IconView)?.set(
             if (controller?.isPlaying == true) Icon.PAUSE else Icon.PLAY, Color.BLACK)
+        playerViews["playBox"]?.contentDescription =
+            if (controller?.isPlaying == true) "Pause" else "Play"
         if ((playerViews["title"] as? TextView)?.text != cleanTitle(s.title)) openPlayer(false)
     }
     @Deprecated("Deprecated in Java")

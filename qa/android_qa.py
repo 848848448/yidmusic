@@ -270,9 +270,18 @@ def chip_candidates(nodes, screen_h: int, limit: int = 3) -> list[Node]:
 
 
 def song_candidates(nodes, screen_w: int, screen_h: int) -> list[Node]:
-    """Wide clickable rows in the middle of the screen -- a song row.
-    Nav labels, chips and chrome are excluded by label and position."""
-    skip = {s.lower() for s in BOTTOM_BAR + CHIP_CANDIDATES +
+    """Clickable song/video rows. The app labels every row/card with a
+    contentDescription "Song: <title> by <artist>" (or "Video: ..."), so
+    prefer those; fall back to wide clickable rows in mid-screen."""
+    labelled = [n for n in nodes if n.clickable and n.bounds and n.center
+                and (n.desc.startswith("Song: ") or n.desc.startswith("Video: "))
+                and (not screen_h or n.center[1] <= screen_h * 0.90)]
+    if labelled:
+        # Full-width rows before shelf cards, then topmost first.
+        return sorted(labelled,
+                      key=lambda n: (0 if (not screen_w or n.width >= screen_w * 0.55) else 1,
+                                     n.center[1]))
+    skip = {x.lower() for x in BOTTOM_BAR + CHIP_CANDIDATES +
             ["Search", "Settings", "Sign in", "Sign up", "Create account",
              "Continue with Google", "Play", "Pause", "Home",
              "Email", "Password", "Name"]}
@@ -281,7 +290,7 @@ def song_candidates(nodes, screen_w: int, screen_h: int) -> list[Node]:
         if not n.clickable or not n.bounds or not n.center:
             continue
         if "edittext" in n.cls.lower() or n.password:
-            continue  # a form field is never a song row
+            continue
         label = n.label
         if len(label) < 3 or label.lower() in skip:
             continue
@@ -293,8 +302,47 @@ def song_candidates(nodes, screen_w: int, screen_h: int) -> list[Node]:
                              <= screen_h * 0.86):
             continue
         out.append(n)
-    # Topmost first: the first real row under the header/chips.
     return sorted(out, key=lambda n: n.center[1])
+
+
+def sample_candidates(nodes, screen_h: int) -> list[Node]:
+    """Samples cards, labelled "Sample video: <title> by <artist>"."""
+    out = [n for n in nodes if n.clickable and n.bounds and n.center
+           and n.desc.startswith("Sample video: ")]
+    return sorted(out, key=lambda n: n.center[1])
+
+
+_TIME_RE = re.compile(r"^(\d+):([0-5]\d)$")
+
+
+def parse_time(text: str):
+    """'1:23' -> 83 seconds, else None."""
+    m = _TIME_RE.match((text or "").strip())
+    return int(m.group(1)) * 60 + int(m.group(2)) if m else None
+
+
+def playback_position(nodes):
+    """Seconds from the node labelled 'Playback position', else None."""
+    for n in nodes:
+        if n.desc == "Playback position":
+            return parse_time(n.text)
+    return None
+
+
+def player_title(nodes) -> str:
+    """Title from the 'Player: <title> by <artist>' overlay label."""
+    for n in nodes:
+        if n.desc.startswith("Player: "):
+            return n.desc[len("Player: "):]
+    for n in nodes:
+        if n.desc.startswith("Now playing: "):
+            return n.desc[len("Now playing: "):].replace(" (playing)", "").replace(" (paused)", "")
+    return ""
+
+
+def is_playing_ui(nodes) -> bool:
+    """A Pause control (exact label) means playback is running."""
+    return best_match(nodes, "Pause", exact=True, clickable_only=True) is not None
 
 
 def escape_input_text(text: str) -> str:
@@ -758,15 +806,15 @@ class Driver:
         nodes, _ = self.dump()
         if not self.on_signin_gate(nodes):
             nodes, shot, hier = self.capture("already-signed-in")
-            self.record("sign-in gate", "warn",
-                        "no sign-in gate seen; app opened straight inside "
-                        "(gate may be missing or session persisted)",
+            self.record("sign-in gate", "fail",
+                        "no sign-in gate seen after data clear; app opened "
+                        "straight inside (entry without sign-in)",
                         shot, hier, t0)
             return True
         nodes, shot, hier = self.capture("signin-gate")
         google = best_match(nodes, "Continue with Google") or \
             best_match(nodes, "Google")
-        self.record("sign-in gate shown", "pass",
+        self.record("sign-in gate shown", "pass" if google else "fail",
                     "Google button present (not tapped: no Google account "
                     "on the emulator)" if google else
                     "no Google button found in hierarchy",
@@ -872,26 +920,67 @@ class Driver:
                         dialog or "process died", shot, hier, t0)
             return False
         selected = best_match(nodes, label, exact=True, prefer_bottom=True)
-        note = "selected state exposed" if selected and (
-            selected.selected or selected.checked) else \
-            "no selected state in hierarchy (visual check via screenshot)"
-        self.record(f"bottom bar: {label}", "pass", note, shot, hier, t0)
-        return True
+        ok = bool(selected and (selected.selected or selected.checked))
+        self.record(f"bottom bar: {label}", "pass" if ok else "fail",
+                    "selected state exposed" if ok else
+                    "tapped tab does not expose selected state in hierarchy",
+                    shot, hier, t0)
+        return ok
+
+    def wait_catalog(self, timeout=90):
+        """Wait until labelled song rows render (catalog loaded)."""
+        nodes, found = self.wait_for(
+            lambda ns: song_candidates(ns, self.screen_w, self.screen_h) or None,
+            timeout=timeout, label="catalog song rows")
+        return nodes, bool(found)
+
+    def audio_active(self) -> bool:
+        _, out = self.shell("dumpsys", "audio", timeout=30)
+        # Started playback configurations name the owning package nearby.
+        return self.package in out and ("state:started" in out or "started" in out.lower())
+
+    def verify_playing(self, label: str, timeout=60):
+        """Poll until Pause UI shows AND position advances (or audio is
+        active). Returns (ok, detail, nodes)."""
+        t0 = time.time()
+        first_pos = None
+        last_pos = None
+        saw_pause = False
+        nodes = []
+        while time.time() - t0 < timeout:
+            nodes, _ = self.dump()
+            if self.crash_dialog(nodes) or not self.app_pid():
+                return False, "crash/process death during playback", nodes
+            saw_pause = saw_pause or is_playing_ui(nodes)
+            pos = playback_position(nodes)
+            if pos is not None:
+                if first_pos is None:
+                    first_pos = pos
+                last_pos = pos
+                if saw_pause and pos > first_pos:
+                    return True, (f"position advanced {first_pos}s -> {pos}s, "
+                                  f"Pause control shown"), nodes
+            if saw_pause and pos is not None and pos >= 2 and self.audio_active():
+                return True, f"position {pos}s, Pause shown, audio session active", nodes
+            time.sleep(2)
+        return False, (f"playback not verified in {timeout}s "
+                       f"(pause_ui={saw_pause}, position {first_pos}->{last_pos}, "
+                       f"title={player_title(nodes)!r})"), nodes
 
     def exercise_chips(self):
         t0 = time.time()
         self.tap_bottom_bar("Home")
+        self.wait_catalog(timeout=60)
         nodes, _ = self.dump()
         chips = chip_candidates(nodes, self.screen_h, limit=3)
         if not chips:
             nodes, shot, hier = self.capture("chips-none")
-            self.record("chips", "warn",
-                        "no known chip label found near the top of Home "
-                        "(see hierarchy for real labels)", shot, hier, t0)
+            self.record("chips", "fail",
+                        "no chip label found near the top of Home",
+                        shot, hier, t0)
             return
         tapped = []
         for chip in chips:
-            # Re-find each time: tapping a chip re-renders the row.
             nodes, _ = self.dump()
             node = best_match(nodes, chip.label, exact=True, prefer_top=True,
                               clickable_only=True)
@@ -906,125 +995,227 @@ class Driver:
                 self.record("chips", "fail",
                             f"crash after chip {chip.label!r}", shot, hier, t0)
                 return
-        self.record("chips", "pass" if tapped else "warn",
+            # Chips that navigate (Albums/Weddings/Artists) leave Home;
+            # go back so the next chip is reachable.
+            if best_match(nodes, "Home", exact=True, prefer_bottom=True) is None:
+                self.back()
+            else:
+                self.tap_bottom_bar("Home")
+                self.wait_catalog(timeout=30)
+        self.record("chips", "pass" if tapped else "fail",
                     f"tapped: {', '.join(tapped) or 'none'}", t0=t0)
 
     def exercise_search(self):
         t0 = time.time()
+        self.tap_bottom_bar("Home")
         nodes, _ = self.dump()
-        node = best_match(nodes, "Search", exact=False, prefer_top=True)
-        if node is None:
-            # Icon-only search: resource-id / desc may still say so.
-            for n in nodes:
-                if n.clickable and n.center and "search" in (
-                        n.resource_id + n.desc).lower():
-                    node = n
-                    break
-        if node is None:
-            # Search often lives on Explore.
-            self.tap_bottom_bar("Explore")
-            nodes, _ = self.dump()
-            node = best_match(nodes, "Search", exact=False, prefer_top=True)
+        node = best_match(nodes, "Search", exact=True, clickable_only=True,
+                          prefer_top=True)
         if node is None:
             nodes, shot, hier = self.capture("search-missing")
-            self.record("search", "warn",
-                        "no Search entry found on Home/Explore",
+            self.record("search", "fail",
+                        "no Search entry (labelled) found on Home",
                         shot, hier, t0)
             return
         self.tap_node(node, settle=1.5)
         nodes, shot, hier = self.capture("search-open")
         fields = edit_texts(nodes)
-        if fields:
-            self.tap_node(fields[0], settle=0.8)
-            self.type_text(self.search_query)
-            self.shell("input", "keyevent", "66", timeout=15)  # ENTER
-            time.sleep(3)
-            nodes, shot, hier = self.capture("search-results")
-            hits = [n.label for n in nodes if n.label
-                    and self.search_query.lower() in n.label.lower()]
-            self.record("search", "pass",
-                        f"query {self.search_query!r}; "
-                        f"{len(hits)} on-screen label(s) contain it "
-                        f"(0 can be legitimate -- check screenshot)",
-                        shot, hier, t0)
-        else:
-            self.record("search", "warn",
+        if not fields:
+            self.record("search", "fail",
                         "search opened but no text field in hierarchy",
                         shot, hier, t0)
+            self.back()
+            return
+        self.tap_node(fields[0], settle=0.8)
+        self.type_text(self.search_query)
+        self.shell("input", "keyevent", "66", timeout=15)  # ENTER
+        time.sleep(3)
+        nodes, shot, hier = self.capture("search-results")
+        rows = song_candidates(nodes, self.screen_w, self.screen_h)
+        hits = [n.label for n in nodes if n.label
+                and self.search_query.lower() in n.label.lower()]
+        self.record("search", "pass" if rows or hits else "fail",
+                    f"query {self.search_query!r}; {len(rows)} song row(s), "
+                    f"{len(hits)} label(s) contain it",
+                    shot, hier, t0)
         self.hide_keyboard()
         self.back()
 
-    def exercise_settings(self):
-        t0 = time.time()
-        # Settings is commonly behind Library, a profile avatar, or a gear.
-        for tab in (None, "Library", "Home"):
-            if tab:
-                self.tap_bottom_bar(tab)
-            nodes, _ = self.dump()
-            node = best_match(nodes, "Settings", exact=False)
-            if node is None:
-                for n in nodes:
-                    if n.clickable and "settings" in (
-                            n.resource_id + n.desc).lower():
-                        node = n
-                        break
-            if node is not None:
-                self.tap_node(node, settle=2.0)
-                nodes, shot, hier = self.capture("settings")
-                if self.crash_dialog(nodes) or not self.app_pid():
-                    self.record("settings", "fail", "crash in settings",
-                                shot, hier, t0)
-                    return
-                self.swipe_up()
-                nodes, shot, hier = self.capture("settings-scrolled")
-                self.record("settings", "pass",
-                            "opened and scrolled", shot, hier, t0)
-                self.back()
-                return
-        nodes, shot, hier = self.capture("settings-missing")
-        self.record("settings", "warn",
-                    "no Settings entry found from current/Library/Home "
-                    "screens (may be behind a profile avatar with no "
-                    "label -- see hierarchy)", shot, hier, t0)
-
     def exercise_song(self):
         t0 = time.time()
-        for tab in ("Home", "Explore"):
-            self.tap_bottom_bar(tab)
-            time.sleep(1.5)  # let the catalog rows render
-            nodes, _ = self.dump()
+        self.tap_bottom_bar("Home")
+        nodes, ok = self.wait_catalog(timeout=90)
+        rows = song_candidates(nodes, self.screen_w, self.screen_h)
+        if not rows:
+            # Scroll once: Quick picks rows sit below the album shelf.
+            self.swipe_up()
+            nodes, ok = self.wait_catalog(timeout=30)
             rows = song_candidates(nodes, self.screen_w, self.screen_h)
-            if not rows:
-                continue
-            row = rows[0]
-            self.tap_node(row, settle=4.0)
-            nodes, shot, hier = self.capture("song-tapped")
-            if self.crash_dialog(nodes) or not self.app_pid():
+        if not rows:
+            nodes, shot, hier = self.capture("song-none")
+            self.record("play a song", "fail",
+                        "no labelled song row found on Home after catalog wait",
+                        shot, hier, t0)
+            return
+        row = rows[0]
+        # Tap the row body, not the trailing More button.
+        x = min(row.center[0], int((self.screen_w or 1080) * 0.45))
+        self.tap(x, row.center[1], settle=3.0)
+        nodes, shot, hier = self.capture("song-tapped")
+        if self.crash_dialog(nodes) or not self.app_pid():
+            self.record("play a song", "fail",
+                        f"crash after tapping {row.desc!r}", shot, hier, t0)
+            return
+        if not player_title(nodes):
+            nodes, found = self.wait_for(lambda ns: player_title(ns) or None,
+                                         timeout=20, label="player/mini")
+            nodes, shot, hier = self.capture("song-player-wait")
+            if not found:
                 self.record("play a song", "fail",
-                            f"crash after tapping row {row.label!r}",
+                            f"tapped {row.desc!r} but no player/mini appeared",
                             shot, hier, t0)
                 return
-            playing = best_match(nodes, "Pause", exact=False) or \
-                best_match(nodes, "Now playing", exact=False)
-            self.record("play a song",
-                        "pass" if playing else "warn",
-                        f"tapped row {row.label[:80]!r} on {tab}; "
-                        + ("pause/now-playing UI visible" if playing else
-                           "no pause/now-playing label in hierarchy -- "
-                           "playback unconfirmed, check screenshot/logcat"),
+        ok, detail, nodes = self.verify_playing("song", timeout=75)
+        nodes, shot, hier = self.capture("song-playing")
+        title1 = player_title(nodes)
+        self.record("play a song", "pass" if ok else "fail",
+                    f"tapped {row.desc!r}; player {title1!r}; {detail}",
+                    shot, hier, t0)
+        if not ok:
+            return
+        # Next song.
+        t1 = time.time()
+        nodes, _ = self.dump()
+        nxt = best_match(nodes, "Next song", exact=True, clickable_only=True)
+        if nxt is None:
+            nodes, shot, hier = self.capture("next-missing")
+            self.record("next song", "fail", "no Next song control",
+                        shot, hier, t1)
+            return
+        self.tap_node(nxt, settle=3.0)
+        ok, detail, nodes = self.verify_playing("next", timeout=60)
+        nodes, shot, hier = self.capture("song-next")
+        title2 = player_title(nodes)
+        self.record("next song", "pass" if ok else "fail",
+                    f"{title1!r} -> {title2!r}; {detail}", shot, hier, t1)
+        # Pause, then confirm Play is offered again.
+        t2 = time.time()
+        nodes, _ = self.dump()
+        pause = best_match(nodes, "Pause", exact=True, clickable_only=True)
+        if pause is None:
+            nodes, shot, hier = self.capture("pause-missing")
+            self.record("pause song", "fail", "no Pause control while playing",
+                        shot, hier, t2)
+            return
+        self.tap_node(pause, settle=1.5)
+        nodes, found = self.wait_for(
+            lambda ns: best_match(ns, "Play", exact=True,
+                                  clickable_only=True),
+            timeout=15, label="Play after pause")
+        nodes, shot, hier = self.capture("song-paused")
+        self.record("pause song", "pass" if found else "fail",
+                    "Play control shown after pause" if found else
+                    "no Play control after tapping Pause", shot, hier, t2)
+        # Close player -> mini player must show.
+        self.back(settle=1.5)
+        nodes, found = self.wait_for(
+            lambda ns: [n for n in ns if n.desc.startswith("Now playing: ")] or None,
+            timeout=15, label="mini player")
+        nodes, shot, hier = self.capture("mini-player")
+        self.record("mini player", "pass" if found else "fail",
+                    f"mini: {player_title(nodes)!r}" if found else
+                    "no mini player after closing player", shot, hier, t2)
+
+    def exercise_samples(self):
+        t0 = time.time()
+        if not self.tap_bottom_bar("Samples"):
+            self.record("samples item", "fail", "Samples tab failed", t0=t0)
+            return
+        nodes, found = self.wait_for(
+            lambda ns: sample_candidates(ns, self.screen_h) or None,
+            timeout=60, label="sample cards")
+        cards = sample_candidates(nodes, self.screen_h)
+        if not cards:
+            nodes, shot, hier = self.capture("samples-none")
+            self.record("samples item", "fail",
+                        "no labelled sample card found", shot, hier, t0)
+            return
+        card = cards[0]
+        # Tap card centre-left, away from the Like/Download/More rail.
+        x = int((self.screen_w or 1080) * 0.40)
+        y = card.center[1]
+        self.tap(x, y, settle=3.0)
+        nodes, shot, hier = self.capture("samples-tapped")
+        if self.crash_dialog(nodes) or not self.app_pid():
+            self.record("samples item", "fail",
+                        f"crash after tapping {card.desc!r}", shot, hier, t0)
+            return
+        ok, detail, nodes = self.verify_playing("sample", timeout=75)
+        nodes, shot, hier = self.capture("samples-playing")
+        self.record("samples item", "pass" if ok else "fail",
+                    f"tapped {card.desc!r}; player {player_title(nodes)!r}; {detail}",
+                    shot, hier, t0)
+        if ok:
+            nodes, _ = self.dump()
+            pause = best_match(nodes, "Pause", exact=True, clickable_only=True)
+            if pause:
+                self.tap_node(pause, settle=1.0)
+        self.back(settle=1.5)
+
+    def exercise_settings(self):
+        t0 = time.time()
+        self.tap_bottom_bar("Home")
+        nodes, _ = self.dump()
+        node = best_match(nodes, "Settings", exact=True, clickable_only=True,
+                          prefer_top=True)
+        if node is None:
+            nodes, shot, hier = self.capture("settings-missing")
+            self.record("settings", "fail",
+                        "no labelled Settings/profile entry on Home",
                         shot, hier, t0)
-            if playing:
-                pause = best_match(nodes, "Pause", exact=False,
-                                   clickable_only=True)
-                if pause:
-                    self.tap_node(pause, settle=1.0)
+            return
+        self.tap_node(node, settle=2.0)
+        nodes, found = self.wait_for(
+            lambda ns: best_match(ns, "Send feedback", exact=True,
+                                  clickable_only=True),
+            timeout=20, label="settings feedback row")
+        nodes, shot, hier = self.capture("settings")
+        if self.crash_dialog(nodes) or not self.app_pid():
+            self.record("settings", "fail", "crash in settings",
+                        shot, hier, t0)
+            return
+        if not found:
+            self.swipe_up()
+            nodes, found = self.wait_for(
+                lambda ns: best_match(ns, "Send feedback", exact=True,
+                                      clickable_only=True),
+                timeout=10, label="settings feedback row after scroll")
+            nodes, shot, hier = self.capture("settings-scrolled")
+        self.record("settings", "pass" if found else "fail",
+                    "Settings opened, Send feedback row present" if found else
+                    "Settings opened but no Send feedback row",
+                    shot, hier, t0)
+        if not found:
             self.back()
             return
-        nodes, shot, hier = self.capture("song-none")
-        self.record("play a song", "warn",
-                    "no song-like row found on Home/Explore (catalog may "
-                    "still be loading or rows expose no labels)",
-                    shot, hier, t0)
+        # Feedback screen.
+        t1 = time.time()
+        nodes, _ = self.dump()
+        fb = best_match(nodes, "Send feedback", exact=True, clickable_only=True)
+        self.tap_node(fb, settle=2.0)
+        nodes, found = self.wait_for(
+            lambda ns: [n for n in ns if n.desc == "Write your feedback"] or None,
+            timeout=20, label="feedback input")
+        nodes, shot, hier = self.capture("feedback")
+        send = best_match(nodes, "Send feedback", exact=True, clickable_only=True)
+        ok = bool(found and send)
+        self.record("feedback", "pass" if ok else "fail",
+                    "feedback input + Send button present" if ok else
+                    f"feedback screen incomplete (input={bool(found)}, send={bool(send)})",
+                    shot, hier, t1)
+        self.hide_keyboard()
+        self.back(settle=1.0)  # feedback -> settings
+        self.back(settle=1.0)  # settings -> home
 
     def collect_logcat(self):
         t0 = time.time()
@@ -1094,8 +1285,9 @@ class Driver:
                         self.tap_bottom_bar(label)
                     self.exercise_chips()
                     self.exercise_search()
-                    self.exercise_settings()
                     self.exercise_song()
+                    self.exercise_samples()
+                    self.exercise_settings()
                     # Final state + a scroll on Home for good measure.
                     self.tap_bottom_bar("Home")
                     self.swipe_up()

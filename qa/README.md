@@ -34,14 +34,16 @@ Steps:
    QA email/password into the real fields (coordinates from uiautomator
    hierarchy dumps), submit, then tap bottom bar **Home / Samples /
    Explore / Library**, up to 3 chips on Home, search (default query
-   `Avraham`, override with env `QA_SEARCH_QUERY`), settings, and the first
-   song-like row on Home/Explore (pauses again if a Pause control shows).
+   `Avraham`, override with env `QA_SEARCH_QUERY`), a labelled song row (player must appear, position must advance,
+   then Next and Pause), a Samples item (same playback proof), and
+   Settings via the labelled profile entry, then the feedback screen.
 5. `logcat.txt` is collected and scanned. The job **fails** on any hard
-   failure (install/launch/sign-in/bottom-bar/crash-dialog/process death)
-   or a `FATAL EXCEPTION` / `AndroidRuntime` crash naming
-   `com.yidmusic.app`. Other apps' crashes in logcat are ignored.
-   Chips/search/settings/song problems are warnings, not failures, until
-   their real labels are confirmed from a hierarchy dump.
+   failure (install/launch/sign-in/bottom-bar incl. selected state/
+   chips/search/song play+next+pause/samples/settings/feedback/
+   crash-dialog/process death) or a `FATAL EXCEPTION` /
+   `AndroidRuntime` crash naming `com.yidmusic.app`. Other apps'
+   crashes in logcat are ignored. There are no warning steps: a song
+   that does not verifiably play fails the run.
 6. Artifact `yidmusic-android-qa-<run>` (14 days): `screenshots/`,
    `hierarchy/` (`.xml` + readable `.txt`), `logcat.txt`,
    `logcat-crash.txt`, `report.md` / `report.json`, `apk-info.txt`.
@@ -80,12 +82,14 @@ Add `qa-output/` to `.gitignore`.
   closed by the admin (`allowSignup`); if either blocks creation, the
   account step fails, the emulator still screenshots the sign-in gate,
   and the job fails with that reason in the Summary.
-- **Labels are assumed** (Home/Samples/Explore/Library, chip names,
-  Settings, song rows as wide clickable rows). Compose semantics may
-  expose different text/content-descriptions; the first real run's
-  hierarchy dumps are the source of truth — adjust the constants.
-- Playback is confirmed only if a Pause/Now-playing label appears;
-  otherwise it is a warning. Audio itself cannot be heard in CI.
+- **Labels are contractual**: song rows `Song: <title> by <artist>`,
+  sample cards `Sample video: ...`, profile entry `Settings`, player
+  `Player: ...`, position node `Playback position`, controls
+  `Play`/`Pause`/`Next song`, bottom bar selected state. Renaming
+  them in the app must update `qa/android_qa.py` in the same push.
+- Playback proof is position advancing + Pause control (+ audio
+  session when dumpsys shows it). Audible sound itself cannot be
+  heard in CI; the owner's phone is still the final proof.
 - API 34 / JDK 17 are assumed. If the app's `minSdk` exceeds 34 or the
   build needs a newer JDK, bump `api-level` / `java-version` in the
   workflow.
