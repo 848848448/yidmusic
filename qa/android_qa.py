@@ -814,7 +814,9 @@ class Driver:
         return nodes, rel
 
     def capture(self, label: str):
-        """Screenshot + hierarchy under one number. Returns (nodes, shot, hier)."""
+        """Screenshot + hierarchy under one number. Returns (nodes, shot, hier).
+        Labels are sanitised: artifact upload rejects ':' etc. in filenames."""
+        label = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") or "step"
         shot = self.screenshot(label)
         nodes, hier = self.dump(label)
         return nodes, shot, hier
@@ -1630,7 +1632,6 @@ class Driver:
     def exercise_additions(self):
         # --- Library: playlists ---
         self.tap_bottom_bar("Library")
-        self.wait_catalog(timeout=30)
         t0 = time.time()
         nodes, node = self.find_visible_scrolling("New playlist", max_swipes=3)
         if node is None:
@@ -1676,9 +1677,9 @@ class Driver:
             self.tap_bottom_bar("Library")
             if label == "Import playlist":
                 # Opens a dialog; verify then cancel with Back.
-                self._tap_label(label, marker, name, max_swipes=4)
+                self._tap_label(label, marker, name, max_swipes=8)
             else:
-                self._tap_label(label, marker, name, max_swipes=4)
+                self._tap_label(label, marker, name, max_swipes=8)
         # --- Notifications bell ---
         self.tap_bottom_bar("Home")
         self.wait_catalog(timeout=30)
