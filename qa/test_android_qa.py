@@ -373,6 +373,13 @@ def make_driver():
     d.stats = {}
     d._settings_depths = {}
     d._settings_scan_complete = False
+    d.deadline_seconds = 20 * 60
+    d._run_t0 = qa.time.time()
+    d.phase_times = []
+    d._fail_shots = 0
+    d._dump_via_tty = None
+    d._component = ""
+    d._keyboard_hidden = False
     d._capture_nodes = inside_nodes()
     d.app_pid = lambda: "1234"
     d.foreground_package = lambda: ""
@@ -647,10 +654,12 @@ class TestCascadeSteps(unittest.TestCase):
                  bounds=(470, 1900, 610, 2040)),
         ]
         library = [app_node("Home"),
-                   app_node("Library", (810, 2200, 1080, 2400),
-                            selected=True)]
-        state = {"closed": False}
+                   app_node("Library", (810, 2200, 1080, 2400))]
+        state = {"closed": False, "bar": False}
         events = []
+        selected = [app_node("Home"),
+                    app_node("Library", (810, 2200, 1080, 2400),
+                             selected=True)]
 
         def ensure(context="", timeout=45):
             return (library if state["closed"] else player), True
@@ -661,12 +670,17 @@ class TestCascadeSteps(unittest.TestCase):
                 state["closed"] = True
             return True
 
+        def tap(x, y, settle=0.35, allow_foreign=False):
+            events.append(("bar", x, y))
+            state["bar"] = True
+            return True
+
         d.ensure_in_app = ensure
         d.tap_node = tap_node
-        d.tap = lambda x, y, settle=0.7, allow_foreign=False: \
-            events.append(("bar", x, y)) or True
+        d.tap = tap
         d.dump = lambda label=None: \
-            ((library if state["closed"] else player), "")
+            ((selected if state["bar"] else
+              library if state["closed"] else player), "")
         d.back = lambda settle=0.7: self.fail("Back must not close player")
         self.assertTrue(qa.Driver.tap_bottom_bar(d, "Library",
                                                  evidence=False))
@@ -708,19 +722,34 @@ class TestSpeedPaths(unittest.TestCase):
 
     def test_navigation_bottom_bar_verifies_without_capture(self):
         d = make_driver()
+        unselected = [app_node("Home"),
+                      app_node("Library", (810, 2200, 1080, 2400))]
         d.ensure_in_app = lambda context="", timeout=45: \
-            (inside_nodes(), True)
+            (unselected, True)
         tapped = []
         d.tap = lambda x, y, settle=0.7, allow_foreign=False: \
             tapped.append(((x, y), settle)) or True
-        d.dump = lambda label=None: (inside_nodes(), "")
+        d.dump = lambda label=None: (
+            [app_node("Home", selected=True),
+             app_node("Library", (810, 2200, 1080, 2400))], "")
         d.capture = lambda label, nodes=None: \
             self.fail("navigation tap must not capture")
         self.assertTrue(qa.Driver.tap_bottom_bar(d, "Home",
                                                  evidence=False))
-        self.assertEqual(tapped, [((135, 2350), 0.7)])
+        self.assertEqual(tapped, [((135, 2350), 0.35)])
         self.assertEqual(d.records[-1][1], "pass")
         self.assertIn("navigation", d.records[-1][2])
+
+    def test_navigation_to_selected_tab_does_not_tap(self):
+        d = make_driver()
+        d.close_player_overlay = lambda: None
+        d.ensure_in_app = lambda context="", timeout=45: \
+            (inside_nodes(), True)  # Home already selected
+        d.tap = lambda *a, **kw: self.fail("already on Home: no tap")
+        d.dump = lambda label=None: self.fail("no verify dump needed")
+        self.assertTrue(qa.Driver.tap_bottom_bar(d, "Home",
+                                                 evidence=False))
+        self.assertIn("already selected", d.records[-1][2])
 
     def test_collect_visible_depths_and_page_plan(self):
         depths = {}
@@ -750,15 +779,37 @@ class TestSpeedPaths(unittest.TestCase):
             events.append("ensure")
             return next(dumps), True
         d.ensure_in_app = ensure
-        d.swipe_up = lambda settle=0.45: events.append(
-            f"swipe{settle}") or True
+        d.swipe_up_many = lambda count, settle=0.25: events.append(
+            f"swipe-many-{count}") or True
+        d.swipe_up = lambda settle=0.25: self.fail(
+            "blind jump must batch into one adb call")
         nodes, node = qa.Driver.find_visible_scrolling(
             d, "Premium", max_swipes=4, blind_swipes=5)
         self.assertIsNotNone(node)
-        # Foreground verified first, then 5 blind swipes with no
-        # dumps between them, then the checked dump that finds it.
-        self.assertEqual(events, ["ensure"] + ["swipe0.35"] * 5
-                         + ["ensure"])
+        # Foreground verified first, then one batched blind jump
+        # with no dumps between swipes, then the checked dump.
+        self.assertEqual(events, ["ensure", "swipe-many-5", "ensure"])
+
+    def test_find_scrolls_back_up_when_below_target_row(self):
+        # Batched scan leaves Settings deep; a shallow row above the
+        # viewport must be reached by blind-scrolling back up, not
+        # by downward search (which can never find it).
+        d = make_driver()
+        deep = [app_node("Premium", (0, 900, 1080, 1050))]
+        shallow = [app_node("Equalizer", (0, 900, 1080, 1050))]
+        dumps = iter([deep, shallow])
+        d.ensure_in_app = lambda context="", timeout=45: \
+            (next(dumps), True)
+        downs = []
+        d.swipe_down_many = lambda count, settle=0.25: \
+            downs.append(count) or True
+        d.swipe_up_many = lambda count, settle=0.25: self.fail(
+            "must scroll up, not down")
+        nodes, node = qa.Driver.find_visible_scrolling(
+            d, "Equalizer", max_swipes=4,
+            depth_map={"Equalizer": 1, "Premium": 6}, target_depth=1)
+        self.assertIsNotNone(node)
+        self.assertEqual(downs, [7])  # current 6 - target 1 + 2 margin
 
     def test_wait_for_reuses_fresh_untouched_dump(self):
         import time as _time
@@ -819,6 +870,8 @@ class TestSpeedPaths(unittest.TestCase):
                 qa.Step(name="slow", status="pass", seconds=42.0),
             ]
             d.stats = {"hierarchy dump": {"count": 10, "seconds": 25.0}}
+            d.deadline_seconds = 1200
+            d.phase_times = [{"name": "song", "seconds": 30.0}]
             d._run_t0 = qa.time.time() - 60
             qa.Driver.write_report(d)
             md = (d.out / "report.md").read_text()
@@ -832,7 +885,102 @@ class TestSpeedPaths(unittest.TestCase):
                          "slow")
         self.assertEqual(
             data["timing"]["counters"]["hierarchy dump"]["count"], 10)
+        self.assertEqual(data["timing"]["deadline_seconds"], 1200)
+        self.assertEqual(data["timing"]["phases"][0]["name"], "song")
+        self.assertIn("internal deadline 20 min", md)
 
+
+
+class TestDeadlineAndBatching(unittest.TestCase):
+    def test_estimate_scroll_depth_from_visible_rows(self):
+        depths = {"Equalizer": 1, "Premium": 6, "Send feedback": 9}
+        nodes = [app_node("Premium", (0, 900, 1080, 1050)),
+                 app_node("Send feedback", (0, 1200, 1080, 1350))]
+        self.assertEqual(
+            qa.estimate_scroll_depth(nodes, depths, 1080, 2400,
+                                     package=PKG), 6)
+        # Nothing recorded visible: page rebuilt at the top.
+        self.assertEqual(
+            qa.estimate_scroll_depth(inside_nodes(), depths, 1080,
+                                     2400, package=PKG), 0)
+
+    def test_capture_is_screenshot_free(self):
+        import tempfile
+        d = make_driver()
+        with tempfile.TemporaryDirectory() as tmp:
+            d.hiers = qa.Path(tmp)
+            d.screenshot = lambda label: self.fail(
+                "happy-path capture must not screenshot")
+            nodes, shot, hier = qa.Driver.capture(
+                d, "tab-home", nodes=inside_nodes())
+        self.assertEqual(shot, "")
+        self.assertTrue(hier.endswith(".txt"))
+
+    def test_deadline_caps_settles_instead_of_skipping(self):
+        import time as _time
+        d = make_driver()
+        d.deadline_seconds = 1200
+        d._run_t0 = _time.time() - 1300  # past the deadline
+        self.assertLess(qa.Driver.remaining(d), 0)
+        t0 = _time.time()
+        qa.Driver._sleep(d, 5.0)
+        self.assertLess(_time.time() - t0, 0.5)
+
+    def test_settings_visit_batches_pages_car_feedback(self):
+        d = make_driver()
+        page_labels = ["Equalizer", "Smart downloads",
+                       "Family profiles", "Premium",
+                       "Your year in music", "Top Charts",
+                       "Mood mixes", "Wedding planner"]
+        depths = {label: i for i, label in enumerate(page_labels)}
+        depths["Open car mode"] = 8
+        depths["Send feedback"] = 9
+        settings_nodes = [
+            app_node("Check for updates", (0, 400, 1080, 550)),
+            app_node("Send feedback", (0, 900, 1080, 1050)),
+            node(desc="Write your feedback", package=PKG,
+                 bounds=(0, 600, 1080, 800)),
+            app_node("Exit car mode", (0, 1500, 1080, 1650)),
+        ]
+        entries = []
+        d._home_entry = lambda label: (entries.append(label)
+                                       or (settings_nodes,
+                                           app_node("Settings",
+                                                    (950, 80, 1080, 210))))
+        d.tap_node = lambda n, settle=0.3, allow_foreign=False: True
+        d.wait_for = lambda pred, timeout=30, interval=0.1, label="": \
+            (settings_nodes, True)
+        d._scan_page = lambda collect, wanted, max_depth=18: \
+            (set(wanted), depths, True, settings_nodes)
+        tapped_pages = []
+        def tap_label(label, marker, name, **kw):
+            tapped_pages.append(label)
+            d.records.append((name, "pass", "tapped"))
+            return True
+        d._tap_label = tap_label
+        d.find_visible_scrolling = lambda label, **kw: \
+            (settings_nodes, app_node(label, (0, 900, 1080, 1050)))
+        d.ensure_in_app = lambda context="", timeout=45: \
+            (settings_nodes, True)
+        d.hide_keyboard = lambda: None
+        backs = []
+        d.back = lambda settle=0.4, verify=True: backs.append(1) or True
+        qa.Driver.exercise_settings_additions(d)
+        # One Settings entry, shallowest 3 pages tapped, every page
+        # recorded, car + feedback from the same visit.
+        self.assertEqual(entries, ["Settings"])
+        self.assertEqual(tapped_pages, page_labels[:3])
+        names = [name for name, status, detail in d.records]
+        for expected in ("settings", "additions: settings rows",
+                         "additions: equalizer", "additions: premium",
+                         "additions: wedding planner page",
+                         "additions: car mode", "feedback"):
+            self.assertIn(expected, names)
+        self.assertTrue(all(status == "pass"
+                            for _, status, _ in d.records))
+        scan_verified = [detail for name, _, detail in d.records
+                         if "verified visible/clickable" in detail]
+        self.assertEqual(len(scan_verified), 5)
 
 
 class TestSongTapRobustness(unittest.TestCase):
@@ -947,7 +1095,7 @@ class TestSongTapRobustness(unittest.TestCase):
         d.wait_for = wait_for
         d.tap_bottom_bar = lambda label, evidence=True: True
         d.wait_catalog = lambda timeout=45: (home_nodes, True)
-        d.verify_playing = lambda label, timeout=30, poll=1.0: \
+        d.verify_playing = lambda label, timeout=30, poll=0.1, seed_nodes=None: \
             (True, "position advanced", player)
         d.ensure_in_app = lambda context="", timeout=45: (dump()[0], True)
         d._capture_nodes = home_nodes

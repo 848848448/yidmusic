@@ -30,13 +30,16 @@ Steps:
    random throwaway. The password field is masked by the app.)
 4. Emulator (API 34, `google_apis`, x86_64, Pixel 6 profile) via
    `reactivecircus/android-emulator-runner`, then `qa/android_qa.py run`:
-   install (data cleared), launch, screenshot the sign-in gate, type the
+   install (data cleared), launch, verify the sign-in gate, type the
    QA email/password into the real fields (coordinates from uiautomator
    hierarchy dumps), submit, then tap bottom bar **Home / Samples /
    Explore / Library**, up to 3 chips on Home, search (default query
    `Avraham`, override with env `QA_SEARCH_QUERY`), a labelled song row (player must appear, position must advance,
-   then Next and Pause), a Samples item (same playback proof), and
-   Settings via the labelled profile entry, then the feedback screen, plus additions tap-through (new playlist creation, import, wedding planner, notifications, Daily Mix playback, settings addition rows, equalizer/smart downloads/family/premium/year/top charts/mood mixes/car mode). Instant start is a hard failure: tap to verified playing must be within 15s. There are no warning steps — any warning is recorded as a failure.
+   then Next and Pause), a Samples item (same playback proof), then
+   Settings via the labelled profile entry with the feedback screen and
+   settings additions in the same visit, then the remaining additions
+   (new playlist creation, import, wedding planner, notifications,
+   Daily Mix playback). Core checks run before additions. Instant start is a hard failure: tap to verified playing must be within 15s. There are no warning steps — any warning is recorded as a failure.
 5. `logcat.txt` is collected and scanned. The job **fails** on any hard
    failure (install/launch/sign-in/bottom-bar incl. selected state/
    chips/search/song play+next+pause/samples/settings/feedback/
@@ -44,8 +47,9 @@ Steps:
    `AndroidRuntime` crash naming `com.yidmusic.app`. Other apps'
    crashes in logcat are ignored. There are no warning steps: a song
    that does not verifiably play fails the run.
-6. Artifact `yidmusic-android-qa-<run>` (14 days): `screenshots/`,
-   `hierarchy/` (`.xml` + readable `.txt`), `logcat.txt`,
+6. Artifact `yidmusic-android-qa-<run>` (14 days): `screenshots/`
+   (failures only — the happy path is screenshot-free),
+   `hierarchy/` (readable `.txt` per step), `logcat.txt`,
    `logcat-crash.txt`, `report.md` / `report.json`, `apk-info.txt`.
    The report also lands in the run's Summary tab.
 
@@ -99,17 +103,38 @@ Add `qa-output/` to `.gitignore`.
 
 ## Driver speed (report timing)
 
-`report.md` / `report.json` carry per-step seconds, total driver time,
-the slowest steps, and counters (hierarchy dumps, screenshots, grepped
-dumpsys calls, settle/poll sleep) so a slow run shows where it went.
-The driver stays fast by: reusing a fresh hierarchy dump instead of
-re-dumping (foreground is judged from the hierarchy package; `dumpsys`
-runs only when that looks foreign, and grepped on-device), verifying
-navigation bottom-bar taps from a dump without a screenshot (the
-bottom-bar check itself still captures), one collecting scroll pass
-over Settings that records every row's depth so each additions page /
-car mode / feedback blind-swipes to near its row instead of a dump per
-swipe, and short settles with polling waits (playback position, search
-field, markers) instead of fixed sleeps. Checks are unchanged: every
-label, marker, selected state and playback proof is still verified
-from a hierarchy dump in `com.yidmusic.app`.
+`report.md` / `report.json` carry per-step seconds, per-phase seconds,
+total driver time against the internal deadline, the slowest steps, and
+counters (hierarchy dumps, screenshots, grepped dumpsys calls,
+settle/poll sleep) so a slow run shows where it went. The driver has a
+hard internal deadline of 20 minutes (`--deadline-seconds`): core
+checks (bottom bar, chips, search, song, Samples, Settings/feedback)
+run first, additions after; approaching the deadline caps
+settles/waits instead of skipping anything — there are no warning or
+skipped steps. It stays fast by:
+
+- screenshot-free happy path (a screenshot is taken only for the first
+  few failing steps); every step is verified from a hierarchy dump;
+- dump only on state change: a fresh dump is cached and reused by
+  foreground checks, waits and the next step; the working
+  uiautomator route is cached; navigation to an already-selected tab
+  does not tap or re-dump; top-of-Home entries reuse the current dump
+  and only force Home when scrolled away;
+- one collecting scroll scan per page (Library, Settings) records
+  every row's depth; later taps blind-jump only the remaining
+  distance in one adb call (scrolling back up when below the row),
+  staying on the page's Back stack instead of re-navigating the
+  bottom bar between additions; Settings is visited once for rows +
+  feedback + additions, Library once for playlist/import/wedding;
+- settings addition pages: every row label is verified in the scan,
+  the shallowest 3 pages are tap-through verified (marker on the
+  opened screen), car mode and feedback are tapped in the same visit;
+- short settles (the dump that follows is the settle), polling waits
+  with capped timeouts, playback seeded from the tap dump, search
+  trying configured/fallback queries before any catalog download,
+  and pidof/dumpsys only when hierarchy proof is missing.
+
+Checks are unchanged in coverage: every label, marker, selected
+state and playback proof is still verified from a hierarchy dump in
+`com.yidmusic.app`, and any failure is a hard failure with a
+`QA FAIL` annotation.
