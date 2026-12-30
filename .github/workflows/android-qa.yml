@@ -1,0 +1,174 @@
+# YidMusic Android emulator QA.
+#
+# Builds the debug APK from android/ (no signing secrets, never a release),
+# creates a throwaway QA account through the public signup API, then drives
+# the app on an emulator with qa/android_qa.py: sign-in gate, bottom bar
+# (Home / Samples / Explore / Library), chips, search, settings, a song.
+# Screenshots, UI hierarchy dumps, logcat and a report are uploaded as an
+# artifact on every run, pass or fail. The job fails if the driver records
+# a hard failure or logcat shows a FATAL EXCEPTION / AndroidRuntime crash
+# for com.yidmusic.app.
+#
+# Deliberately NOT triggered by pull_request: this is a public repo and the
+# run creates a real account on the production catalog, so only pushes to
+# this repo (and manual dispatch by someone with write access) may start it.
+
+name: Android QA (emulator)
+
+on:
+  push:
+    paths:
+      - "android/**"
+      - "qa/**"
+      - ".github/workflows/android-qa.yml"
+  workflow_dispatch:
+
+# One QA run per ref; a newer push supersedes a still-running older one.
+concurrency:
+  group: android-qa-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PACKAGE_NAME: com.yidmusic.app
+  QA_BASE_URL: https://yidmusic.yeshiva315.workers.dev
+  QA_OUT: qa-output
+
+jobs:
+  emulator-qa:
+    name: Build debug APK + emulator QA
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      # setup-java's Gradle cache errors when no dependency file matches,
+      # so only enable it once android/ is actually in the repo.
+      - name: Set up JDK 17 (Gradle cache)
+        if: hashFiles('android/**/*.gradle*', 'android/**/gradle-wrapper.properties') != ''
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle*
+            android/**/gradle-wrapper.properties
+            android/**/libs.versions.toml
+
+      - name: Set up JDK 17 (no Android project yet)
+        if: hashFiles('android/**/*.gradle*', 'android/**/gradle-wrapper.properties') == ''
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.7"
+
+      - name: Build debug APK (assembleDebug, no signing)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$QA_OUT"
+          cd android
+          gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Locate APK and verify package name
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$QA_OUT"
+          mapfile -t apks < <(find android -type f -path "*outputs/apk/debug/*.apk" | sort)
+          if [ "${#apks[@]}" -eq 0 ]; then
+            echo "::error::assembleDebug produced no APK under android/**/outputs/apk/debug/"
+            find android -name "*.apk" || true
+            exit 1
+          fi
+          printf 'APKs found:\n%s\n' "${apks[@]}" | tee "$QA_OUT/apk-info.txt"
+          apk="${apks[0]}"
+          echo "Using: $apk" | tee -a "$QA_OUT/apk-info.txt"
+          ls -lh "$apk" | tee -a "$QA_OUT/apk-info.txt"
+          echo "APK_PATH=$apk" >> "$GITHUB_ENV"
+
+          # Fail early and clearly if the built app is not com.yidmusic.app,
+          # instead of a confusing "package not found" inside the emulator.
+          aapt2="$(find "${ANDROID_HOME:-$HOME/Android/Sdk}/build-tools" -name aapt2 -type f 2>/dev/null | sort | tail -n 1 || true)"
+          if [ -n "$aapt2" ]; then
+            "$aapt2" dump badging "$apk" > "$QA_OUT/apk-badging.txt" || true
+            head -n 5 "$QA_OUT/apk-badging.txt" || true
+            if ! grep -q "package: name='${PACKAGE_NAME}'" "$QA_OUT/apk-badging.txt"; then
+              echo "::error::APK package is not ${PACKAGE_NAME} (see qa-output/apk-badging.txt in the artifact)."
+              exit 1
+            fi
+          else
+            echo "::warning::aapt2 not found; skipping package-name verification."
+          fi
+
+      # Creates qa-<run>-<random>@example.com with a random password via
+      # POST /api/auth/signup and verifies it via POST /api/auth/signin.
+      # Credentials are masked and written only to $GITHUB_ENV (runner-local);
+      # they are never committed and never printed. continue-on-error so the
+      # emulator still runs and screenshots the sign-in gate even if signup
+      # is closed/rate-limited -- the driver then records a hard failure.
+      - name: Create throwaway QA account via signup API
+        id: qa-account
+        continue-on-error: true
+        shell: bash
+        run: |
+          python3 qa/android_qa.py create-account \
+            --base-url "$QA_BASE_URL" \
+            --run-tag "${{ github.run_id }}-${{ github.run_attempt }}"
+
+      - name: Enable KVM for the emulator
+        shell: bash
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # QA_EMAIL / QA_PASSWORD arrive via $GITHUB_ENV from the account step.
+      # The driver installs the APK, launches the app, signs in by typing
+      # into the real fields (coordinates from uiautomator dumps), walks the
+      # bottom bar / chips / search / settings / a song, and fails the step
+      # on a hard failure or a com.yidmusic.app crash in logcat.
+      - name: Run emulator QA
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          avd-name: yidmusic-qa
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: python3 qa/android_qa.py run --apk "$APK_PATH" --out "$QA_OUT" --package "$PACKAGE_NAME" --base-url "$QA_BASE_URL"
+
+      - name: Add QA report to the run summary
+        if: always()
+        shell: bash
+        run: |
+          if [ -f "$QA_OUT/report.md" ]; then
+            cat "$QA_OUT/report.md" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No QA report was produced (the build or emulator step failed before the driver ran). See the artifact and step logs." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "${{ steps.qa-account.outcome }}" != "success" ]; then
+            echo "" >> "$GITHUB_STEP_SUMMARY"
+            echo "> Note: the QA-account step did not succeed, so sign-in could not be exercised with a fresh account. See that step's log (signup closed / rate-limited are the usual causes)." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload QA artifacts (screenshots, hierarchy, logcat, report)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yidmusic-android-qa-${{ github.run_number }}
+          path: qa-output/**
+          if-no-files-found: warn
+          retention-days: 14
