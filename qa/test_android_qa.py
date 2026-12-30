@@ -553,11 +553,12 @@ class TestCascadeSteps(unittest.TestCase):
         d.ensure_in_app = lambda context="", timeout=45: \
             (inside_nodes(), True)
         tapped = []
-        d.tap_node = lambda n, settle=1.2, allow_foreign=False: \
-            tapped.append(n) or True
+        d.tap = lambda x, y, settle=0.7, allow_foreign=False: \
+            tapped.append((x, y)) or True
         d.dump = lambda label=None: (inside_nodes(), "")
         self.assertTrue(qa.Driver.tap_bottom_bar(d, "Home"))
-        self.assertEqual([n.package for n in tapped], [PKG])
+        # Home item bounds (0,2200)-(270,2400): centre-x, label end.
+        self.assertEqual(tapped, [(135, 2350)])
         self.assertEqual(d.records[-1][1], "pass")
 
     def test_bottom_bar_fails_without_tapping_when_outside(self):
@@ -609,6 +610,70 @@ class TestCascadeSteps(unittest.TestCase):
                        clickable=True, bounds=(40, 80, 160, 200))
         self.assertIsNone(qa.close_player_node([foreign], package=PKG))
 
+    def test_player_overlay_detected_without_player_desc(self):
+        # run12: overlay covered the bar but its 'Player:' container
+        # description was not in the hierarchy (title ''). Its leaf
+        # controls still prove the player is up.
+        for desc in ("Close player", "Playback position"):
+            self.assertTrue(qa.has_player_overlay(
+                [node(desc=desc, package=PKG, bounds=(0, 0, 100, 100))],
+                package=PKG))
+        self.assertFalse(qa.has_player_overlay(
+            [node(desc="Close player", package=SETTINGS,
+                  bounds=(0, 0, 100, 100))], package=PKG))
+
+    def test_mini_title_ignores_now_playing_list_row(self):
+        row = node(desc="Now playing: X by Y", package=PKG,
+                   bounds=(0, 900, 1080, 1080))
+        mini = node(desc="Now playing: X by Y (paused)", package=PKG,
+                    bounds=(0, 2050, 1080, 2200))
+        self.assertEqual(qa.mini_title([row], 2400, package=PKG), "")
+        self.assertEqual(qa.mini_title([row, mini], 2400, package=PKG),
+                         "X by Y")
+
+    def test_bottom_bar_tap_point_on_label_end(self):
+        item = app_node("Library", (810, 2200, 1080, 2400))
+        self.assertEqual(qa.bottom_bar_tap_point(item, 2400), (945, 2350))
+        self.assertIsNone(qa.bottom_bar_tap_point(None, 2400))
+
+    def test_bottom_bar_closes_player_overlay_first(self):
+        # run12 cascade: song step left the player up, Samples and
+        # Library taps landed on it and never selected.
+        d = make_driver()
+        player = inside_nodes() + [
+            node(desc="Close player", package=PKG, clickable=True,
+                 bounds=(40, 80, 160, 200)),
+            node(desc="Pause", package=PKG, clickable=True,
+                 bounds=(470, 1900, 610, 2040)),
+        ]
+        library = [app_node("Home"),
+                   app_node("Library", (810, 2200, 1080, 2400),
+                            selected=True)]
+        state = {"closed": False}
+        events = []
+
+        def ensure(context="", timeout=45):
+            return (library if state["closed"] else player), True
+
+        def tap_node(n, settle=0.7, allow_foreign=False):
+            events.append(n.label)
+            if n.label == "Close player":
+                state["closed"] = True
+            return True
+
+        d.ensure_in_app = ensure
+        d.tap_node = tap_node
+        d.tap = lambda x, y, settle=0.7, allow_foreign=False: \
+            events.append(("bar", x, y)) or True
+        d.dump = lambda label=None: \
+            ((library if state["closed"] else player), "")
+        d.back = lambda settle=0.7: self.fail("Back must not close player")
+        self.assertTrue(qa.Driver.tap_bottom_bar(d, "Library",
+                                                 evidence=False))
+        self.assertEqual(events, ["Pause", "Close player",
+                                  ("bar", 945, 2350)])
+        self.assertEqual(d.records[-1][1], "pass")
+
     def test_final_state_must_be_inside_app(self):
         d = make_driver()
         d.ensure_in_app = lambda context="", timeout=45: \
@@ -646,14 +711,14 @@ class TestSpeedPaths(unittest.TestCase):
         d.ensure_in_app = lambda context="", timeout=45: \
             (inside_nodes(), True)
         tapped = []
-        d.tap_node = lambda n, settle=0.7, allow_foreign=False: \
-            tapped.append((n.label, settle)) or True
+        d.tap = lambda x, y, settle=0.7, allow_foreign=False: \
+            tapped.append(((x, y), settle)) or True
         d.dump = lambda label=None: (inside_nodes(), "")
         d.capture = lambda label, nodes=None: \
             self.fail("navigation tap must not capture")
         self.assertTrue(qa.Driver.tap_bottom_bar(d, "Home",
                                                  evidence=False))
-        self.assertEqual(tapped, [("Home", 0.7)])
+        self.assertEqual(tapped, [((135, 2350), 0.7)])
         self.assertEqual(d.records[-1][1], "pass")
         self.assertIn("navigation", d.records[-1][2])
 

@@ -343,6 +343,9 @@ class MainActivity : ComponentActivity() {
                     extendWindow(); refreshMini(); refreshPlayer()
                 } catch (e: Throwable) {}
             }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                try { refreshMini(); refreshPlayer() } catch (e: Throwable) {}
+            }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 try {
                     if (isPlaying) extendQueueAfterStart()
@@ -370,7 +373,8 @@ class MainActivity : ComponentActivity() {
         try {
             val factory = DefaultDataSource.Factory(this, OwnHttpDataSource.Factory { api.cookieHeader() })
             val player = ExoPlayer.Builder(this)
-                .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
+                .setMediaSourceFactory(DefaultMediaSourceFactory(factory)
+                    .setLoadErrorHandlingPolicy(FastLoadErrorPolicy()))
                 .setLoadControl(DefaultLoadControl.Builder()
                     .setBufferDurationsMs(if (prefBool("dataSaver", false)) 3000 else 6000, if (prefBool("highQuality", true)) 45000 else 30000, 250, 600).build())
                 .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -1700,6 +1704,10 @@ class MainActivity : ComponentActivity() {
         }
     }
     private var pendingSong: Song? = null
+    // Buffering after a tap is still "playing" to the listener: the
+    // control must offer Pause (and pause) while playWhenReady, not
+    // only once audio is actually flowing.
+    private fun wantsPlay() = controller?.playWhenReady == true
     private fun currentSong(): Song? = pendingSong ?: controller?.currentMediaItem?.mediaId?.let { Catalog.byId[it] }
         ?: queue.getOrNull(queueIndex)
     private fun mediaItem(s: Song): MediaItem {
@@ -1892,10 +1900,10 @@ class MainActivity : ComponentActivity() {
         texts.addView(tv(cleanTitle(s.title), DS.T_TITLE, Color.WHITE))
         texts.addView(tv(s.artist, DS.T_SUB, MUT).apply { setPadding(0, dp(2), 0, 0) })
         row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        val playing = controller?.isPlaying == true
+        val playing = wantsPlay()
         row.addView(iconBtn(if (playing) Icon.PAUSE else Icon.PLAY, 26,
             desc = if (playing) "Pause" else "Play") {
-            if (controller?.isPlaying == true) controller?.pause() else { controller?.volume = 1f; controller?.play() }
+            if (wantsPlay()) controller?.pause() else { controller?.volume = 1f; controller?.play() }
             ui.postDelayed({ refreshMini() }, 120)
         })
         row.addView(iconBtn(Icon.NEXT, 24, desc = "Next song") { seekNextSong() })
@@ -1965,6 +1973,7 @@ class MainActivity : ComponentActivity() {
         playerOverlay?.let { root.removeView(it) }
         val overlay = FrameLayout(this); overlay.setBackgroundColor(BG); playerOverlay = overlay
         overlay.contentDescription = "Player: ${cleanTitle(s.title)} by ${s.artist}"
+        overlay.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         overlay.layoutDirection = View.LAYOUT_DIRECTION_LTR
         // Attach BEFORE building the contents: if anything in the build
         // below throws, safeClick used to swallow it with the overlay
@@ -2058,7 +2067,7 @@ class MainActivity : ComponentActivity() {
                                 .withEndAction { art.translationX = 0f; art.alpha = 1f }.start()
                             seekPrevSong() }
                         abs(dx) < dp(12) && abs(dy) < dp(12) -> {
-                            val wasPlaying = controller?.isPlaying == true
+                            val wasPlaying = wantsPlay()
                             if (wasPlaying) controller?.pause() else { controller?.volume = 1f; controller?.play() }
                             flashIcon.set(if (wasPlaying) Icon.PAUSE else Icon.PLAY, Color.WHITE)
                             flash.alpha = 1f; flash.scaleX = 0.85f; flash.scaleY = 0.85f
@@ -2141,11 +2150,11 @@ class MainActivity : ComponentActivity() {
             LinearLayout.LayoutParams(0, -2, 1f))
         val playBox = FrameLayout(this); playBox.background = bg(Color.WHITE, 36)
         playBox.layoutParams = LinearLayout.LayoutParams(dp(72), dp(72))
-        val playIcon = IconView(this, if (controller?.isPlaying == true) Icon.PAUSE else Icon.PLAY, Color.BLACK, 34)
+        val playIcon = IconView(this, if (wantsPlay()) Icon.PAUSE else Icon.PLAY, Color.BLACK, 34)
         playBox.addView(playIcon, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-        playBox.contentDescription = if (controller?.isPlaying == true) "Pause" else "Play"
+        playBox.contentDescription = if (wantsPlay()) "Pause" else "Play"
         playBox.safeClick {
-            if (controller?.isPlaying == true) controller?.pause()
+            if (wantsPlay()) controller?.pause()
             else { controller?.volume = 1f; controller?.play() }
             ui.postDelayed({ refreshPlayer() }, 120)
         }
@@ -2216,9 +2225,9 @@ class MainActivity : ComponentActivity() {
         if (playerOverlay == null) return
         val s = currentSong() ?: return
         (playerViews["playIcon"] as? IconView)?.set(
-            if (controller?.isPlaying == true) Icon.PAUSE else Icon.PLAY, Color.BLACK)
+            if (wantsPlay()) Icon.PAUSE else Icon.PLAY, Color.BLACK)
         playerViews["playBox"]?.contentDescription =
-            if (controller?.isPlaying == true) "Pause" else "Play"
+            if (wantsPlay()) "Pause" else "Play"
         if ((playerViews["title"] as? TextView)?.text != cleanTitle(s.title)) openPlayer(false)
     }
     @Deprecated("Deprecated in Java")
@@ -3038,9 +3047,9 @@ class MainActivity : ComponentActivity() {
             b.contentDescription = desc; b.safeClick { click() }; return b
         }
         controls.addView(big(Icon.PREV, "Previous song") { seekPrevSong() })
-        controls.addView(big(if (controller?.isPlaying == true) Icon.PAUSE else Icon.PLAY,
-            if (controller?.isPlaying == true) "Pause" else "Play", true) {
-            if (controller?.isPlaying == true) controller?.pause() else controller?.play()
+        controls.addView(big(if (wantsPlay()) Icon.PAUSE else Icon.PLAY,
+            if (wantsPlay()) "Pause" else "Play", true) {
+            if (wantsPlay()) controller?.pause() else controller?.play()
             ui.postDelayed({ root.removeView(overlay); showCarMode() }, 250) })
         controls.addView(big(Icon.NEXT, "Next song") { seekNextSong() })
         l.addView(controls)
@@ -3724,7 +3733,7 @@ class MainActivity : ComponentActivity() {
         val action = intent?.action ?: return
         when (action) {
             "com.yidmusic.PLAY_PAUSE" -> {
-                if (controller?.isPlaying == true) controller?.pause() else controller?.play()
+                if (wantsPlay()) controller?.pause() else controller?.play()
                 refreshMini() }
             "com.yidmusic.NEXT" -> seekNextSong()
             "com.yidmusic.OPEN_PLAYER" -> if (currentSong() != null) openPlayer()

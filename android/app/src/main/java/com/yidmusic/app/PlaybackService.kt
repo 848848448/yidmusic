@@ -13,6 +13,8 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.session.LibraryResult
@@ -172,6 +174,30 @@ class OwnHttpDataSource(private val client: OkHttpClient, private val cookieProv
     }
 }
 
+// A song that is not ready on the server answers 409 ("not copied
+// yet"). Media3's default policy does not list 409 as final, so it
+// retried the same dead stream 3 times with backoff before the app
+// ever heard an error -- and every watchdog reopen reset that count,
+// stretching one unplayable song to ~50s of silence (QA run12).
+// 404/409/410/416 are final here: fail at once and let the app skip
+// to the next song. Transient errors retry once, quickly; the app's
+// own error handler decides after that.
+class FastLoadErrorPolicy : DefaultLoadErrorHandlingPolicy(1) {
+    override fun getRetryDelayMsFor(
+        loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo
+    ): Long {
+        var e: Throwable? = loadErrorInfo.exception
+        while (e != null) {
+            if (e is HttpDataSource.InvalidResponseCodeException &&
+                e.responseCode in intArrayOf(404, 409, 410, 416))
+                return C.TIME_UNSET
+            e = e.cause
+        }
+        val delay = super.getRetryDelayMsFor(loadErrorInfo)
+        return if (delay == C.TIME_UNSET) delay else minOf(delay, 500L)
+    }
+}
+
 // Guarded MediaLibraryService for Android Auto + notification playback.
 // Highest crash risk in the app, so: (1) the in-Activity player stays the
 // default and never waits on this service; (2) onCreate is fully guarded —
@@ -191,7 +217,8 @@ class PlaybackService : MediaLibraryService() {
             val cookieProvider = { getSharedPreferences("ym", MODE_PRIVATE).getStringSet("cookies", emptySet())?.joinToString("; ") ?: "" }
             val dataSourceFactory = DefaultDataSource.Factory(this, OwnHttpDataSource.Factory(cookieProvider))
             val player = ExoPlayer.Builder(this)
-                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory)
+                    .setLoadErrorHandlingPolicy(FastLoadErrorPolicy()))
                 .setLoadControl(DefaultLoadControl.Builder()
                     .setBufferDurationsMs(6000, 30000, 250, 600).build())
                 .setWakeMode(C.WAKE_MODE_NETWORK)

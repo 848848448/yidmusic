@@ -423,7 +423,14 @@ def password_field_length(node) -> int:
 
 
 def has_player_overlay(nodes, package=None) -> bool:
+    """Full-screen player is up. The overlay container's own
+    'Player: ...' description is not always exposed in the hierarchy
+    (run12: player title '' while the overlay covered the bottom
+    bar), so its leaf controls count too: 'Close player' and the
+    'Playback position' label exist only inside the player."""
     return any(n.desc.startswith("Player: ")
+               or n.desc == "Close player"
+               or n.desc == "Playback position"
                for n in in_package(nodes, package))
 
 
@@ -724,6 +731,37 @@ def player_title(nodes, package=None) -> str:
         if n.desc.startswith("Now playing: "):
             return n.desc[len("Now playing: "):].replace(" (playing)", "").replace(" (paused)", "")
     return ""
+
+
+def mini_title(nodes, screen_h: int = 0, package=None) -> str:
+    """Title from the mini player only: a 'Now playing:' node in the
+    bottom strip above the bar. A song ROW in the list carries the
+    same description when it is the current song, and counting it
+    made a tap that opened nothing look like an opened player."""
+    for n in in_package(nodes, package):
+        if not n.desc.startswith("Now playing: ") or not n.bounds:
+            continue
+        if screen_h and n.bounds[1] < screen_h * 0.70:
+            continue  # list row, not the mini player
+        return n.desc[len("Now playing: "):].replace(
+            " (playing)", "").replace(" (paused)", "")
+    return ""
+
+
+def bottom_bar_tap_point(node, screen_h: int = 0):
+    """Tap point on a bottom-bar item: centre-x, lower part of the
+    item (on its label). The mini player sits directly above the bar
+    and a player overlay covers the whole screen; the label end of
+    the item is the part furthest from both, so a tap there cannot
+    land on the mini even if it is mid-dismiss over the bar's top."""
+    if node is None or not node.bounds:
+        return None
+    x1, y1, x2, y2 = node.bounds
+    x = (x1 + x2) // 2
+    y = y2 - max(8, (y2 - y1) // 4)
+    if screen_h:
+        y = min(y, screen_h - 8)
+    return (x, max(y, y1 + 8))
 
 
 def is_playing_ui(nodes, package=None) -> bool:
@@ -1694,6 +1732,12 @@ class Driver:
         ensure_in_app, so verification costs no extra dump, and the
         redundant screenshot per navigation tap is skipped."""
         t0 = time.time()
+        # The full-screen player covers the bottom bar: its nodes are
+        # still in the hierarchy underneath, so a bar tap computed
+        # from them lands on the player and the tab never selects
+        # (run12 Samples/Library after the song step). Close the
+        # player first, every time; no overlay = one cached dump.
+        self.close_player_overlay()
         # Foreground first: on the launcher this label is an app icon
         # (Home/Search) and tapping it cascades outside the app.
         nodes, in_app = self.ensure_in_app(f"bottom bar {label}")
@@ -1728,8 +1772,16 @@ class Driver:
             return n if (n and (n.selected or n.checked)) else None
         ok = False
         nodes = []
-        for tap_try in (1, 2):
-            if tap_try == 2:
+        for tap_try in (1, 2, 3):
+            if tap_try > 1:
+                # Fresh dump, never the cached one: the bar may have
+                # rebuilt (mini appearing, catalog refresh) and moved
+                # the item since the last hierarchy. If the previous
+                # tap landed on a player overlay that reopened or
+                # never closed, close it before tapping again.
+                self._dirty = True
+                self.close_player_overlay()
+                self._dirty = True
                 nodes, in_app = self.ensure_in_app(
                     f"bottom bar {label} retap")
                 if not in_app:
@@ -1742,7 +1794,10 @@ class Driver:
                 if _selected(nodes):
                     ok = True
                     break
-            self.tap_node(node, settle=0.7)
+            point = bottom_bar_tap_point(node, self.screen_h)
+            if point is None:
+                break
+            self.tap(point[0], point[1], settle=0.7)
             nodes, found = self.wait_for(
                 lambda ns: _selected(ns), timeout=8,
                 label=f"{label} tab selected")
@@ -2015,7 +2070,7 @@ class Driver:
             if pause:
                 self.tap_node(pause, settle=0.5)
                 nodes, _ = self.dump()
-            for _ in range(2):
+            for _ in range(3):
                 if not has_player_overlay(nodes, package=self.package):
                     break
                 close = close_player_node(nodes, package=self.package)
@@ -2023,6 +2078,16 @@ class Driver:
                     self.tap_node(close, settle=0.8)
                 else:
                     self.back(settle=0.8)
+                # Wait for the overlay to actually leave the
+                # hierarchy (close animation), re-dumping; a single
+                # dump mid-animation still shows it and the next
+                # bottom-bar tap would land on it.
+                nodes, gone = self.wait_for(
+                    lambda ns: (not has_player_overlay(
+                        ns, package=self.package)) or None,
+                    timeout=5, label="player overlay closed")
+                if gone:
+                    break
                 nodes, in_app = self.ensure_in_app("after close player")
                 if not in_app:
                     return
@@ -2083,13 +2148,16 @@ class Driver:
         tapped song's own player/mini (or a changed title) must show."""
         taps = 0
         last_tap_at = None
-        before_title = player_title(nodes, package=self.package)
+        before_title = mini_title(nodes, self.screen_h,
+                                  package=self.package)
         expected = desc.split(": ", 1)[1] if ": " in desc else desc
 
         def opened(ns):
             if has_player_overlay(ns, package=self.package):
                 return True
-            title = player_title(ns, package=self.package)
+            # Mini player only (bottom strip): a 'Now playing:' song
+            # row in the list is not an opened player.
+            title = mini_title(ns, self.screen_h, package=self.package)
             return bool(title and title != before_title
                         and (title == expected or before_title))
 
@@ -2158,7 +2226,8 @@ class Driver:
         for desc in seen_desc[:8]:
             if len(tried) >= 3:
                 break
-            if tried and (player_title(nodes, package=self.package)
+            if tried and (mini_title(nodes, self.screen_h,
+                                     package=self.package)
                           or has_player_overlay(
                               nodes, package=self.package)):
                 # Previous row's tap opened the player late.
