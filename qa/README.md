@@ -121,7 +121,9 @@ skipped steps. It stays fast by:
   does not tap or re-dump; top-of-Home entries reuse the current dump
   and only force Home when scrolled away;
 - one collecting scroll scan per page (Library, Settings) records
-  every row's depth; later taps blind-jump only the remaining
+  every row's depth; scan/blind/check swipes are one gentle
+  36%-of-screen gesture (a fast fling jumps over rows between
+  dumps and invalidates recorded depths); later taps blind-jump only the remaining
   distance in one adb call (scrolling back up when below the row),
   staying on the page's Back stack instead of re-navigating the
   bottom bar between additions; Settings is visited once for rows +

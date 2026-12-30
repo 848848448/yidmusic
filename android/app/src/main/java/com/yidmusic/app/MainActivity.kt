@@ -822,10 +822,12 @@ class MainActivity : ComponentActivity() {
             val c = tv(label, DS.T_BODY, if (sel) Color.BLACK else Color.WHITE, sel)
             c.background = bg(if (sel) Color.WHITE else CHIP, DS.R_CHIP)
             c.gravity = Gravity.CENTER
-            c.setPadding(dp(14), 0, dp(14), 0)
-            c.layoutParams = LinearLayout.LayoutParams(-2, dp(40)).apply { rightMargin = dp(8) }
+            c.setPadding(dp(12), 0, dp(12), 0)
+            c.layoutParams = LinearLayout.LayoutParams(-2, dp(40)).apply { rightMargin = dp(6) }
             c.contentDescription = label; c.isSelected = sel
+            c.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             c.safeClick { if (!sel) click(label) }; row.addView(c)
+            if (sel) hs.post { hs.smoothScrollTo(maxOf(0, c.left - dp(DS.PAGE)), 0) }
         }
         hs.addView(row); l.addView(hs)
     }
@@ -901,7 +903,11 @@ class MainActivity : ComponentActivity() {
             if (s.isVideo) Icon.VIDEO else Icon.MUSIC))
         val texts = LinearLayout(this); texts.orientation = LinearLayout.VERTICAL
         texts.setPadding(dp(12), 0, dp(4), 0)
-        texts.addView(tv(cleanTitle(s.title), DS.T_TITLE, Color.WHITE, playing))
+        texts.addView(tv(cleanTitle(s.title), DS.T_TITLE, Color.WHITE, playing).apply {
+            contentDescription = (if (playing) "Now playing: " else
+                "${if (s.isVideo) "Video" else "Song"}: ") +
+                "${cleanTitle(s.title)} by ${s.artist}"
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES })
         texts.addView(tv(sub ?: "${if (s.isVideo) "Video" else "Song"} • ${s.artist}", DS.T_SUB, MUT)
             .apply { setPadding(0, dp(3), 0, 0) })
         row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
@@ -915,6 +921,7 @@ class MainActivity : ComponentActivity() {
         row.contentDescription = (if (playing) "Now playing: " else
             "${if (s.isVideo) "Video" else "Song"}: ") + "${cleanTitle(s.title)} by ${s.artist}"
         row.isSelected = playing
+        row.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         row.safeClick { playAndOpen(list, s) }
         return row
     }
@@ -1121,7 +1128,17 @@ class MainActivity : ComponentActivity() {
                 railLp.setMargins(0, 0, dp(6), dp(52))
                 card.addView(rail, railLp)
                 card.contentDescription = "Sample video: ${cleanTitle(s.title)} by ${s.artist}"
-                card.safeClick { videoMode = true; playQueue(videos, i); openPlayer() }
+                card.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                val playSample = {
+                    videoMode = true
+                    try { playQueue(videos, i) } catch (e: Throwable) {}
+                    try { openPlayer() } catch (e: Throwable) { refreshMini() }
+                }
+                card.safeClick { playSample() }
+                cover.safeClick { playSample() }
+                shade.safeClick { playSample() }
+                playMark.safeClick { playSample() }
+                cap.safeClick { playSample() }
             })
         content.addView(rv, FrameLayout.LayoutParams(-1, -1))
     }
@@ -1527,12 +1544,16 @@ class MainActivity : ComponentActivity() {
         r.addView(IconView(this, icon, if (danger) DS.ERROR else Color.WHITE, 23).apply {
             layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)) })
         val texts = LinearLayout(this); texts.orientation = LinearLayout.VERTICAL; texts.setPadding(dp(8), 0, 0, 0)
-        texts.addView(tv(title, DS.T_TITLE, if (danger) DS.ERROR else Color.WHITE))
+        texts.addView(tv(title, DS.T_TITLE, if (danger) DS.ERROR else Color.WHITE).apply {
+            contentDescription = title
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES })
         if (sub != null) texts.addView(tv(sub, DS.T_SUB, MUT, false, 2).apply { setPadding(0, dp(3), 0, 0) })
         r.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        r.contentDescription = title
+        r.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         if (click != null) {
             r.addView(IconView(this, Icon.CHEVRON_RIGHT, MUT, 20))
-            r.foreground = ripple(); r.contentDescription = title; r.safeClick { click() }
+            r.foreground = ripple(); r.safeClick { click() }
         }
         card.addView(r)
     }
@@ -2500,11 +2521,14 @@ class MainActivity : ComponentActivity() {
         r.addView(IconView(this, icon, Color.WHITE, 23).apply {
             layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)) })
         val texts = LinearLayout(this); texts.orientation = LinearLayout.VERTICAL; texts.setPadding(dp(8), 0, dp(8), 0)
-        texts.addView(tv(title, DS.T_TITLE, Color.WHITE))
+        texts.addView(tv(title, DS.T_TITLE, Color.WHITE).apply {
+            contentDescription = title
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES })
         if (sub != null) texts.addView(tv(sub, DS.T_SUB, MUT, false, 2).apply { setPadding(0, dp(3), 0, 0) })
         r.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         r.addView(toggleView(prefBool(key, def), title) { v -> setPrefBool(key, v); after?.invoke(v) })
         r.contentDescription = title
+        r.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         card.addView(r)
     }
     private fun fourCover(songs: List<Song>, size: Int, label: String): FrameLayout {

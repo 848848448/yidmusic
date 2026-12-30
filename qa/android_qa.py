@@ -1239,8 +1239,8 @@ class Driver:
                 return False
         w = self.screen_w or 1080
         h = self.screen_h or 2400
-        one = (f"input swipe {w // 2} {int(h * 0.82)} "
-               f"{w // 2} {int(h * 0.28)} 300")
+        one = (f"input swipe {w // 2} {int(h * 0.76)} "
+               f"{w // 2} {int(h * 0.40)} 450")
         self._dirty = True
         self.shell("; ".join([one] * count), timeout=30)
         self._sleep(settle)
@@ -1260,8 +1260,8 @@ class Driver:
                 return False
         w = self.screen_w or 1080
         h = self.screen_h or 2400
-        one = (f"input swipe {w // 2} {int(h * 0.28)} "
-               f"{w // 2} {int(h * 0.82)} 300")
+        one = (f"input swipe {w // 2} {int(h * 0.40)} "
+               f"{w // 2} {int(h * 0.76)} 450")
         self._dirty = True
         self.shell("; ".join([one] * count), timeout=30)
         self._sleep(settle)
@@ -1276,8 +1276,13 @@ class Driver:
         w = self.screen_w or 1080
         h = self.screen_h or 2400
         self._dirty = True
-        self.shell("input", "swipe", str(w // 2), str(int(h * 0.82)),
-                   str(w // 2), str(int(h * 0.28)), "300", timeout=15)
+        # Gentle: 36% of the screen over 450ms. The old fast
+        # 54% swipe flung Settings several screens per scan step
+        # and jumped over rows between dumps (run 52794158707).
+        # Blind jumps (swipe_up_many) use the identical gesture so
+        # recorded scan depths stay in the same units.
+        self.shell("input", "swipe", str(w // 2), str(int(h * 0.76)),
+                   str(w // 2), str(int(h * 0.40)), "450", timeout=15)
         self._sleep(settle)
         return True
 
@@ -1993,6 +1998,12 @@ class Driver:
         nodes = []
         while time.time() - t0 < timeout:
             nodes, _ = self.dump()
+            if update_dialog_later(nodes, package=self.package):
+                # An update dialog over the player hides every player
+                # node from the dump; dismiss it (Later) and keep
+                # verifying playback underneath.
+                self.dismiss_update_dialog(nodes)
+                continue
             if self.crash_dialog(nodes):
                 self.ensure_in_app("playback crash")
                 return False, "crash/process death during playback", nodes
@@ -2024,7 +2035,7 @@ class Driver:
 
     def exercise_chips(self):
         t0 = time.time()
-        self.tap_bottom_bar("Home", evidence=False)
+        self.tap_bottom_bar("Home", evidence=False, force=True)
         nodes, _ = self.wait_catalog(timeout=20)
         chips = chip_candidates(nodes, self.screen_h, limit=3,
                                 screen_w=self.screen_w,
@@ -2057,12 +2068,39 @@ class Driver:
                               prefer_bottom=True,
                               package=self.package) is None:
                     self.back(verify=False)
-                self.tap_bottom_bar("Home", evidence=False)
+                # force: Albums/Weddings chips navigate to a subpage
+                # while the Home tab stays selected, so the
+                # already-selected no-op would strand us there and
+                # the next chip (and later the song rows) would
+                # never be on screen (run 52794158707).
+                self.tap_bottom_bar("Home", evidence=False, force=True)
                 nodes, _ = self.wait_catalog(timeout=12)
                 node = visible_match(nodes, chip.label, self.screen_w,
                                      self.screen_h, exact=True,
                                      clickable_only=True, prefer_top=True,
                                      package=self.package)
+                if not node:
+                    # Chip row is horizontally scrollable; a chip
+                    # clipped off the right edge is reached by
+                    # swiping the row left, like a listener would.
+                    row_y = int((self.screen_h or 2400) * 0.16)
+                    for cand in chip_candidates(
+                            nodes, self.screen_h, limit=5,
+                            screen_w=self.screen_w,
+                            package=self.package):
+                        row_y = cand.center[1]
+                        break
+                    w = self.screen_w or 1080
+                    self._dirty = True
+                    self.shell("input", "swipe", str(int(w * 0.85)),
+                               str(row_y), str(int(w * 0.25)),
+                               str(row_y), "350", timeout=15)
+                    self._sleep(0.35)
+                    nodes, _ = self.dump()
+                    node = visible_match(
+                        nodes, chip.label, self.screen_w,
+                        self.screen_h, exact=True, clickable_only=True,
+                        prefer_top=True, package=self.package)
             if not node:
                 unverified.append(f"{chip.label} (not on screen)")
                 continue
@@ -2342,7 +2380,9 @@ class Driver:
 
     def _exercise_song_inner(self):
         t0 = time.time()
-        self.tap_bottom_bar("Home", evidence=False)
+        # force: after the Albums chip the Home tab is selected but
+        # the content is the Albums subpage, which has no song rows.
+        self.tap_bottom_bar("Home", evidence=False, force=True)
         nodes, ok = self.wait_catalog(timeout=25)
         rows = song_candidates(nodes, self.screen_w, self.screen_h,
                                package=self.package)
@@ -2495,11 +2535,36 @@ class Driver:
                         "no labelled sample card found", shot, hier, t0)
             return
         card = cards[0]
-        # Tap card centre-left, away from the Like/Download/More rail.
-        x = int((self.screen_w or 1080) * 0.40)
-        y = card.center[1]
-        self.tap(x, y, settle=0.4)
-        nodes, _ = self.dump()
+        # Tap card centre-left, away from the Like/Download/More
+        # rail. If no player/mini appears, re-find the same card in
+        # a fresh hierarchy and tap again at a different point
+        # (run 52794158707: one tap opened nothing and the step
+        # burned 20s verifying a player that was never opened).
+        # Playback itself must still verify below.
+        nodes = []
+        for attempt, (fx, fy) in enumerate(
+                [(0.40, 0.50), (0.32, 0.35), (0.50, 0.50)]):
+            fresh = sample_candidates(nodes, self.screen_h,
+                                      package=self.package) \
+                if attempt else cards
+            target = next((c for c in fresh if c.desc == card.desc),
+                          fresh[0] if fresh else card)
+            x1, y1, x2, y2 = target.bounds
+            x = int(x1 + (x2 - x1) * fx)
+            y = int(y1 + (y2 - y1) * fy)
+            # Keep the tap inside the visible screen, above the bar.
+            y = max(80, min(y, int((self.screen_h or 2400) * 0.82)))
+            print(f"samples tap {attempt + 1} on {target.desc!r} "
+                  f"at {(x, y)} bounds={target.bounds}")
+            self.tap(x, y, settle=0.4)
+            nodes, opened = self.wait_for(
+                lambda ns: (has_player_overlay(ns, package=self.package)
+                            or mini_title(ns, self.screen_h,
+                                          package=self.package)) or None,
+                timeout=5, label="player/mini after samples tap")
+            if opened or self.crash_dialog(nodes):
+                break
+            nodes, _ = self.dump()
         if self.crash_dialog(nodes):
             nodes, shot, hier = self.capture("samples-tapped", nodes=nodes)
             self.record("samples item", "fail",
@@ -2639,7 +2704,7 @@ class Driver:
             if in_app else None
         return nodes, node
 
-    def _scan_page(self, collect_labels, wanted, max_depth=18):
+    def _scan_page(self, collect_labels, wanted, max_depth=28):
         """ONE collecting scroll pass over the current page: records
         which `wanted` labels exist anywhere on it and the scroll
         depth at which each `collect_labels` row first becomes a
@@ -2656,8 +2721,13 @@ class Driver:
             if not in_app:
                 break
             for n in in_package(nodes, self.package):
-                if n.desc in wanted or n.text in wanted:
-                    seen.add(n.desc or n.text)
+                # Record desc and text independently: a row whose
+                # container desc differs from its leaf text must
+                # still count for the label it actually shows.
+                if n.desc in wanted:
+                    seen.add(n.desc)
+                if n.text in wanted:
+                    seen.add(n.text)
             collect_visible_depths(depths, nodes, collect_labels, depth,
                                    self.screen_w, self.screen_h,
                                    package=self.package)
@@ -2665,8 +2735,12 @@ class Driver:
                     len(depths) >= len(collect_labels):
                 scan_complete = True
                 break
+            # Bounds included: the same label set at a different
+            # scroll position is movement, not the bottom. Only an
+            # identical label+bounds dump after a swipe is bottom.
             labels_now = frozenset(
-                n.label for n in in_package(nodes, self.package) if n.label)
+                (n.label, n.bounds)
+                for n in in_package(nodes, self.package) if n.label)
             if depth > 0 and labels_now == prev_labels:
                 scan_complete = True  # bottom: a swipe moved nothing
                 break

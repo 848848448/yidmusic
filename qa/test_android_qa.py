@@ -694,7 +694,7 @@ class TestCascadeSteps(unittest.TestCase):
             (launcher_nodes(), False)
         d._capture_nodes = launcher_nodes()
         d.foreground_package = lambda: LAUNCHER
-        d.tap_bottom_bar = lambda label, evidence=True: \
+        d.tap_bottom_bar = lambda label, evidence=True, force=False: \
             self.fail("no tap outside")
         d.swipe_up = lambda settle=0.45: self.fail("no swipe outside")
         self.assertFalse(qa.Driver.final_state(d))
@@ -706,7 +706,7 @@ class TestCascadeSteps(unittest.TestCase):
         d = make_driver()
         d.ensure_in_app = lambda context="", timeout=45: \
             (inside_nodes(), True)
-        d.tap_bottom_bar = lambda label, evidence=True: True
+        d.tap_bottom_bar = lambda label, evidence=True, force=False: True
         d.swipe_up = lambda settle=0.45: True
         d._capture_nodes = inside_nodes()
         d.foreground_package = lambda: PKG
@@ -851,7 +851,7 @@ class TestSpeedPaths(unittest.TestCase):
         d = make_driver()
         d.ensure_in_app = lambda context="", timeout=45: \
             (inside_nodes(), True)
-        d.tap_bottom_bar = lambda label, evidence=True: True
+        d.tap_bottom_bar = lambda label, evidence=True, force=False: True
         d.swipe_up = lambda settle=0.45: True
         d._capture_nodes = inside_nodes()
         d.foreground_package = lambda: \
@@ -950,7 +950,7 @@ class TestDeadlineAndBatching(unittest.TestCase):
         d.tap_node = lambda n, settle=0.3, allow_foreign=False: True
         d.wait_for = lambda pred, timeout=30, interval=0.1, label="": \
             (settings_nodes, True)
-        d._scan_page = lambda collect, wanted, max_depth=18: \
+        d._scan_page = lambda collect, wanted, max_depth=28: \
             (set(wanted), depths, True, settings_nodes)
         tapped_pages = []
         def tap_label(label, marker, name, **kw):
@@ -1093,7 +1093,7 @@ class TestSongTapRobustness(unittest.TestCase):
         d.tap = tap
         d.tap_node = tap_node
         d.wait_for = wait_for
-        d.tap_bottom_bar = lambda label, evidence=True: True
+        d.tap_bottom_bar = lambda label, evidence=True, force=False: True
         d.wait_catalog = lambda timeout=45: (home_nodes, True)
         d.verify_playing = lambda label, timeout=30, poll=0.1, seed_nodes=None: \
             (True, "position advanced", player)
@@ -1159,6 +1159,60 @@ class TestSongTapRobustness(unittest.TestCase):
         nodes, row = qa.Driver.ensure_song_row_visible(
             d, "Song: A by Singer", self.home([card]))
         self.assertIsNone(row)
+
+
+
+class TestScanAndSwipeRegression(unittest.TestCase):
+    """Run 52794158707: fast fling swipes jumped over Settings rows
+    between scan dumps, and the scan recorded desc-or-text only."""
+
+    def test_swipe_up_is_gentle_and_matches_blind_jump(self):
+        d = make_driver()
+        cmds = []
+        d.shell = lambda *a, **kw: cmds.append(a) or (0, "")
+        d._sleep = lambda *_: None
+        self.assertTrue(qa.Driver.swipe_up(d, settle=0))
+        self.assertEqual(cmds[-1], ("input", "swipe", "540", "1824",
+                                    "540", "960", "450"))
+        cmds.clear()
+        self.assertTrue(qa.Driver.swipe_up_many(d, 2, settle=0))
+        self.assertIn("input swipe 540 1824 540 960 450", cmds[-1][0])
+
+    def test_scan_records_text_even_when_desc_differs(self):
+        d = make_driver()
+        rows = [node(text="New albums", desc="container",
+                     package=PKG, bounds=(0, 400, 1080, 520)),
+                node(text="x", desc="Sleep timer", package=PKG,
+                     bounds=(0, 600, 1080, 720))]
+        d.ensure_in_app = lambda context="", timeout=25: (rows, True)
+        d.swipe_up = lambda settle=0.25: True
+        seen, depths, complete, _ = qa.Driver._scan_page(
+            d, [], ["New albums", "Sleep timer"])
+        self.assertEqual(seen, {"New albums", "Sleep timer"})
+        self.assertTrue(complete)
+
+    def test_scan_same_labels_moved_is_not_bottom(self):
+        d = make_driver()
+        pages = [
+            [node(text="Top Charts", desc="Top Charts", package=PKG,
+                  clickable=True, bounds=(0, 1800, 1080, 1920))],
+            [node(text="Top Charts", desc="Top Charts", package=PKG,
+                  clickable=True, bounds=(0, 900, 1080, 1020)),
+             node(text="Premium", desc="Premium", package=PKG,
+                  clickable=True, bounds=(0, 1100, 1080, 1220))],
+        ]
+        state = {"i": 0}
+        def ensure(context="", timeout=25):
+            return pages[min(state["i"], 1)], True
+        d.ensure_in_app = ensure
+        def swipe(settle=0.25):
+            state["i"] += 1
+            return True
+        d.swipe_up = swipe
+        seen, depths, complete, _ = qa.Driver._scan_page(
+            d, ["Top Charts", "Premium"], ["Premium"])
+        self.assertIn("Premium", depths)
+        self.assertTrue(complete)
 
 
 
