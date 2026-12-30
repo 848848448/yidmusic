@@ -161,15 +161,27 @@ def parse_hierarchy(xml_text: str) -> list[Node]:
     return nodes
 
 
-def find_nodes(nodes, needle, exact=False, clickable_only=False):
-    out = [n for n in nodes if n.bounds and n.matches(needle, exact=exact)]
+def in_package(nodes, package=None):
+    """Only nodes belonging to `package` (all nodes when package is
+    None). A label in another package -- the launcher's Home/Search
+    icons, Android Settings' Settings/Notifications rows -- is never
+    our app's label and must never be tapped or counted as a marker."""
+    if not package:
+        return list(nodes)
+    return [n for n in nodes if n.package == package]
+
+
+def find_nodes(nodes, needle, exact=False, clickable_only=False,
+               package=None):
+    out = [n for n in in_package(nodes, package)
+           if n.bounds and n.matches(needle, exact=exact)]
     if clickable_only:
         out = [n for n in out if n.clickable]
     return out
 
 
 def best_match(nodes, needle, exact=False, prefer_bottom=False,
-               prefer_top=False, clickable_only=False):
+               prefer_top=False, clickable_only=False, package=None):
     """Pick the most plausible node for a label.
 
     Exact matches beat substring matches; clickable beats not; then
@@ -177,7 +189,7 @@ def best_match(nodes, needle, exact=False, prefer_bottom=False,
     otherwise the smallest area (the label itself, not a big container).
     """
     cands = find_nodes(nodes, needle, exact=False,
-                       clickable_only=clickable_only)
+                       clickable_only=clickable_only, package=package)
     if not cands:
         return None
     exacts = [n for n in cands if n.matches(needle, exact=True)]
@@ -200,11 +212,11 @@ def best_match(nodes, needle, exact=False, prefer_bottom=False,
     return sorted(cands, key=key)[0]
 
 
-def edit_texts(nodes) -> list[Node]:
+def edit_texts(nodes, package=None) -> list[Node]:
     """Text fields top-to-bottom. Compose fields report class EditText;
     some report a plain View with a hint -- accept resource-id hints too."""
     fields = []
-    for n in nodes:
+    for n in in_package(nodes, package):
         if not n.bounds or not n.enabled:
             continue
         cls = n.cls.lower()
@@ -224,10 +236,10 @@ def edit_texts(nodes) -> list[Node]:
     return out
 
 
-def pick_field(nodes, kind: str):
+def pick_field(nodes, kind: str, package=None):
     """kind = 'email' | 'password' | 'name'. Label/resource-id first,
     then position (name?, email, password) as a fallback."""
-    fields = edit_texts(nodes)
+    fields = edit_texts(nodes, package=package)
     if not fields:
         return None
     keys = {
@@ -272,16 +284,17 @@ def node_on_screen(node, screen_w: int = 0, screen_h: int = 0,
 
 def visible_match(nodes, needle, screen_w: int = 0, screen_h: int = 0,
                   exact: bool = True, clickable_only: bool = True,
-                  prefer_top: bool = False, max_y_frac: float = 0.85):
+                  prefer_top: bool = False, max_y_frac: float = 0.85,
+                  package=None):
     """best_match restricted to nodes whose centre is on screen."""
-    pool = [n for n in nodes
+    pool = [n for n in in_package(nodes, package)
             if node_on_screen(n, screen_w, screen_h, max_y_frac)]
     return best_match(pool, needle, exact=exact, prefer_top=prefer_top,
-                      clickable_only=clickable_only)
+                      clickable_only=clickable_only, package=package)
 
 
 def chip_candidates(nodes, screen_h: int, limit: int = 3,
-                    screen_w: int = 0) -> list[Node]:
+                    screen_w: int = 0, package=None) -> list[Node]:
     """Clickable chip-like labels in the upper part of the screen.
 
     Only on-screen centres count (a chip scrolled half off the side of
@@ -292,7 +305,8 @@ def chip_candidates(nodes, screen_h: int, limit: int = 3,
     out, seen = [], set()
     for label in CHIP_CANDIDATES:
         n = visible_match(nodes, label, screen_w, screen_h, exact=True,
-                          clickable_only=True, prefer_top=True)
+                          clickable_only=True, prefer_top=True,
+                          package=package)
         if n is None or n.center is None:
             continue
         if screen_h and n.center[1] > screen_h * 0.45:
@@ -306,11 +320,12 @@ def chip_candidates(nodes, screen_h: int, limit: int = 3,
     return out[:limit]
 
 
-def chip_verified(nodes, label: str, screen_h: int = 0) -> bool:
+def chip_verified(nodes, label: str, screen_h: int = 0,
+                  package=None) -> bool:
     """A chip tap took effect: the chip now exposes selected state, or a
     page header with the chip's label appeared near the top (chips that
     navigate, e.g. Albums/Weddings/Artists, leave the chip row behind)."""
-    for n in find_nodes(nodes, label, exact=True):
+    for n in find_nodes(nodes, label, exact=True, package=package):
         if n.center is None:
             continue
         if screen_h and n.center[1] > screen_h * 0.45:
@@ -323,27 +338,29 @@ def chip_verified(nodes, label: str, screen_h: int = 0) -> bool:
     return False
 
 
-def is_inside_app(nodes) -> bool:
-    """Bottom bar present (Home + Library): we are past the sign-in gate."""
-    return bool(best_match(nodes, "Home", exact=True, prefer_bottom=True)
+def is_inside_app(nodes, package=None) -> bool:
+    """Bottom bar present (Home + Library): we are past the sign-in gate.
+    With `package`, the launcher's Home icon never counts."""
+    return bool(best_match(nodes, "Home", exact=True, prefer_bottom=True,
+                           package=package)
                 and best_match(nodes, "Library", exact=True,
-                               prefer_bottom=True))
+                               prefer_bottom=True, package=package))
 
 
-def is_signin_gate(nodes) -> bool:
-    if is_inside_app(nodes):
+def is_signin_gate(nodes, package=None) -> bool:
+    if is_inside_app(nodes, package=package):
         return False
     markers = ["Sign in", "Create account", "Continue with Google",
                "Email", "Password"]
-    return any(best_match(nodes, m) for m in markers) and \
-        bool(edit_texts(nodes))
+    return any(best_match(nodes, m, package=package) for m in markers) and \
+        bool(edit_texts(nodes, package=package))
 
 
-def gate_or_inside(nodes):
+def gate_or_inside(nodes, package=None):
     """'inside' | 'gate' | None (splash / loading / something else)."""
-    if is_inside_app(nodes):
+    if is_inside_app(nodes, package=package):
         return "inside"
-    if is_signin_gate(nodes):
+    if is_signin_gate(nodes, package=package):
         return "gate"
     return None
 
@@ -371,15 +388,16 @@ def notification_dialog_button(nodes):
     return allow or dont
 
 
-def update_dialog_later(nodes):
+def update_dialog_later(nodes, package=None):
     """The 'Later' button of the update-available dialog, or None.
     Requires the dialog's own text so other 'Later' labels are safe."""
     context = any("update available" in n.label.lower()
                   or n.label.strip().lower() == "update now"
-                  for n in nodes)
+                  for n in in_package(nodes, package))
     if not context:
         return None
-    return best_match(nodes, "Later", exact=True, clickable_only=True)
+    return best_match(nodes, "Later", exact=True, clickable_only=True,
+                      package=package)
 
 
 _MASK_CHARS = set("•●·*◦")
@@ -401,8 +419,17 @@ def password_field_length(node) -> int:
     return len(text)  # visible-password mode: real characters
 
 
-def has_player_overlay(nodes) -> bool:
-    return any(n.desc.startswith("Player: ") for n in nodes)
+def has_player_overlay(nodes, package=None) -> bool:
+    return any(n.desc.startswith("Player: ")
+               for n in in_package(nodes, package))
+
+
+def close_player_node(nodes, package=None):
+    """The player's own 'Close player' control. Tapping it leaves the
+    overlay; Back at the root instead exits to the launcher (run6:
+    every later check then ran outside the app)."""
+    return best_match(nodes, "Close player", exact=True,
+                      clickable_only=True, package=package)
 
 
 def looks_like_launcher(nodes, package: str) -> bool:
@@ -410,6 +437,61 @@ def looks_like_launcher(nodes, package: str) -> bool:
     if any(n.package == package for n in nodes):
         return False
     return any("launcher" in (n.package or "").lower() for n in nodes)
+
+
+# System windows that can sit over the app. They are not the app, and
+# labels under them are not tappable app labels either.
+SYSTEM_OVERLAY_PACKAGES = {
+    "com.android.permissioncontroller",
+    "com.google.android.permissioncontroller",
+    "com.android.systemui",
+    "android",
+}
+
+
+def dominant_package(nodes) -> str:
+    """The package owning most hierarchy nodes (system UI ignored)."""
+    counts: dict[str, int] = {}
+    for n in nodes:
+        if n.package and n.package not in SYSTEM_OVERLAY_PACKAGES:
+            counts[n.package] = counts.get(n.package, 0) + 1
+    if not counts:
+        return ""
+    return max(counts.items(), key=lambda kv: kv[1])[0]
+
+
+_COMPONENT_RE = re.compile(r"([a-zA-Z][\w]*(?:\.[\w]+)+)/")
+
+
+def parse_foreground_package(dumpsys_text: str) -> str:
+    """Foreground package from `dumpsys window windows` /
+    `dumpsys activity activities` output, or ''."""
+    for key in ("mCurrentFocus", "mFocusedApp", "topResumedActivity",
+                "mResumedActivity", "ResumedActivity"):
+        for line in (dumpsys_text or "").splitlines():
+            if key in line:
+                m = _COMPONENT_RE.search(line)
+                if m:
+                    return m.group(1)
+    return ""
+
+
+def foreground_state(nodes, package: str, dumpsys_package: str = ""):
+    """(in_app, foreign_package). The app is foreground only when
+    dumpsys says so, or (no dumpsys answer) the hierarchy contains
+    our package and no system overlay is in front. Launcher /
+    Android Settings / any other package is foreign even when it
+    shows labels like Home, Search or Settings."""
+    fg = (dumpsys_package or "").strip()
+    if fg == package:
+        return True, ""
+    if fg and fg not in SYSTEM_OVERLAY_PACKAGES:
+        return False, fg
+    if any(n.package == package for n in nodes):
+        if fg in SYSTEM_OVERLAY_PACKAGES:
+            return False, fg  # permission dialog / shade over the app
+        return True, ""
+    return False, dominant_package(nodes) or fg or "unknown"
 
 
 def search_query_from_catalog(payload) -> str:
@@ -445,14 +527,14 @@ def search_query_from_catalog(payload) -> str:
 
 
 def search_results(nodes, query: str, screen_w: int = 0,
-                   screen_h: int = 0):
+                   screen_h: int = 0, package=None):
     """(song rows, hit labels) for a search query. The query typed in
     the field itself and the 'No results for ...' empty state both
     contain the query text and must not count as hits."""
-    rows = song_candidates(nodes, screen_w, screen_h)
+    rows = song_candidates(nodes, screen_w, screen_h, package=package)
     q = (query or "").lower()
     hits = []
-    for n in nodes:
+    for n in in_package(nodes, package):
         label = n.label
         if not label or q not in label.lower():
             continue
@@ -466,11 +548,13 @@ def search_results(nodes, query: str, screen_w: int = 0,
     return rows, hits
 
 
-def song_candidates(nodes, screen_w: int, screen_h: int) -> list[Node]:
+def song_candidates(nodes, screen_w: int, screen_h: int,
+                    package=None) -> list[Node]:
     """Clickable song/video rows. The app labels every row/card with a
     contentDescription "Song: <title> by <artist>" (or "Video: ..."), so
     prefer those; fall back to wide clickable rows in mid-screen."""
-    labelled = [n for n in nodes if n.clickable and n.bounds and n.center
+    labelled = [n for n in in_package(nodes, package)
+                if n.clickable and n.bounds and n.center
                 and (n.desc.startswith("Song: ") or n.desc.startswith("Video: "))
                 and (not screen_h or n.center[1] <= screen_h * 0.90)]
     if labelled:
@@ -483,7 +567,7 @@ def song_candidates(nodes, screen_w: int, screen_h: int) -> list[Node]:
              "Continue with Google", "Play", "Pause", "Home", "Close app", "Wait",
              "Email", "Password", "Name"]}
     out = []
-    for n in nodes:
+    for n in in_package(nodes, package):
         if not n.clickable or not n.bounds or not n.center:
             continue
         if "edittext" in n.cls.lower() or n.password:
@@ -502,9 +586,10 @@ def song_candidates(nodes, screen_w: int, screen_h: int) -> list[Node]:
     return sorted(out, key=lambda n: n.center[1])
 
 
-def sample_candidates(nodes, screen_h: int) -> list[Node]:
+def sample_candidates(nodes, screen_h: int, package=None) -> list[Node]:
     """Samples cards, labelled "Sample video: <title> by <artist>"."""
-    out = [n for n in nodes if n.clickable and n.bounds and n.center
+    out = [n for n in in_package(nodes, package)
+           if n.clickable and n.bounds and n.center
            and n.desc.startswith("Sample video: ")]
     return sorted(out, key=lambda n: n.center[1])
 
@@ -518,28 +603,29 @@ def parse_time(text: str):
     return int(m.group(1)) * 60 + int(m.group(2)) if m else None
 
 
-def playback_position(nodes):
+def playback_position(nodes, package=None):
     """Seconds from the node labelled 'Playback position', else None."""
-    for n in nodes:
+    for n in in_package(nodes, package):
         if n.desc == "Playback position":
             return parse_time(n.text)
     return None
 
 
-def player_title(nodes) -> str:
+def player_title(nodes, package=None) -> str:
     """Title from the 'Player: <title> by <artist>' overlay label."""
-    for n in nodes:
+    for n in in_package(nodes, package):
         if n.desc.startswith("Player: "):
             return n.desc[len("Player: "):]
-    for n in nodes:
+    for n in in_package(nodes, package):
         if n.desc.startswith("Now playing: "):
             return n.desc[len("Now playing: "):].replace(" (playing)", "").replace(" (paused)", "")
     return ""
 
 
-def is_playing_ui(nodes) -> bool:
+def is_playing_ui(nodes, package=None) -> bool:
     """A Pause control (exact label) means playback is running."""
-    return best_match(nodes, "Pause", exact=True, clickable_only=True) is not None
+    return best_match(nodes, "Pause", exact=True, clickable_only=True,
+                      package=package) is not None
 
 
 def escape_input_text(text: str) -> str:
@@ -732,6 +818,13 @@ class Driver:
         self.screen_w = 0
         self.screen_h = 0
         self.last_fill_detail = ""
+        self._signed_in_once = False   # a bottom bar was seen this run
+        self._recovering = False       # inside a gate re-sign-in
+        self.relaunches = 0
+        # Foreground as of the most recent dump: raw taps/swipes check
+        # this so they can never land on the launcher/Settings.
+        self._dump_in_app = False
+        self._dump_foreign = ""
         self.report = Report(package=package, base_url=base_url,
                              started=time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                                    time.gmtime()))
@@ -754,7 +847,7 @@ class Driver:
         return rc, out.decode("utf-8", "replace")
 
     def record(self, name, status, detail="", shot="", hier="", t0=None):
-        if status == "warn":  # zero warnings allowed: a warning is a failure
+        if status == "warn":  # zero warnings allowed: a warning is recorded as a hard failure
             status = "fail"
             detail = (detail + " [was a warning]").strip()
         step = Step(name=name, status=status,
@@ -798,6 +891,8 @@ class Driver:
                 break
             time.sleep(1)
         nodes = parse_hierarchy(xml_text)
+        self._dump_in_app, self._dump_foreign = foreground_state(
+            nodes, self.package)
         rel = ""
         if label:
             # Reuse the screenshot counter slot when called right after it;
@@ -826,26 +921,61 @@ class Driver:
         return nodes, shot, hier
 
     # -- interaction ----------------------------------------------------------
-    def tap(self, x: int, y: int, settle: float = 1.2):
+    def tap(self, x: int, y: int, settle: float = 1.2,
+            allow_foreign: bool = False) -> bool:
+        # Never tap coordinates while the last dump showed another
+        # package in front (launcher icons, Android Settings rows):
+        # that is how run6 spent 35 checks outside the app.
+        if not allow_foreign and self._dump_foreign \
+                and not self._dump_in_app:
+            print(f"tap refused: foreground is {self._dump_foreign!r}, "
+                  f"not {self.package}")
+            return False
         self.shell("input", "tap", str(x), str(y), timeout=15)
         time.sleep(settle)
-
-    def tap_node(self, node: Node, settle: float = 1.2) -> bool:
-        if not node or not node.center:
-            return False
-        self.tap(*node.center, settle=settle)
         return True
 
-    def back(self, settle: float = 1.0):
+    def tap_node(self, node: Node, settle: float = 1.2,
+                 allow_foreign: bool = False) -> bool:
+        if not node or not node.center:
+            return False
+        if not allow_foreign and node.package \
+                and node.package != self.package:
+            print(f"tap refused: {node.label!r} belongs to "
+                  f"{node.package}, not {self.package}")
+            return False
+        return self.tap(*node.center, settle=settle,
+                        allow_foreign=allow_foreign)
+
+    def back(self, settle: float = 1.0) -> bool:
+        """Back, but only inside the app, and recover if it exits.
+
+        Back at the app root leaves to the launcher; Back while
+        already outside would navigate the launcher/Settings. So:
+        verify foreground first (relaunching instead of pressing),
+        press, then verify again and relaunch if we left -- the
+        signed-in session persists, so the run continues inside."""
+        _, ok = self.ensure_in_app("before Back")
+        if not ok:
+            print("back refused: app not in foreground")
+            return False
         self.shell("input", "keyevent", "4", timeout=15)  # KEYCODE_BACK
         time.sleep(settle)
+        _, ok = self.ensure_in_app("after Back")
+        return ok
 
-    def swipe_up(self, settle: float = 1.0):
+    def swipe_up(self, settle: float = 1.0) -> bool:
+        if self._dump_foreign and not self._dump_in_app:
+            _, ok = self.ensure_in_app("before swipe")
+            if not ok:
+                print("swipe refused: app not in foreground")
+                return False
         w = self.screen_w or 1080
         h = self.screen_h or 2400
         self.shell("input", "swipe", str(w // 2), str(int(h * 0.75)),
                    str(w // 2), str(int(h * 0.35)), "350", timeout=15)
         time.sleep(settle)
+        return True
 
     def keyboard_shown(self) -> bool:
         _, out = self.shell("dumpsys", "input_method", timeout=20)
@@ -854,16 +984,9 @@ class Driver:
     def hide_keyboard(self):
         if not self.keyboard_shown():
             return
+        # back() itself relaunches if this Back exits the app instead
+        # of only closing the keyboard.
         self.back(settle=0.6)
-        # Back with no keyboard actually up exits the app (or the process
-        # died under us): if we landed on the launcher, relaunch once so
-        # the rest of the run is not spent tapping the home screen.
-        nodes, _ = self.dump()
-        if self.app_pid() and not looks_like_launcher(nodes, self.package):
-            return
-        print("hide_keyboard: app gone/launcher after Back; relaunching once")
-        self._start_app()
-        self.wait_gate_or_inside(timeout=30)
 
     def type_text(self, text: str):
         self.shell("input", "text", escape_input_text(text), timeout=30)
@@ -907,7 +1030,9 @@ class Driver:
             return False
         wait = best_match(nodes, "Wait", exact=True, clickable_only=True)
         if wait:
-            self.tap_node(wait, settle=5.0)
+            # The ANR dialog is a system window: the one deliberate
+            # foreign tap besides the permission dialog.
+            self.tap_node(wait, settle=5.0, allow_foreign=True)
             return True
         return False
 
@@ -917,12 +1042,12 @@ class Driver:
 
     def foreground_package(self) -> str:
         _, out = self.shell("dumpsys", "window", "windows", timeout=30)
-        for line in out.splitlines():
-            if "mCurrentFocus" in line or "mFocusedApp" in line:
-                m = re.search(r"([a-zA-Z][\w.]*)/", line)
-                if m:
-                    return m.group(1)
-        return ""
+        pkg = parse_foreground_package(out)
+        if not pkg:
+            _, out = self.shell("dumpsys", "activity", "activities",
+                                timeout=30)
+            pkg = parse_foreground_package(out)
+        return pkg
 
     # -- flow -----------------------------------------------------------------
     def wait_boot(self) -> bool:
@@ -987,14 +1112,14 @@ class Driver:
         if btn is None:
             return False
         print(f"dismissing notification permission dialog via {btn.label!r}")
-        self.tap_node(btn, settle=1.0)
+        self.tap_node(btn, settle=1.0, allow_foreign=True)
         return True
 
     def dismiss_update_dialog(self, nodes=None) -> bool:
         """Tap 'Later' on the update-available dialog if it is showing."""
         if nodes is None:
             nodes, _ = self.dump()
-        btn = update_dialog_later(nodes)
+        btn = update_dialog_later(nodes, package=self.package)
         if btn is None:
             return False
         print("dismissing update dialog via 'Later'")
@@ -1002,6 +1127,14 @@ class Driver:
         return True
 
     def dismiss_dialogs(self, nodes) -> bool:
+        # Only our dialogs: the permission controller over the app, or
+        # the app's own update dialog. Never tap Allow/Later labels
+        # while the launcher/Android Settings is in front.
+        in_app, foreign = foreground_state(nodes, self.package)
+        if foreign in SYSTEM_OVERLAY_PACKAGES:
+            return self.dismiss_notification_dialog(nodes)
+        if not in_app:
+            return False
         return self.dismiss_notification_dialog(nodes) or \
             self.dismiss_update_dialog(nodes)
 
@@ -1019,12 +1152,114 @@ class Driver:
                 return nodes, None
             if self.dismiss_notification_dialog(nodes):
                 continue
-            state = gate_or_inside(nodes)
+            state = gate_or_inside(nodes, package=self.package)
             if state:
+                if state == "inside":
+                    self._signed_in_once = True
                 return nodes, state
             time.sleep(1.5)
         print(f"wait_gate_or_inside timed out ({timeout}s)")
         return nodes, None
+
+    def wait_in_app(self, timeout=45):
+        """Poll until our package is foreground again after a relaunch.
+        Returns (nodes, 'inside'|'gate'|'app'|None). 'app' is a
+        subpage/player the task resumed on (no bottom bar, but ours);
+        the splash alone (no labelled app nodes) does not count."""
+        deadline = time.time() + timeout
+        nodes = []
+        while time.time() < deadline:
+            nodes, _ = self.dump()
+            if self.crash_dialog(nodes):
+                return nodes, None
+            in_app, foreign = foreground_state(nodes, self.package)
+            if not in_app:
+                in_app, foreign = foreground_state(
+                    nodes, self.package, self.foreground_package())
+            if in_app:
+                state = gate_or_inside(nodes, package=self.package)
+                if state:
+                    if state == "inside":
+                        self._signed_in_once = True
+                    return nodes, state
+                labelled = [n for n in in_package(nodes, self.package)
+                            if n.label]
+                if len(labelled) >= 3:
+                    return nodes, "app"
+            elif foreign in SYSTEM_OVERLAY_PACKAGES:
+                self.dismiss_notification_dialog(nodes)
+            time.sleep(1.5)
+        print(f"wait_in_app timed out ({timeout}s)")
+        return nodes, None
+
+    def _maybe_recover_gate(self, nodes):
+        """Relaunch landed on the sign-in gate after we had been
+        inside: the session did not persist, so sign in again with
+        the QA account instead of failing every later check at the
+        gate. Returns (nodes, ok) or None when not applicable."""
+        if gate_or_inside(nodes, package=self.package) != "gate":
+            return None
+        if not self._signed_in_once or self._recovering \
+                or not self.email or not self.password:
+            return None
+        print("ensure_in_app: back at sign-in gate after being "
+              "inside; signing in again")
+        self._recovering = True
+        try:
+            ok = self.sign_in()
+        finally:
+            self._recovering = False
+        nodes, _ = self.dump()
+        in_app, _ = foreground_state(nodes, self.package,
+                                     self.foreground_package())
+        return nodes, bool(ok and in_app)
+
+    def ensure_in_app(self, context: str = "", timeout=45):
+        """Verify com.yidmusic.app is the foreground package before a
+        tap/step; if the launcher, Android Settings or anything else
+        is in front, relaunch the app and wait inside it (the
+        signed-in session persists). Never taps a label outside the
+        app. Returns (nodes, ok); ok=False means still outside after
+        relaunching, and the caller must fail its step without
+        tapping anything."""
+        nodes = []
+        for attempt in range(1, 4):
+            nodes, _ = self.dump()
+            if self.recover_anr(nodes):
+                continue
+            # Hierarchy first (uiautomator dumps the active window);
+            # dumpsys confirms before we declare another package
+            # foreground and relaunch.
+            in_app, foreign = foreground_state(nodes, self.package)
+            if not in_app:
+                in_app, foreign = foreground_state(
+                    nodes, self.package, self.foreground_package())
+            if in_app:
+                if self.dismiss_update_dialog(nodes):
+                    nodes, _ = self.dump()
+                if gate_or_inside(nodes, package=self.package) == "inside":
+                    self._signed_in_once = True
+                recovered = self._maybe_recover_gate(nodes)
+                if recovered is not None:
+                    return recovered
+                return nodes, True
+            if foreign in SYSTEM_OVERLAY_PACKAGES and \
+                    self.dismiss_notification_dialog(nodes):
+                continue
+            print(f"ensure_in_app[{context}]: foreground is "
+                  f"{foreign!r}, not {self.package}; relaunching "
+                  f"(attempt {attempt}/3)")
+            self.relaunches += 1
+            self._start_app()
+            nodes, state = self.wait_in_app(timeout=timeout)
+            if state:
+                recovered = self._maybe_recover_gate(nodes)
+                if recovered is not None:
+                    return recovered
+                return nodes, True
+        print(f"ensure_in_app[{context}]: still outside "
+              f"{self.package} after relaunching")
+        return nodes, False
 
     def launch(self, label="launch") -> bool:
         t0 = time.time()
@@ -1035,7 +1270,7 @@ class Driver:
         if self.dismiss_notification_dialog(nodes):
             nodes, state = self.wait_gate_or_inside(timeout=20)
             nodes, shot, hier = self.capture(label)
-            state = state or gate_or_inside(nodes)
+            state = state or gate_or_inside(nodes, package=self.package)
         dialog = self.crash_dialog(nodes)
         if dialog:
             self.record("launch app", "fail",
@@ -1059,7 +1294,7 @@ class Driver:
         return True
 
     def on_signin_gate(self, nodes) -> bool:
-        return is_signin_gate(nodes)
+        return is_signin_gate(nodes, package=self.package)
 
     def fill_field(self, nodes, kind: str, value: str) -> bool:
         """Tap, clear, type, then verify what actually landed. Email is
@@ -1069,7 +1304,7 @@ class Driver:
         fail fast with the observed length in last_fill_detail."""
         self.last_fill_detail = ""
         for attempt in (1, 2):
-            field_node = pick_field(nodes, kind)
+            field_node = pick_field(nodes, kind, package=self.package)
             if not field_node:
                 self.last_fill_detail = f"{kind} field not found in hierarchy"
                 return False
@@ -1077,7 +1312,7 @@ class Driver:
             self.clear_field()
             self.type_text(value)
             nodes, _ = self.dump()
-            again = pick_field(nodes, kind)
+            again = pick_field(nodes, kind, package=self.package)
             if kind == "password":
                 got = password_field_length(again)
                 if got >= len(value):
@@ -1119,8 +1354,9 @@ class Driver:
                         "screenshot/hierarchy)", shot, hier, t0)
             return False
         nodes, shot, hier = self.capture("signin-gate")
-        google = best_match(nodes, "Continue with Google") or \
-            best_match(nodes, "Google")
+        google = best_match(nodes, "Continue with Google",
+                            package=self.package) or \
+            best_match(nodes, "Google", package=self.package)
         self.record("sign-in gate shown", "pass" if google else "fail",
                     "Google button present (not tapped: no Google account "
                     "on the emulator)" if google else
@@ -1134,10 +1370,11 @@ class Driver:
 
         # If the form is in sign-up mode (a name field is showing), switch
         # to sign-in: our account already exists from the API signup.
-        if pick_field(nodes, "name") is not None and \
-                len(edit_texts(nodes)) >= 3:
+        if pick_field(nodes, "name", package=self.package) is not None and \
+                len(edit_texts(nodes, package=self.package)) >= 3:
             toggle = best_match(nodes, "Sign in", exact=True,
-                                prefer_top=True, clickable_only=True)
+                                prefer_top=True, clickable_only=True,
+                                package=self.package)
             if toggle:
                 self.tap_node(toggle, settle=1.0)
                 nodes, _ = self.dump()
@@ -1165,13 +1402,14 @@ class Driver:
         submit = None
         for label in ("Sign in", "Log in", "Login", "Continue"):
             cand = best_match(nodes, label, exact=True, prefer_bottom=True,
-                              clickable_only=True)
+                              clickable_only=True, package=self.package)
             if cand and "google" not in cand.label.lower():
                 submit = cand
                 break
         if submit is None:
             # Last resort: the lowest wide clickable that is not Google.
-            cands = [n for n in nodes if n.clickable and n.center
+            cands = [n for n in in_package(nodes, self.package)
+                     if n.clickable and n.center
                      and "google" not in n.label.lower()
                      and n.width > (self.screen_w or 1080) * 0.5]
             submit = max(cands, key=lambda n: n.center[1], default=None)
@@ -1181,12 +1419,13 @@ class Driver:
             return False
         self.tap_node(submit, settle=2.0)
 
-        nodes, ok = self.wait_for(is_inside_app, timeout=60,
-                                  label="bottom bar after sign-in")
+        nodes, ok = self.wait_for(
+            lambda ns: is_inside_app(ns, package=self.package),
+            timeout=60, label="bottom bar after sign-in")
         nodes, shot, hier = self.capture("after-signin")
         if not ok:
             err = ""
-            for n in nodes:
+            for n in in_package(nodes, self.package):
                 low = n.label.lower()
                 if any(k in low for k in ("wrong", "error", "failed",
                                           "try again", "closed",
@@ -1199,6 +1438,7 @@ class Driver:
                            "; see screenshot/hierarchy"),
                         shot, hier, t0)
             return False
+        self._signed_in_once = True
         self.record("sign in with QA account", "pass",
                     "bottom bar visible after email/password sign-in",
                     shot, hier, t0)
@@ -1217,15 +1457,18 @@ class Driver:
 
     def tap_bottom_bar(self, label: str) -> bool:
         t0 = time.time()
-        nodes, _ = self.dump()
-        if self.recover_anr(nodes) or self.dismiss_dialogs(nodes):
-            nodes, _ = self.dump()
-        if not self.app_pid():
-            self.shell("monkey", "-p", self.package, "-c",
-                       "android.intent.category.LAUNCHER", "1", timeout=30)
-            time.sleep(4)
-            nodes, _ = self.dump()
-        node = best_match(nodes, label, exact=True, prefer_bottom=True)
+        # Foreground first: on the launcher this label is an app icon
+        # (Home/Search) and tapping it cascades outside the app.
+        nodes, in_app = self.ensure_in_app(f"bottom bar {label}")
+        if not in_app:
+            nodes, shot, hier = self.capture(f"tab-{label.lower()}-outside")
+            self.record(f"bottom bar: {label}", "fail",
+                        f"{self.package} not in foreground after "
+                        f"relaunching; not tapping {label!r} outside "
+                        f"the app", shot, hier, t0)
+            return False
+        node = best_match(nodes, label, exact=True, prefer_bottom=True,
+                          package=self.package)
         if node is None or (self.screen_h and node.center
                             and node.center[1] < self.screen_h * 0.7):
             # Label may exist in content but not in the bottom bar.
@@ -1241,8 +1484,10 @@ class Driver:
         if dialog or not self.app_pid():
             self.record(f"bottom bar: {label}", "fail",
                         dialog or "process died", shot, hier, t0)
+            self.ensure_in_app(f"after bottom bar {label}")
             return False
-        selected = best_match(nodes, label, exact=True, prefer_bottom=True)
+        selected = best_match(nodes, label, exact=True, prefer_bottom=True,
+                              package=self.package)
         ok = bool(selected and (selected.selected or selected.checked))
         self.record(f"bottom bar: {label}", "pass" if ok else "fail",
                     "selected state exposed" if ok else
@@ -1253,7 +1498,8 @@ class Driver:
     def wait_catalog(self, timeout=90):
         """Wait until labelled song rows render (catalog loaded)."""
         nodes, found = self.wait_for(
-            lambda ns: song_candidates(ns, self.screen_w, self.screen_h) or None,
+            lambda ns: song_candidates(ns, self.screen_w, self.screen_h,
+                                       package=self.package) or None,
             timeout=timeout, label="catalog song rows")
         return nodes, bool(found)
 
@@ -1273,9 +1519,16 @@ class Driver:
         while time.time() - t0 < timeout:
             nodes, _ = self.dump()
             if self.crash_dialog(nodes) or not self.app_pid():
+                self.ensure_in_app("playback crash")
                 return False, "crash/process death during playback", nodes
-            saw_pause = saw_pause or is_playing_ui(nodes)
-            pos = playback_position(nodes)
+            in_app, foreign = foreground_state(nodes, self.package)
+            if not in_app and foreign not in SYSTEM_OVERLAY_PACKAGES:
+                self.ensure_in_app("playback left app")
+                return False, (f"app left foreground during playback "
+                               f"(foreground {foreign!r}); relaunched"), nodes
+            saw_pause = saw_pause or is_playing_ui(nodes,
+                                                   package=self.package)
+            pos = playback_position(nodes, package=self.package)
             if pos is not None:
                 if first_pos is None:
                     first_pos = pos
@@ -1288,7 +1541,7 @@ class Driver:
             time.sleep(2)
         return False, (f"playback not verified in {timeout}s "
                        f"(pause_ui={saw_pause}, position {first_pos}->{last_pos}, "
-                       f"title={player_title(nodes)!r})"), nodes
+                       f"title={player_title(nodes, package=self.package)!r})"), nodes
 
     def exercise_chips(self):
         t0 = time.time()
@@ -1296,7 +1549,8 @@ class Driver:
         self.wait_catalog(timeout=60)
         nodes, _ = self.dump()
         chips = chip_candidates(nodes, self.screen_h, limit=3,
-                                screen_w=self.screen_w)
+                                screen_w=self.screen_w,
+                                package=self.package)
         if not chips:
             nodes, shot, hier = self.capture("chips-none")
             self.record("chips", "fail",
@@ -1305,12 +1559,16 @@ class Driver:
             return
         tapped, verified, unverified = [], [], []
         for chip in chips:
-            nodes, _ = self.dump()
+            nodes, in_app = self.ensure_in_app(f"chip {chip.label}")
+            if not in_app:
+                unverified.append(f"{chip.label} (outside app)")
+                continue
             # Visibility-aware: only tap a chip whose centre is on
             # screen (not clipped by the horizontal row's edge).
             node = visible_match(nodes, chip.label, self.screen_w,
                                  self.screen_h, exact=True,
-                                 clickable_only=True, prefer_top=True)
+                                 clickable_only=True, prefer_top=True,
+                                 package=self.package)
             if not node:
                 unverified.append(f"{chip.label} (not on screen)")
                 continue
@@ -1320,7 +1578,8 @@ class Driver:
             # navigated page's header carries the chip label.
             nodes, found = self.wait_for(
                 lambda ns, lbl=chip.label:
-                    chip_verified(ns, lbl, self.screen_h) or None,
+                    chip_verified(ns, lbl, self.screen_h,
+                                  package=self.package) or None,
                 timeout=10, label=f"chip {chip.label} selected/header")
             (verified if found else unverified).append(chip.label)
             nodes, shot, hier = self.capture(
@@ -1332,7 +1591,8 @@ class Driver:
                 return
             # Chips that navigate (Albums/Weddings/Artists) leave Home;
             # go back so the next chip is reachable.
-            if best_match(nodes, "Home", exact=True, prefer_bottom=True) is None:
+            if best_match(nodes, "Home", exact=True, prefer_bottom=True,
+                          package=self.package) is None:
                 self.back()
             else:
                 self.tap_bottom_bar("Home")
@@ -1388,7 +1648,7 @@ class Driver:
         nodes, _ = self.dump()
         node = visible_match(nodes, "Search", self.screen_w, self.screen_h,
                              exact=True, clickable_only=True,
-                             prefer_top=True)
+                             prefer_top=True, package=self.package)
         if node is None:
             nodes, shot, hier = self.capture("search-missing")
             self.record("search", "fail",
@@ -1397,7 +1657,7 @@ class Driver:
             return
         self.tap_node(node, settle=1.5)
         nodes, shot, hier = self.capture("search-open")
-        fields = edit_texts(nodes)
+        fields = edit_texts(nodes, package=self.package)
         if not fields:
             self.record("search", "fail",
                         "search opened but no text field in hierarchy",
@@ -1408,7 +1668,7 @@ class Driver:
         for query in self.derive_search_queries():
             tried.append(query)
             nodes, _ = self.dump()
-            fields = edit_texts(nodes)
+            fields = edit_texts(nodes, package=self.package)
             if not fields:
                 break
             self.tap_node(fields[0], settle=0.8)
@@ -1417,10 +1677,12 @@ class Driver:
             self.shell("input", "keyevent", "66", timeout=15)  # ENTER
             nodes, found = self.wait_for(
                 lambda ns, q=query: (lambda r: r[0] or r[1] or None)(
-                    search_results(ns, q, self.screen_w, self.screen_h)),
+                    search_results(ns, q, self.screen_w, self.screen_h,
+                                   package=self.package)),
                 timeout=12, label=f"search results for {query!r}")
             rows, hits = search_results(nodes, query, self.screen_w,
-                                        self.screen_h)
+                                        self.screen_h,
+                                        package=self.package)
             if rows or hits:
                 nodes, shot, hier = self.capture("search-results")
                 self.record("search", "pass",
@@ -1440,19 +1702,34 @@ class Driver:
 
     def close_player_overlay(self):
         """Leave the full-screen player (pause first) so a failed song
-        step cannot strand the run on the overlay and poison Samples."""
+        step cannot strand the run on the overlay and poison Samples.
+
+        Tap the player's 'Close player' control, NOT Back: in run6
+        Back here exited to the launcher and every later check ran
+        outside the app. Back is only the fallback when no Close
+        player control exists, and back()/ensure_in_app relaunch the
+        app if that Back leaves it."""
         try:
-            nodes, _ = self.dump()
-            if not has_player_overlay(nodes):
+            nodes, in_app = self.ensure_in_app("close player")
+            if not in_app or not has_player_overlay(nodes,
+                                                    package=self.package):
                 return
             pause = best_match(nodes, "Pause", exact=True,
-                               clickable_only=True)
+                               clickable_only=True, package=self.package)
             if pause:
                 self.tap_node(pause, settle=0.8)
-            self.back(settle=1.2)
-            nodes, _ = self.dump()
-            if has_player_overlay(nodes):
-                self.back(settle=1.2)
+                nodes, _ = self.dump()
+            for _ in range(2):
+                if not has_player_overlay(nodes, package=self.package):
+                    break
+                close = close_player_node(nodes, package=self.package)
+                if close is not None:
+                    self.tap_node(close, settle=1.2)
+                else:
+                    self.back(settle=1.2)
+                nodes, in_app = self.ensure_in_app("after close player")
+                if not in_app:
+                    return
         except Exception as exc:
             print(f"close_player_overlay failed: {exc!r}")
 
@@ -1466,12 +1743,14 @@ class Driver:
         t0 = time.time()
         self.tap_bottom_bar("Home")
         nodes, ok = self.wait_catalog(timeout=90)
-        rows = song_candidates(nodes, self.screen_w, self.screen_h)
+        rows = song_candidates(nodes, self.screen_w, self.screen_h,
+                               package=self.package)
         if not rows:
             # Scroll once: Quick picks rows sit below the album shelf.
             self.swipe_up()
             nodes, ok = self.wait_catalog(timeout=30)
-            rows = song_candidates(nodes, self.screen_w, self.screen_h)
+            rows = song_candidates(nodes, self.screen_w, self.screen_h,
+                               package=self.package)
         if not rows:
             nodes, shot, hier = self.capture("song-none")
             self.record("play a song", "fail",
@@ -1488,8 +1767,9 @@ class Driver:
             self.record("play a song", "fail",
                         f"crash after tapping {row.desc!r}", shot, hier, t0)
             return
-        if not player_title(nodes):
-            nodes, found = self.wait_for(lambda ns: player_title(ns) or None,
+        if not player_title(nodes, package=self.package):
+            nodes, found = self.wait_for(
+                lambda ns: player_title(ns, package=self.package) or None,
                                          timeout=20, label="player/mini")
             nodes, shot, hier = self.capture("song-player-wait")
             if not found:
@@ -1505,7 +1785,7 @@ class Driver:
         self.record("instant start", "pass" if (ok and start_secs <= 15) else "fail",
                     f"tap to verified playing in {start_secs:.1f}s (budget 15s)",
                     shot, hier, tap_at)
-        title1 = player_title(nodes)
+        title1 = player_title(nodes, package=self.package)
         self.record("play a song", "pass" if ok else "fail",
                     f"tapped {row.desc!r}; player {title1!r}; {detail}",
                     shot, hier, t0)
@@ -1514,7 +1794,8 @@ class Driver:
         # Next song.
         t1 = time.time()
         nodes, _ = self.dump()
-        nxt = best_match(nodes, "Next song", exact=True, clickable_only=True)
+        nxt = best_match(nodes, "Next song", exact=True,
+                         clickable_only=True, package=self.package)
         if nxt is None:
             nodes, shot, hier = self.capture("next-missing")
             self.record("next song", "fail", "no Next song control",
@@ -1523,13 +1804,14 @@ class Driver:
         self.tap_node(nxt, settle=3.0)
         ok, detail, nodes = self.verify_playing("next", timeout=60)
         nodes, shot, hier = self.capture("song-next")
-        title2 = player_title(nodes)
+        title2 = player_title(nodes, package=self.package)
         self.record("next song", "pass" if ok else "fail",
                     f"{title1!r} -> {title2!r}; {detail}", shot, hier, t1)
         # Pause, then confirm Play is offered again.
         t2 = time.time()
         nodes, _ = self.dump()
-        pause = best_match(nodes, "Pause", exact=True, clickable_only=True)
+        pause = best_match(nodes, "Pause", exact=True,
+                           clickable_only=True, package=self.package)
         if pause is None:
             nodes, shot, hier = self.capture("pause-missing")
             self.record("pause song", "fail", "no Pause control while playing",
@@ -1538,20 +1820,30 @@ class Driver:
         self.tap_node(pause, settle=1.5)
         nodes, found = self.wait_for(
             lambda ns: best_match(ns, "Play", exact=True,
-                                  clickable_only=True),
+                                  clickable_only=True,
+                                  package=self.package),
             timeout=15, label="Play after pause")
         nodes, shot, hier = self.capture("song-paused")
         self.record("pause song", "pass" if found else "fail",
                     "Play control shown after pause" if found else
                     "no Play control after tapping Pause", shot, hier, t2)
-        # Close player -> mini player must show.
-        self.back(settle=1.5)
+        # Close player -> mini player must show. 'Close player' tap,
+        # not Back (Back can exit to the launcher; see run6).
+        nodes, _ = self.dump()
+        close = close_player_node(nodes, package=self.package)
+        if close is not None:
+            self.tap_node(close, settle=1.5)
+        else:
+            self.back(settle=1.5)
+        self.ensure_in_app("after closing player")
         nodes, found = self.wait_for(
-            lambda ns: [n for n in ns if n.desc.startswith("Now playing: ")] or None,
+            lambda ns: [n for n in in_package(ns, self.package)
+                        if n.desc.startswith("Now playing: ")] or None,
             timeout=15, label="mini player")
         nodes, shot, hier = self.capture("mini-player")
         self.record("mini player", "pass" if found else "fail",
-                    f"mini: {player_title(nodes)!r}" if found else
+                    f"mini: {player_title(nodes, package=self.package)!r}"
+                    if found else
                     "no mini player after closing player", shot, hier, t2)
 
     def exercise_samples(self):
@@ -1560,9 +1852,11 @@ class Driver:
             self.record("samples item", "fail", "Samples tab failed", t0=t0)
             return
         nodes, found = self.wait_for(
-            lambda ns: sample_candidates(ns, self.screen_h) or None,
+            lambda ns: sample_candidates(ns, self.screen_h,
+                                         package=self.package) or None,
             timeout=60, label="sample cards")
-        cards = sample_candidates(nodes, self.screen_h)
+        cards = sample_candidates(nodes, self.screen_h,
+                                  package=self.package)
         if not cards:
             nodes, shot, hier = self.capture("samples-none")
             self.record("samples item", "fail",
@@ -1581,14 +1875,24 @@ class Driver:
         ok, detail, nodes = self.verify_playing("sample", timeout=75)
         nodes, shot, hier = self.capture("samples-playing")
         self.record("samples item", "pass" if ok else "fail",
-                    f"tapped {card.desc!r}; player {player_title(nodes)!r}; {detail}",
+                    f"tapped {card.desc!r}; player "
+                    f"{player_title(nodes, package=self.package)!r}; {detail}",
                     shot, hier, t0)
         if ok:
             nodes, _ = self.dump()
-            pause = best_match(nodes, "Pause", exact=True, clickable_only=True)
+            pause = best_match(nodes, "Pause", exact=True,
+                               clickable_only=True, package=self.package)
             if pause:
                 self.tap_node(pause, settle=1.0)
-        self.back(settle=1.5)
+        # Close player control if present; safe Back otherwise (it
+        # relaunches if it exits the app).
+        nodes, _ = self.dump()
+        close = close_player_node(nodes, package=self.package)
+        if close is not None:
+            self.tap_node(close, settle=1.5)
+            self.ensure_in_app("after closing sample player")
+        else:
+            self.back(settle=1.5)
 
     def find_visible_scrolling(self, label, max_swipes=4):
         """Find a visibility-aware match, swiping up and re-dumping up
@@ -1597,12 +1901,16 @@ class Driver:
         tappable until scrolled into view. Returns (nodes, node|None)."""
         nodes = []
         for attempt in range(max_swipes + 1):
-            nodes, _ = self.dump()
-            if self.dismiss_dialogs(nodes):
-                nodes, _ = self.dump()
+            # Foreground before every search/swipe: scrolling or
+            # matching labels in the launcher/Android Settings is
+            # the run6 cascade. Relaunch and search inside instead.
+            nodes, in_app = self.ensure_in_app(f"find {label!r}")
+            if not in_app:
+                return nodes, None
             node = visible_match(nodes, label, self.screen_w,
                                  self.screen_h, exact=True,
-                                 clickable_only=True)
+                                 clickable_only=True,
+                                 package=self.package)
             if node is not None:
                 return nodes, node
             if attempt < max_swipes:
@@ -1620,12 +1928,24 @@ class Driver:
             self.record(name, "fail", f"label {label!r} not found on screen",
                         shot, hier, t0)
             return False
+        if node.package and node.package != self.package:
+            nodes, shot, hier = self.capture("add-missing-" + name.replace(" ", "-"))
+            self.record(name, "fail",
+                        f"label {label!r} only found in {node.package}; "
+                        f"not tapping outside {self.package}",
+                        shot, hier, t0)
+            return False
         self.tap_node(node, settle=2.0)
         nodes, found = self.wait_for(
-            lambda ns: best_match(ns, marker, exact=False) or None,
+            lambda ns: best_match(ns, marker, exact=False,
+                                  package=self.package) or None,
             timeout=15, label=marker)
         nodes, shot, hier = self.capture("add-" + name.replace(" ", "-"))
-        ok = bool(found) and not self.crash_dialog(nodes) and bool(self.app_pid())
+        in_app, foreign = foreground_state(nodes, self.package)
+        ok = bool(found) and in_app and not self.crash_dialog(nodes) \
+            and bool(self.app_pid())
+        if not in_app:
+            self.ensure_in_app(f"after {name}")
         self.record(name, "pass" if ok else "fail",
                     f"tapped {label!r}; marker {marker!r} " +
                     ("shown" if found else "NOT shown"), shot, hier, t0)
@@ -1634,6 +1954,7 @@ class Driver:
         return ok
 
     def exercise_additions(self):
+        self.ensure_in_app("additions")
         # --- Library: playlists ---
         self.tap_bottom_bar("Library")
         t0 = time.time()
@@ -1646,9 +1967,12 @@ class Driver:
             self.tap_node(node, settle=2.0)
             nodes, _ = self.dump()
             field = visible_match(nodes, "New playlist name", self.screen_w,
-                                  self.screen_h, exact=True)
+                                  self.screen_h, exact=True,
+                                  package=self.package)
             create = visible_match(nodes, "Create playlist", self.screen_w,
-                                   self.screen_h, exact=True, clickable_only=True)
+                                   self.screen_h, exact=True,
+                                   clickable_only=True,
+                                   package=self.package)
             if field and create:
                 self.tap_node(field, settle=0.8)
                 self.type_text("QA Mix")
@@ -1656,10 +1980,12 @@ class Driver:
                 nodes, _ = self.dump()
                 create = visible_match(nodes, "Create playlist", self.screen_w,
                                        self.screen_h, exact=True,
-                                       clickable_only=True) or create
+                                       clickable_only=True,
+                                       package=self.package) or create
                 self.tap_node(create, settle=2.0)
                 nodes, found = self.wait_for(
-                    lambda ns: best_match(ns, "QA Mix", exact=False) or None,
+                    lambda ns: best_match(ns, "QA Mix", exact=False,
+                                          package=self.package) or None,
                     timeout=15, label="created playlist")
                 nodes, shot, hier = self.capture("add-playlist-created")
                 self.record("additions: new playlist",
@@ -1706,10 +2032,11 @@ class Driver:
             self.close_player_overlay()
         # --- Settings additions tap-through ---
         self.tap_bottom_bar("Home")
-        nodes, _ = self.dump()
+        nodes, in_app = self.ensure_in_app("additions settings")
         settings = visible_match(nodes, "Settings", self.screen_w,
                                  self.screen_h, exact=True,
-                                 clickable_only=True, prefer_top=True)
+                                 clickable_only=True, prefer_top=True,
+                                 package=self.package) if in_app else None
         if settings is None:
             self.record("additions: settings rows", "fail",
                         "Settings entry not found", t0=time.time())
@@ -1721,8 +2048,10 @@ class Driver:
                   "Parent PIN to exit", "Android Auto", "Sleep timer"]
         seen = set()
         for _ in range(8):
-            nodes, _ = self.dump()
-            for n in nodes:
+            nodes, in_app = self.ensure_in_app("additions settings rows")
+            if not in_app:
+                break
+            for n in in_package(nodes, self.package):
                 if n.desc in wanted or n.text in wanted:
                     seen.add(n.desc or n.text)
             if len(seen) >= len(wanted):
@@ -1749,15 +2078,20 @@ class Driver:
             # Settings rebuilds at the top on Back, so each search
             # scrolls down from the top of the page.
             self._tap_label(label, marker, name, max_swipes=14)
-            nodes, _ = self.dump()
-            if not best_match(nodes, "Check for updates", exact=True) and \
-                    not best_match(nodes, "Sign out", exact=True) and \
-                    not best_match(nodes, "Account", exact=True):
+            nodes, in_app = self.ensure_in_app("additions settings page")
+            if not in_app or (
+                    not best_match(nodes, "Check for updates", exact=True,
+                                   package=self.package) and
+                    not best_match(nodes, "Sign out", exact=True,
+                                   package=self.package) and
+                    not best_match(nodes, "Account", exact=True,
+                                   package=self.package)):
                 self.tap_bottom_bar("Home")
-                nodes, _ = self.dump()
+                nodes, in_app = self.ensure_in_app("reopen settings")
                 st = visible_match(nodes, "Settings", self.screen_w,
                                    self.screen_h, exact=True,
-                                   clickable_only=True, prefer_top=True)
+                                   clickable_only=True, prefer_top=True,
+                                   package=self.package) if in_app else None
                 if st:
                     self.tap_node(st, settle=2.0)
         # Car mode opens and exits cleanly.
@@ -1769,7 +2103,8 @@ class Driver:
         else:
             self.tap_node(node, settle=2.0)
             nodes, found = self.wait_for(
-                lambda ns: best_match(ns, "Exit car mode", exact=True) or None,
+                lambda ns: best_match(ns, "Exit car mode", exact=True,
+                                      package=self.package) or None,
                 timeout=15, label="car mode")
             nodes, shot, hier = self.capture("add-car-mode")
             self.record("additions: car mode", "pass" if found else "fail",
@@ -1778,18 +2113,21 @@ class Driver:
             if found:
                 exit_node = visible_match(nodes, "Exit car mode", self.screen_w,
                                           self.screen_h, exact=True,
-                                          clickable_only=True)
+                                          clickable_only=True,
+                                          package=self.package)
                 if exit_node:
                     self.tap_node(exit_node, settle=1.2)
         self.tap_bottom_bar("Home")
 
     def exercise_settings(self):
         t0 = time.time()
+        self.ensure_in_app("settings")
         self.tap_bottom_bar("Home")
-        nodes, _ = self.dump()
+        nodes, in_app = self.ensure_in_app("settings entry")
         node = visible_match(nodes, "Settings", self.screen_w,
                              self.screen_h, exact=True,
-                             clickable_only=True, prefer_top=True)
+                             clickable_only=True, prefer_top=True,
+                             package=self.package) if in_app else None
         if node is None:
             nodes, shot, hier = self.capture("settings-missing")
             self.record("settings", "fail",
@@ -1807,8 +2145,8 @@ class Driver:
         # The capture re-dump may have moved nothing, but re-resolve the
         # row visibility-aware before tapping it.
         fb = visible_match(nodes, "Send feedback", self.screen_w,
-                           self.screen_h, exact=True, clickable_only=True) \
-            or fb
+                           self.screen_h, exact=True, clickable_only=True,
+                           package=self.package) or fb
         self.record("settings", "pass" if fb else "fail",
                     "Settings opened, Send feedback row on screen"
                     if fb else
@@ -1816,7 +2154,8 @@ class Driver:
                     "after 4 scrolls", shot, hier, t0)
         if not fb:
             # Only Back out of Settings itself; Back on Home exits the app.
-            if any(best_match(nodes, m, exact=True) for m in
+            if any(best_match(nodes, m, exact=True,
+                              package=self.package) for m in
                    ("Check for updates", "Sign out", "Background play")):
                 self.back()
             else:
@@ -1826,7 +2165,8 @@ class Driver:
         t1 = time.time()
         self.tap_node(fb, settle=2.0)
         nodes, found = self.wait_for(
-            lambda ns: [n for n in ns if n.desc == "Write your feedback"] or None,
+            lambda ns: [n for n in in_package(ns, self.package)
+                        if n.desc == "Write your feedback"] or None,
             timeout=20, label="feedback input")
         self.hide_keyboard()
         nodes, send = self.find_visible_scrolling("Send feedback",
@@ -1834,20 +2174,59 @@ class Driver:
         nodes, shot, hier = self.capture("feedback")
         send = visible_match(nodes, "Send feedback", self.screen_w,
                              self.screen_h, exact=True,
-                             clickable_only=True) or send
+                             clickable_only=True,
+                             package=self.package) or send
         ok = bool(found and send)
         self.record("feedback", "pass" if ok else "fail",
                     "feedback input + on-screen Send button present" if ok else
                     f"feedback screen incomplete (input={bool(found)}, "
                     f"send_on_screen={bool(send)})", shot, hier, t1)
         self.hide_keyboard()
-        nodes, _ = self.dump()
-        if any(n.desc == "Write your feedback" for n in nodes):
+        nodes, in_app = self.ensure_in_app("after feedback")
+        if in_app and any(n.desc == "Write your feedback"
+                          for n in in_package(nodes, self.package)):
             self.back(settle=1.0)  # feedback -> settings
-            nodes, _ = self.dump()
-        if any(best_match(nodes, m, exact=True) for m in
-               ("Check for updates", "Sign out", "Background play")):
+            nodes, in_app = self.ensure_in_app("back to settings")
+        if in_app and any(best_match(nodes, m, exact=True,
+                                     package=self.package) for m in
+                          ("Check for updates", "Sign out",
+                           "Background play")):
             self.back(settle=1.0)  # settings -> home
+
+    def final_state(self):
+        """End inside the app, on Home, or fail saying so. A live pid
+        with the launcher/Settings in front is NOT a pass (run6
+        recorded exactly that as PASS)."""
+        t0 = time.time()
+        nodes, in_app = self.ensure_in_app("final state")
+        if in_app:
+            self.tap_bottom_bar("Home")
+            self.swipe_up()
+            nodes, in_app = self.ensure_in_app("final state check")
+        if not (in_app and is_inside_app(nodes, package=self.package)):
+            # One more relaunch + Home attempt before failing.
+            nodes, in_app = self.ensure_in_app("final state retry")
+            if in_app:
+                self.tap_bottom_bar("Home")
+                nodes, in_app = self.ensure_in_app("final state recheck")
+        nodes, shot, hier = self.capture("final-home-scrolled")
+        in_app, foreign = foreground_state(
+            nodes, self.package, self.foreground_package())
+        inside = is_inside_app(nodes, package=self.package)
+        home = best_match(nodes, "Home", exact=True, prefer_bottom=True,
+                          package=self.package)
+        on_home = bool(home and (home.selected or home.checked))
+        ok = bool(in_app and inside and on_home and self.app_pid())
+        self.record("final state", "pass" if ok else "fail",
+                    f"inside {self.package} on Home at end of run "
+                    f"(relaunches: {self.relaunches})" if ok else
+                    f"not inside the app at end of run "
+                    f"(foreground {foreign or self.package!r}, "
+                    f"bottom bar {'shown' if inside else 'missing'}, "
+                    f"Home {'selected' if on_home else 'not selected'}, "
+                    f"relaunches: {self.relaunches})",
+                    shot, hier, t0)
+        return ok
 
     def collect_logcat(self):
         t0 = time.time()
@@ -1921,20 +2300,13 @@ class Driver:
                     self.exercise_samples()
                     self.exercise_additions()
                     self.exercise_settings()
-                    # Final state + a scroll on Home for good measure.
-                    self.tap_bottom_bar("Home")
-                    self.swipe_up()
-                    nodes, shot, hier = self.capture("final-home-scrolled")
-                    self.record("final state", "pass"
-                                if self.app_pid() else "fail",
-                                "process alive at end of run"
-                                if self.app_pid() else "process died",
-                                shot, hier)
+                    self.final_state()
         except Exception as exc:  # never lose the artifacts to a driver bug
             import traceback
             traceback.print_exc()
             self.record("driver", "fail", f"driver exception: {exc!r}")
             try:
+                self.ensure_in_app("driver exception")
                 self.capture("driver-exception")
             except Exception:
                 pass
