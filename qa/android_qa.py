@@ -1252,6 +1252,29 @@ class Driver:
         _, ok = self.ensure_in_app("after Back")
         return ok
 
+    def _drag_cmd(self, y1_frac: float, y2_frac: float) -> str:
+        """One true slow drag as a shell command: DOWN, six MOVE
+        steps with real sleeps between them, a hold, then UP.
+        `input swipe ... 1000` does NOT do this on the emulator --
+        the motion events arrive compressed, release velocity is
+        huge, and Settings flung whole sections between scan dumps
+        at every duration tried (450/800/1000ms, runs 15-20).
+        Separate motionevent processes have real timestamps, and
+        the hold before UP makes release velocity ~zero: no fling,
+        the page moves exactly the finger distance."""
+        w = self.screen_w or 1080
+        h = self.screen_h or 2400
+        x = w // 2
+        y1, y2 = int(h * y1_frac), int(h * y2_frac)
+        parts = [f"input motionevent DOWN {x} {y1}"]
+        for i in range(1, 7):
+            y = y1 + (y2 - y1) * i // 6
+            parts.append("sleep 0.07")
+            parts.append(f"input motionevent MOVE {x} {y}")
+        parts.append("sleep 0.25")
+        parts.append(f"input motionevent UP {x} {y2}")
+        return "; ".join(parts)
+
     def swipe_up_many(self, count: int, settle: float = 0.25) -> bool:
         """Blind scroll jump: `count` swipes in ONE adb shell call
         with one settle at the end, instead of an adb round trip +
@@ -1264,12 +1287,9 @@ class Driver:
             if not ok:
                 print("swipe refused: app not in foreground")
                 return False
-        w = self.screen_w or 1080
-        h = self.screen_h or 2400
-        one = (f"input swipe {w // 2} {int(h * 0.72)} "
-               f"{w // 2} {int(h * 0.60)} 1000")
+        one = self._drag_cmd(0.72, 0.42)
         self._dirty = True
-        self.shell("; ".join([one] * count), timeout=30)
+        self.shell("; ".join([one] * count), timeout=60)
         self._sleep(settle)
         return True
 
@@ -1285,12 +1305,9 @@ class Driver:
             if not ok:
                 print("swipe refused: app not in foreground")
                 return False
-        w = self.screen_w or 1080
-        h = self.screen_h or 2400
-        one = (f"input swipe {w // 2} {int(h * 0.60)} "
-               f"{w // 2} {int(h * 0.72)} 1000")
+        one = self._drag_cmd(0.42, 0.72)
         self._dirty = True
-        self.shell("; ".join([one] * count), timeout=30)
+        self.shell("; ".join([one] * count), timeout=60)
         self._sleep(settle)
         return True
 
@@ -1300,21 +1317,11 @@ class Driver:
             if not ok:
                 print("swipe refused: app not in foreground")
                 return False
-        w = self.screen_w or 1080
-        h = self.screen_h or 2400
         self._dirty = True
-        # Slow drag: 12% of the screen over 1000ms. A 450ms swipe is
-        # a fling -- momentum carried Settings several screens past
-        # the finger distance and jumped whole sections between
-        # scan dumps (runs 15/17/19: every toggle row + Premium/
-        # Family/Smart/Equalizer missing from a "complete" scan,
-        # while the Music-for-you rows were seen). 800ms is a drag,
-        # not a fling, so one step moves ~12% with heavy overlap;
-        # even 30%/800ms still flung whole Settings sections.
-        # Blind jumps (swipe_up_many) use the identical gesture so
-        # recorded scan depths stay in the same units.
-        self.shell("input", "swipe", str(w // 2), str(int(h * 0.72)),
-                   str(w // 2), str(int(h * 0.60)), "1000", timeout=15)
+        # True slow drag (see _drag_cmd): 30% of the screen, no
+        # fling. Blind jumps use the identical gesture so recorded
+        # scan depths stay in the same units.
+        self.shell(self._drag_cmd(0.72, 0.42), timeout=30)
         self._sleep(settle)
         return True
 
@@ -2442,6 +2449,18 @@ class Driver:
                 if has_player_overlay(nodes, package=self.package):
                     return nodes, None, taps, False, last_tap_at
                 # Only a leftover mini: fall through and tap the row.
+            if taps:
+                # Never retap blind: the first tap may have opened
+                # the player while the dump missed it, and a second
+                # tap at row coordinates lands on the player art
+                # and pauses the start (run20: buffering 0s, skips
+                # 0, title stuck -- playWhenReady was turned off).
+                fresh, _ = self.dump()
+                if has_player_overlay(fresh, package=self.package) \
+                        or mini_title(fresh, self.screen_h,
+                                      package=self.package):
+                    return fresh, last_tap_at, taps, False, last_tap_at
+                nodes = fresh
             nodes, row = self.ensure_song_row_visible(desc, nodes)
             if row is None:
                 if taps and opened(nodes):
@@ -2656,10 +2675,14 @@ class Driver:
             print(f"samples tap {attempt + 1} on {target.desc!r} "
                   f"at {(x, y)} bounds={target.bounds}")
             self.tap(x, y, settle=0.4)
+            sample_title = card.desc[len("Sample video: "):]
             nodes, opened = self.wait_for(
                 lambda ns: (has_player_overlay(ns, package=self.package)
-                            or mini_title(ns, self.screen_h,
-                                          package=self.package)) or None,
+                            and sample_title.split(" by ")[0]
+                            in player_title(ns, package=self.package))
+                or (mini_title(ns, self.screen_h,
+                               package=self.package) == sample_title)
+                or None,
                 timeout=5, label="player/mini after samples tap")
             if opened or self.crash_dialog(nodes):
                 break

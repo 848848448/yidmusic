@@ -1167,16 +1167,21 @@ class TestScanAndSwipeRegression(unittest.TestCase):
     between scan dumps, and the scan recorded desc-or-text only."""
 
     def test_swipe_up_is_gentle_and_matches_blind_jump(self):
+        # True slow drag via motionevent steps + hold before UP:
+        # `input swipe` flung Settings sections at every duration.
         d = make_driver()
         cmds = []
         d.shell = lambda *a, **kw: cmds.append(a) or (0, "")
         d._sleep = lambda *_: None
         self.assertTrue(qa.Driver.swipe_up(d, settle=0))
-        self.assertEqual(cmds[-1], ("input", "swipe", "540", "1728",
-                                    "540", "1440", "1000"))
+        cmd = cmds[-1][0]
+        self.assertIn("input motionevent DOWN 540 1728", cmd)
+        self.assertIn("input motionevent UP 540 1008", cmd)
+        self.assertIn("sleep 0.25; input motionevent UP", cmd)
         cmds.clear()
         self.assertTrue(qa.Driver.swipe_up_many(d, 2, settle=0))
-        self.assertIn("input swipe 540 1728 540 1440 1000", cmds[-1][0])
+        self.assertEqual(cmds[-1][0].count("motionevent DOWN"), 2)
+        self.assertIn("input motionevent UP 540 1008", cmds[-1][0])
 
     def test_scan_records_text_even_when_desc_differs(self):
         d = make_driver()

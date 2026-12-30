@@ -352,7 +352,7 @@ class MainActivity : ComponentActivity() {
             Player.STATE_ENDED -> "ended"
             else -> "idle"
         }
-        return "Playback state: $st buffered ${c.bufferedPosition / 1000}s skips $consecutiveSkips queue $queueIndex/${queue.size} items ${c.mediaItemCount}"
+        return "Playback state: $st buffered ${c.bufferedPosition / 1000}s skips $consecutiveSkips queue $queueIndex/${queue.size} items ${c.mediaItemCount} pwr ${c.playWhenReady}"
     }
     private fun attachPlayerListener(player: Player) {
         player.addListener(object : Player.Listener {
@@ -2189,7 +2189,13 @@ class MainActivity : ComponentActivity() {
                                 .withEndAction { art.translationX = 0f; art.alpha = 1f }.start()
                             seekPrevSong() }
                         abs(dx) < dp(12) && abs(dy) < dp(12) -> {
-                            val wasPlaying = controller?.isPlaying == true
+                            // A tap while the song is still buffering
+                            // must not pause the start (an accidental
+                            // second tap on the row behind the player
+                            // landed here and froze QA at 0:00).
+                            if (controller?.playbackState == Player.STATE_BUFFERING &&
+                                controller?.playWhenReady == true) return@setOnTouchListener true
+                            val wasPlaying = wantsPlay()
                             if (wasPlaying) controller?.pause() else { controller?.volume = 1f; controller?.play() }
                             flashIcon.set(if (wasPlaying) Icon.PAUSE else Icon.PLAY, Color.WHITE)
                             flash.alpha = 1f; flash.scaleX = 0.85f; flash.scaleY = 0.85f
