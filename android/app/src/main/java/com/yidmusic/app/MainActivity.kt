@@ -376,7 +376,8 @@ class MainActivity : ComponentActivity() {
         val wrap = FrameLayout(this)
         wrap.layoutParams = LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(10) }
         val e = EditText(this).apply {
-            this.hint = hint; setHintTextColor(DS.FAINT); setTextColor(Color.WHITE); textSize = 15f
+            this.hint = hint; contentDescription = hint
+            setHintTextColor(DS.FAINT); setTextColor(Color.WHITE); textSize = 15f
             typeface = Typeface.create("sans-serif", Typeface.NORMAL)
             background = GradientDrawable().apply {
                 setColor(CARD); cornerRadius = dp(12).toFloat()
@@ -1925,6 +1926,9 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun checkUpdates(manual: Boolean) {
+        // Debug/QA builds must not pop the update dialog over the UI under
+        // test; a manual check from Settings still works in every build.
+        if (!manual && BuildConfig.DEBUG) return
         exec.execute {
             try {
                 val url = "https://github.com/848848448/yidmusic/releases/latest/download/version.json"

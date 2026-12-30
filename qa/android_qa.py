@@ -56,6 +56,9 @@ CHIP_CANDIDATES = [
 ]
 CRASH_DIALOG_TEXTS = ["keeps stopping", "isn't responding", "isnt responding",
                       "has stopped", "close app"]
+# Tried in order when no catalog-derived query is available / works.
+SEARCH_FALLBACK_QUERIES = ["Avraham", "Fried", "Shwekey", "Mordechai",
+                           "Levine", "Weber"]
 
 
 # --------------------------------------------------------------------------
@@ -250,12 +253,46 @@ def pick_field(nodes, kind: str):
     return fields[0] if len(fields) >= 3 else None
 
 
-def chip_candidates(nodes, screen_h: int, limit: int = 3) -> list[Node]:
-    """Clickable chip-like labels in the upper part of the screen."""
+def node_on_screen(node, screen_w: int = 0, screen_h: int = 0,
+                   max_y_frac: float = 0.85) -> bool:
+    """True when the node's centre is inside the screen and above
+    max_y_frac of the height -- i.e. a tap there can actually land on it
+    (not clipped by an edge, the mini player or the bottom bar)."""
+    if node is None or node.center is None:
+        return False
+    x, y = node.center
+    if x < 0 or y < 0:
+        return False
+    if screen_w and x > screen_w:
+        return False
+    if screen_h and y >= screen_h * max_y_frac:
+        return False
+    return True
+
+
+def visible_match(nodes, needle, screen_w: int = 0, screen_h: int = 0,
+                  exact: bool = True, clickable_only: bool = True,
+                  prefer_top: bool = False, max_y_frac: float = 0.85):
+    """best_match restricted to nodes whose centre is on screen."""
+    pool = [n for n in nodes
+            if node_on_screen(n, screen_w, screen_h, max_y_frac)]
+    return best_match(pool, needle, exact=exact, prefer_top=prefer_top,
+                      clickable_only=clickable_only)
+
+
+def chip_candidates(nodes, screen_h: int, limit: int = 3,
+                    screen_w: int = 0) -> list[Node]:
+    """Clickable chip-like labels in the upper part of the screen.
+
+    Only on-screen centres count (a chip scrolled half off the side of
+    the horizontal row must not be tapped), and unselected chips come
+    first: tapping the already-selected chip is a no-op in the app, so
+    it proves nothing.
+    """
     out, seen = [], set()
     for label in CHIP_CANDIDATES:
-        n = best_match(nodes, label, exact=True, prefer_top=True,
-                       clickable_only=True)
+        n = visible_match(nodes, label, screen_w, screen_h, exact=True,
+                          clickable_only=True, prefer_top=True)
         if n is None or n.center is None:
             continue
         if screen_h and n.center[1] > screen_h * 0.45:
@@ -264,9 +301,169 @@ def chip_candidates(nodes, screen_h: int, limit: int = 3) -> list[Node]:
             continue
         seen.add(n.label.lower())
         out.append(n)
-        if len(out) >= limit:
-            break
-    return out
+    out.sort(key=lambda n: (1 if (n.selected or n.checked) else 0,
+                            n.center[1], n.center[0]))
+    return out[:limit]
+
+
+def chip_verified(nodes, label: str, screen_h: int = 0) -> bool:
+    """A chip tap took effect: the chip now exposes selected state, or a
+    page header with the chip's label appeared near the top (chips that
+    navigate, e.g. Albums/Weddings/Artists, leave the chip row behind)."""
+    for n in find_nodes(nodes, label, exact=True):
+        if n.center is None:
+            continue
+        if screen_h and n.center[1] > screen_h * 0.45:
+            continue
+        if n.selected or n.checked:
+            return True
+        if not n.clickable and (not screen_h
+                                or n.center[1] < screen_h * 0.20):
+            return True  # non-clickable title/header, not the chip itself
+    return False
+
+
+def is_inside_app(nodes) -> bool:
+    """Bottom bar present (Home + Library): we are past the sign-in gate."""
+    return bool(best_match(nodes, "Home", exact=True, prefer_bottom=True)
+                and best_match(nodes, "Library", exact=True,
+                               prefer_bottom=True))
+
+
+def is_signin_gate(nodes) -> bool:
+    if is_inside_app(nodes):
+        return False
+    markers = ["Sign in", "Create account", "Continue with Google",
+               "Email", "Password"]
+    return any(best_match(nodes, m) for m in markers) and \
+        bool(edit_texts(nodes))
+
+
+def gate_or_inside(nodes):
+    """'inside' | 'gate' | None (splash / loading / something else)."""
+    if is_inside_app(nodes):
+        return "inside"
+    if is_signin_gate(nodes):
+        return "gate"
+    return None
+
+
+def notification_dialog_button(nodes):
+    """The button to dismiss the POST_NOTIFICATIONS permission dialog,
+    or None. Requires permission-dialog context so a stray 'Allow'
+    elsewhere is never tapped; prefers Allow (notifications on)."""
+    allow = dont = None
+    context = False
+    for n in nodes:
+        low = n.label.lower()
+        if "notification" in low or "allow yidmusic" in low \
+                or "permissioncontroller" in (n.package or ""):
+            context = True
+        if n.clickable and n.center:
+            if low == "allow":
+                allow = n
+            elif low in ("don't allow", "don’t allow", "dont allow"):
+                dont = n
+    if dont is not None:
+        context = True  # that button only exists on the permission dialog
+    if not context:
+        return None
+    return allow or dont
+
+
+def update_dialog_later(nodes):
+    """The 'Later' button of the update-available dialog, or None.
+    Requires the dialog's own text so other 'Later' labels are safe."""
+    context = any("update available" in n.label.lower()
+                  or n.label.strip().lower() == "update now"
+                  for n in nodes)
+    if not context:
+        return None
+    return best_match(nodes, "Later", exact=True, clickable_only=True)
+
+
+_MASK_CHARS = set("•●·*◦")
+
+
+def password_field_length(node) -> int:
+    """How many characters a password field currently holds, from its
+    masked text. The hint ('Password', also the contentDescription)
+    counts as empty, never as typed characters."""
+    if node is None:
+        return 0
+    text = (node.text or "").strip()
+    if not text:
+        return 0
+    if text.lower() == "password" or text == (node.desc or "").strip():
+        return 0
+    if all(ch in _MASK_CHARS for ch in text):
+        return len(text)
+    return len(text)  # visible-password mode: real characters
+
+
+def has_player_overlay(nodes) -> bool:
+    return any(n.desc.startswith("Player: ") for n in nodes)
+
+
+def looks_like_launcher(nodes, package: str) -> bool:
+    """Hierarchy is a launcher/home screen, not our app."""
+    if any(n.package == package for n in nodes):
+        return False
+    return any("launcher" in (n.package or "").lower() for n in nodes)
+
+
+def search_query_from_catalog(payload) -> str:
+    """Pick a real artist token from a /api/songs?slim=1 payload (list of
+    song dicts, or a dict wrapping one). Most frequent artist wins so
+    the search is guaranteed hits; the token is its first plain word."""
+    songs = payload
+    if isinstance(payload, dict):
+        for key in ("songs", "items", "results"):
+            if isinstance(payload.get(key), list):
+                songs = payload[key]
+                break
+        else:
+            songs = []
+    if not isinstance(songs, list):
+        return ""
+    counts: dict[str, int] = {}
+    for s in songs:
+        if not isinstance(s, dict):
+            continue
+        names = s.get("artists") if isinstance(s.get("artists"), list) \
+            else [s.get("artist")]
+        for name in names or []:
+            name = str(name or "").strip()
+            if name and name.lower() not in ("yidmusic", "unknown artist",
+                                             "null", "undefined"):
+                counts[name] = counts.get(name, 0) + 1
+    for artist, _ in sorted(counts.items(), key=lambda kv: -kv[1]):
+        for token in re.split(r"[^A-Za-z]+", artist):
+            if len(token) >= 3:
+                return token
+    return ""
+
+
+def search_results(nodes, query: str, screen_w: int = 0,
+                   screen_h: int = 0):
+    """(song rows, hit labels) for a search query. The query typed in
+    the field itself and the 'No results for ...' empty state both
+    contain the query text and must not count as hits."""
+    rows = song_candidates(nodes, screen_w, screen_h)
+    q = (query or "").lower()
+    hits = []
+    for n in nodes:
+        label = n.label
+        if not label or q not in label.lower():
+            continue
+        if "edittext" in n.cls.lower() or n.password:
+            continue
+        if label.lower().startswith("no results"):
+            continue
+        if label.strip().lower() == q:
+            continue  # the field/echo of the query, not a result
+        hits.append(label)
+    return rows, hits
 
 
 def song_candidates(nodes, screen_w: int, screen_h: int) -> list[Node]:
@@ -532,6 +729,7 @@ class Driver:
         self.counter = 0
         self.screen_w = 0
         self.screen_h = 0
+        self.last_fill_detail = ""
         self.report = Report(package=package, base_url=base_url,
                              started=time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                                    time.gmtime()))
@@ -643,8 +841,18 @@ class Driver:
         return "mInputShown=true" in out
 
     def hide_keyboard(self):
-        if self.keyboard_shown():
-            self.back(settle=0.6)
+        if not self.keyboard_shown():
+            return
+        self.back(settle=0.6)
+        # Back with no keyboard actually up exits the app (or the process
+        # died under us): if we landed on the launcher, relaunch once so
+        # the rest of the run is not spent tapping the home screen.
+        nodes, _ = self.dump()
+        if self.app_pid() and not looks_like_launcher(nodes, self.package):
+            return
+        print("hide_keyboard: app gone/launcher after Back; relaunching once")
+        self._start_app()
+        self.wait_gate_or_inside(timeout=30)
 
     def type_text(self, text: str):
         self.shell("input", "text", escape_input_text(text), timeout=30)
@@ -732,8 +940,7 @@ class Driver:
         self.record("install APK", "pass", f"{apk} (data cleared)", t0=t0)
         return True
 
-    def launch(self, label="launch") -> bool:
-        t0 = time.time()
+    def _start_app(self):
         _, resolved = self.shell(
             "cmd", "package", "resolve-activity", "--brief",
             "-a", "android.intent.action.MAIN",
@@ -749,12 +956,65 @@ class Driver:
         else:
             self.shell("monkey", "-p", self.package, "-c",
                        "android.intent.category.LAUNCHER", "1", timeout=30)
-        nodes, found = self.wait_for(
-            lambda ns: any(n.package == self.package and n.label
-                           for n in ns) or self.app_pid(),
-            timeout=45, label="app first frame")
-        time.sleep(2)
+
+    def dismiss_notification_dialog(self, nodes=None) -> bool:
+        """Tap Allow/Don't allow on the notification permission dialog
+        if it is showing. Returns True when a dialog was dismissed."""
+        if nodes is None:
+            nodes, _ = self.dump()
+        btn = notification_dialog_button(nodes)
+        if btn is None:
+            return False
+        print(f"dismissing notification permission dialog via {btn.label!r}")
+        self.tap_node(btn, settle=1.0)
+        return True
+
+    def dismiss_update_dialog(self, nodes=None) -> bool:
+        """Tap 'Later' on the update-available dialog if it is showing."""
+        if nodes is None:
+            nodes, _ = self.dump()
+        btn = update_dialog_later(nodes)
+        if btn is None:
+            return False
+        print("dismissing update dialog via 'Later'")
+        self.tap_node(btn, settle=1.0)
+        return True
+
+    def dismiss_dialogs(self, nodes) -> bool:
+        return self.dismiss_notification_dialog(nodes) or \
+            self.dismiss_update_dialog(nodes)
+
+    def wait_gate_or_inside(self, timeout=45):
+        """Poll until the sign-in gate OR the bottom bar (Home+Library)
+        is on screen, dismissing the notification permission dialog on
+        the way. A live pid alone proves nothing -- the splash, a
+        permission dialog and a hung first frame all have one.
+        Returns (nodes, 'gate'|'inside'|None)."""
+        deadline = time.time() + timeout
+        nodes = []
+        while time.time() < deadline:
+            nodes, _ = self.dump()
+            if self.crash_dialog(nodes):
+                return nodes, None
+            if self.dismiss_notification_dialog(nodes):
+                continue
+            state = gate_or_inside(nodes)
+            if state:
+                return nodes, state
+            time.sleep(1.5)
+        print(f"wait_gate_or_inside timed out ({timeout}s)")
+        return nodes, None
+
+    def launch(self, label="launch") -> bool:
+        t0 = time.time()
+        self._start_app()
+        nodes, state = self.wait_gate_or_inside(timeout=45)
         nodes, shot, hier = self.capture(label)
+        # A permission dialog can land between the wait and the capture.
+        if self.dismiss_notification_dialog(nodes):
+            nodes, state = self.wait_gate_or_inside(timeout=20)
+            nodes, shot, hier = self.capture(label)
+            state = state or gate_or_inside(nodes)
         dialog = self.crash_dialog(nodes)
         if dialog:
             self.record("launch app", "fail",
@@ -764,53 +1024,79 @@ class Driver:
             self.record("launch app", "fail",
                         "process not running after launch", shot, hier, t0)
             return False
+        if not state:
+            self.record("launch app", "fail",
+                        "neither sign-in gate nor bottom bar (Home+Library) "
+                        "appeared within 45s of launch (pid alone is not "
+                        "proof); see screenshot/hierarchy",
+                        shot, hier, t0)
+            return False
         self.record("launch app", "pass",
-                    f"pid {self.app_pid()}, foreground "
-                    f"{self.foreground_package() or 'unknown'}",
+                    f"pid {self.app_pid()}, reached "
+                    f"{'sign-in gate' if state == 'gate' else 'bottom bar'}",
                     shot, hier, t0)
         return True
 
     def on_signin_gate(self, nodes) -> bool:
-        if best_match(nodes, "Home", exact=True, prefer_bottom=True) and \
-                best_match(nodes, "Library", exact=True, prefer_bottom=True):
-            return False  # already inside the app
-        markers = ["Sign in", "Create account", "Continue with Google",
-                   "Email", "Password"]
-        return any(best_match(nodes, m) for m in markers) and \
-            bool(edit_texts(nodes))
+        return is_signin_gate(nodes)
 
     def fill_field(self, nodes, kind: str, value: str) -> bool:
-        field_node = pick_field(nodes, kind)
-        if not field_node:
-            return False
-        self.tap_node(field_node, settle=0.8)
-        self.clear_field()
-        self.type_text(value)
-        # Verify email landed (password is masked, so length only).
-        nodes2, _ = self.dump()
-        again = pick_field(nodes2, kind)
-        if again and kind == "email" and value.lower() not in \
-                (again.text or "").lower():
-            print("email field did not take the text; retrying once")
-            self.tap_node(again, settle=0.8)
+        """Tap, clear, type, then verify what actually landed. Email is
+        checked by content; password by masked length >= len(value)
+        (a short mask means keystrokes were dropped -- submitting then
+        only produces a misleading 'wrong password'). One retry, then
+        fail fast with the observed length in last_fill_detail."""
+        self.last_fill_detail = ""
+        for attempt in (1, 2):
+            field_node = pick_field(nodes, kind)
+            if not field_node:
+                self.last_fill_detail = f"{kind} field not found in hierarchy"
+                return False
+            self.tap_node(field_node, settle=0.8)
             self.clear_field()
             self.type_text(value)
-            nodes3, _ = self.dump()
-            again = pick_field(nodes3, kind)
-            return bool(again and value.lower()
-                        in (again.text or "").lower())
-        return True
+            nodes, _ = self.dump()
+            again = pick_field(nodes, kind)
+            if kind == "password":
+                got = password_field_length(again)
+                if got >= len(value):
+                    return True
+                self.last_fill_detail = (
+                    f"password field holds {got} masked character(s), "
+                    f"expected {len(value)}")
+            elif again and value.lower() in (again.text or "").lower():
+                return True
+            else:
+                self.last_fill_detail = (
+                    f"{kind} field text {((again.text if again else '') or '')!r} "
+                    f"does not contain the typed value")
+            if attempt == 1:
+                print(f"fill_field {kind}: {self.last_fill_detail}; "
+                      f"retrying once")
+        return False
 
     def sign_in(self) -> bool:
         t0 = time.time()
-        nodes, _ = self.dump()
-        if not self.on_signin_gate(nodes):
+        # The gate can take a while (splash + /api/auth/me, permission
+        # dialog first): wait up to 45s for gate-or-inside before
+        # judging. Only a bottom bar without sign-in is a gate failure;
+        # neither appearing is a launch/loading failure, not proof the
+        # gate is missing -- and the run cannot continue past it.
+        nodes, state = self.wait_gate_or_inside(timeout=45)
+        if state == "inside":
             nodes, shot, hier = self.capture("already-signed-in")
             self.record("sign-in gate", "fail",
                         "no sign-in gate seen after data clear; app opened "
                         "straight inside (entry without sign-in)",
                         shot, hier, t0)
             return True
+        if state != "gate":
+            nodes, shot, hier = self.capture("signin-neither")
+            self.record("sign-in gate", "fail",
+                        "neither sign-in gate nor bottom bar appeared "
+                        "within 45s; cannot sign in (see "
+                        "screenshot/hierarchy)", shot, hier, t0)
+            return False
         nodes, shot, hier = self.capture("signin-gate")
         google = best_match(nodes, "Continue with Google") or \
             best_match(nodes, "Google")
@@ -838,6 +1124,7 @@ class Driver:
         if not self.fill_field(nodes, "email", self.email):
             nodes, shot, hier = self.capture("signin-email-failed")
             self.record("sign in with QA account", "fail",
+                        self.last_fill_detail or
                         "email field not found or did not accept text",
                         shot, hier, t0)
             return False
@@ -845,6 +1132,9 @@ class Driver:
         if not self.fill_field(nodes, "password", self.password):
             nodes, shot, hier = self.capture("signin-password-failed")
             self.record("sign in with QA account", "fail",
+                        (self.last_fill_detail + " after one retry; "
+                         "not submitting a short password")
+                        if self.last_fill_detail else
                         "password field not found", shot, hier, t0)
             return False
         nodes, shot, hier = self.capture("signin-filled")
@@ -870,13 +1160,7 @@ class Driver:
             return False
         self.tap_node(submit, settle=2.0)
 
-        def inside(ns):
-            return bool(
-                best_match(ns, "Home", exact=True, prefer_bottom=True)
-                and best_match(ns, "Library", exact=True,
-                               prefer_bottom=True))
-
-        nodes, ok = self.wait_for(inside, timeout=60,
+        nodes, ok = self.wait_for(is_inside_app, timeout=60,
                                   label="bottom bar after sign-in")
         nodes, shot, hier = self.capture("after-signin")
         if not ok:
@@ -897,11 +1181,24 @@ class Driver:
         self.record("sign in with QA account", "pass",
                     "bottom bar visible after email/password sign-in",
                     shot, hier, t0)
+        # The auto update check fires once the catalog loads and its
+        # dialog would block every later tap: poll briefly and dismiss
+        # via 'Later' if it shows (debug builds no longer auto-check,
+        # but a release APK under QA still can). tap_bottom_bar also
+        # dismisses it if it lands later than this window.
+        deadline = time.time() + 8
+        while time.time() < deadline:
+            nodes, _ = self.dump()
+            if self.dismiss_dialogs(nodes):
+                break
+            time.sleep(2)
         return True
 
     def tap_bottom_bar(self, label: str) -> bool:
         t0 = time.time()
         nodes, _ = self.dump()
+        if self.dismiss_dialogs(nodes):
+            nodes, _ = self.dump()
         node = best_match(nodes, label, exact=True, prefer_bottom=True)
         if node is None or (self.screen_h and node.center
                             and node.center[1] < self.screen_h * 0.7):
@@ -972,22 +1269,34 @@ class Driver:
         self.tap_bottom_bar("Home")
         self.wait_catalog(timeout=60)
         nodes, _ = self.dump()
-        chips = chip_candidates(nodes, self.screen_h, limit=3)
+        chips = chip_candidates(nodes, self.screen_h, limit=3,
+                                screen_w=self.screen_w)
         if not chips:
             nodes, shot, hier = self.capture("chips-none")
             self.record("chips", "fail",
-                        "no chip label found near the top of Home",
+                        "no on-screen chip label found near the top of Home",
                         shot, hier, t0)
             return
-        tapped = []
+        tapped, verified, unverified = [], [], []
         for chip in chips:
             nodes, _ = self.dump()
-            node = best_match(nodes, chip.label, exact=True, prefer_top=True,
-                              clickable_only=True)
+            # Visibility-aware: only tap a chip whose centre is on
+            # screen (not clipped by the horizontal row's edge).
+            node = visible_match(nodes, chip.label, self.screen_w,
+                                 self.screen_h, exact=True,
+                                 clickable_only=True, prefer_top=True)
             if not node:
+                unverified.append(f"{chip.label} (not on screen)")
                 continue
             self.tap_node(node, settle=2.0)
             tapped.append(chip.label)
+            # Verify the tap took effect: selected state flips, or the
+            # navigated page's header carries the chip label.
+            nodes, found = self.wait_for(
+                lambda ns, lbl=chip.label:
+                    chip_verified(ns, lbl, self.screen_h) or None,
+                timeout=10, label=f"chip {chip.label} selected/header")
+            (verified if found else unverified).append(chip.label)
             nodes, shot, hier = self.capture(
                 "chip-" + re.sub(r"[^a-z0-9]+", "-",
                                  chip.label.lower()).strip("-"))
@@ -1002,15 +1311,58 @@ class Driver:
             else:
                 self.tap_bottom_bar("Home")
                 self.wait_catalog(timeout=30)
-        self.record("chips", "pass" if tapped else "fail",
-                    f"tapped: {', '.join(tapped) or 'none'}", t0=t0)
+        ok = bool(tapped) and not unverified
+        self.record("chips", "pass" if ok else "fail",
+                    f"tapped: {', '.join(tapped) or 'none'}; "
+                    f"verified selected/header: {', '.join(verified) or 'none'}"
+                    + (f"; unverified: {', '.join(unverified)}"
+                       if unverified else ""), t0=t0)
+
+    def derive_search_queries(self) -> list[str]:
+        """Search queries that are guaranteed to hit: first a real
+        artist token from the authenticated catalog
+        (GET /api/songs?slim=1 with the QA credentials), then the
+        configured query, then known fallbacks. Hard-fail only when
+        every one of them comes back empty."""
+        queries = []
+        if self.email and self.password:
+            try:
+                import http.cookiejar
+                jar = http.cookiejar.CookieJar()
+                opener = urllib.request.build_opener(
+                    urllib.request.HTTPCookieProcessor(jar))
+                base = self.base_url.rstrip("/")
+                req = urllib.request.Request(
+                    f"{base}/api/auth/signin",
+                    data=json.dumps({"email": self.email,
+                                     "password": self.password}).encode(),
+                    headers={"content-type": "application/json",
+                             "user-agent": "yidmusic-android-qa"},
+                    method="POST")
+                with opener.open(req, timeout=30) as resp:
+                    resp.read()
+                with opener.open(f"{base}/api/songs?slim=1",
+                                 timeout=60) as resp:
+                    payload = json.loads(
+                        resp.read().decode("utf-8", "replace"))
+                token = search_query_from_catalog(payload)
+                if token:
+                    queries.append(token)
+                    print(f"search query derived from catalog: {token!r}")
+            except Exception as exc:
+                print(f"catalog-derived search query unavailable: {exc!r}")
+        for q in [self.search_query] + SEARCH_FALLBACK_QUERIES:
+            if q and q not in queries:
+                queries.append(q)
+        return queries
 
     def exercise_search(self):
         t0 = time.time()
         self.tap_bottom_bar("Home")
         nodes, _ = self.dump()
-        node = best_match(nodes, "Search", exact=True, clickable_only=True,
-                          prefer_top=True)
+        node = visible_match(nodes, "Search", self.screen_w, self.screen_h,
+                             exact=True, clickable_only=True,
+                             prefer_top=True)
         if node is None:
             nodes, shot, hier = self.capture("search-missing")
             self.record("search", "fail",
@@ -1026,22 +1378,65 @@ class Driver:
                         shot, hier, t0)
             self.back()
             return
-        self.tap_node(fields[0], settle=0.8)
-        self.type_text(self.search_query)
-        self.shell("input", "keyevent", "66", timeout=15)  # ENTER
-        time.sleep(3)
+        tried = []
+        for query in self.derive_search_queries():
+            tried.append(query)
+            nodes, _ = self.dump()
+            fields = edit_texts(nodes)
+            if not fields:
+                break
+            self.tap_node(fields[0], settle=0.8)
+            self.clear_field()
+            self.type_text(query)
+            self.shell("input", "keyevent", "66", timeout=15)  # ENTER
+            nodes, found = self.wait_for(
+                lambda ns, q=query: (lambda r: r[0] or r[1] or None)(
+                    search_results(ns, q, self.screen_w, self.screen_h)),
+                timeout=12, label=f"search results for {query!r}")
+            rows, hits = search_results(nodes, query, self.screen_w,
+                                        self.screen_h)
+            if rows or hits:
+                nodes, shot, hier = self.capture("search-results")
+                self.record("search", "pass",
+                            f"query {query!r} (tried: {', '.join(tried)}); "
+                            f"{len(rows)} song row(s), {len(hits)} hit "
+                            f"label(s)", shot, hier, t0)
+                self.hide_keyboard()
+                self.back()
+                return
+            print(f"search {query!r}: no results, trying next query")
         nodes, shot, hier = self.capture("search-results")
-        rows = song_candidates(nodes, self.screen_w, self.screen_h)
-        hits = [n.label for n in nodes if n.label
-                and self.search_query.lower() in n.label.lower()]
-        self.record("search", "pass" if rows or hits else "fail",
-                    f"query {self.search_query!r}; {len(rows)} song row(s), "
-                    f"{len(hits)} label(s) contain it",
+        self.record("search", "fail",
+                    f"no results for any query tried: {', '.join(tried)}",
                     shot, hier, t0)
         self.hide_keyboard()
         self.back()
 
+    def close_player_overlay(self):
+        """Leave the full-screen player (pause first) so a failed song
+        step cannot strand the run on the overlay and poison Samples."""
+        try:
+            nodes, _ = self.dump()
+            if not has_player_overlay(nodes):
+                return
+            pause = best_match(nodes, "Pause", exact=True,
+                               clickable_only=True)
+            if pause:
+                self.tap_node(pause, settle=0.8)
+            self.back(settle=1.2)
+            nodes, _ = self.dump()
+            if has_player_overlay(nodes):
+                self.back(settle=1.2)
+        except Exception as exc:
+            print(f"close_player_overlay failed: {exc!r}")
+
     def exercise_song(self):
+        try:
+            self._exercise_song_inner()
+        finally:
+            self.close_player_overlay()
+
+    def _exercise_song_inner(self):
         t0 = time.time()
         self.tap_bottom_bar("Home")
         nodes, ok = self.wait_catalog(timeout=90)
@@ -1162,60 +1557,90 @@ class Driver:
                 self.tap_node(pause, settle=1.0)
         self.back(settle=1.5)
 
+    def find_visible_scrolling(self, label, max_swipes=4):
+        """Find a visibility-aware match, swiping up and re-dumping up
+        to max_swipes times. A row that exists in the hierarchy below
+        the fold (centre off screen / under the bottom bar) is not
+        tappable until scrolled into view. Returns (nodes, node|None)."""
+        nodes = []
+        for attempt in range(max_swipes + 1):
+            nodes, _ = self.dump()
+            if self.dismiss_dialogs(nodes):
+                nodes, _ = self.dump()
+            node = visible_match(nodes, label, self.screen_w,
+                                 self.screen_h, exact=True,
+                                 clickable_only=True)
+            if node is not None:
+                return nodes, node
+            if attempt < max_swipes:
+                self.swipe_up()
+        return nodes, None
+
     def exercise_settings(self):
         t0 = time.time()
         self.tap_bottom_bar("Home")
         nodes, _ = self.dump()
-        node = best_match(nodes, "Settings", exact=True, clickable_only=True,
-                          prefer_top=True)
+        node = visible_match(nodes, "Settings", self.screen_w,
+                             self.screen_h, exact=True,
+                             clickable_only=True, prefer_top=True)
         if node is None:
             nodes, shot, hier = self.capture("settings-missing")
             self.record("settings", "fail",
-                        "no labelled Settings/profile entry on Home",
-                        shot, hier, t0)
+                        "no on-screen labelled Settings/profile entry "
+                        "on Home", shot, hier, t0)
             return
         self.tap_node(node, settle=2.0)
-        nodes, found = self.wait_for(
-            lambda ns: best_match(ns, "Send feedback", exact=True,
-                                  clickable_only=True),
-            timeout=20, label="settings feedback row")
+        nodes, fb = self.find_visible_scrolling("Send feedback",
+                                                max_swipes=4)
         nodes, shot, hier = self.capture("settings")
         if self.crash_dialog(nodes) or not self.app_pid():
             self.record("settings", "fail", "crash in settings",
                         shot, hier, t0)
             return
-        if not found:
-            self.swipe_up()
-            nodes, found = self.wait_for(
-                lambda ns: best_match(ns, "Send feedback", exact=True,
-                                      clickable_only=True),
-                timeout=10, label="settings feedback row after scroll")
-            nodes, shot, hier = self.capture("settings-scrolled")
-        self.record("settings", "pass" if found else "fail",
-                    "Settings opened, Send feedback row present" if found else
-                    "Settings opened but no Send feedback row",
-                    shot, hier, t0)
-        if not found:
-            self.back()
+        # The capture re-dump may have moved nothing, but re-resolve the
+        # row visibility-aware before tapping it.
+        fb = visible_match(nodes, "Send feedback", self.screen_w,
+                           self.screen_h, exact=True, clickable_only=True) \
+            or fb
+        self.record("settings", "pass" if fb else "fail",
+                    "Settings opened, Send feedback row on screen"
+                    if fb else
+                    "Settings opened but no on-screen Send feedback row "
+                    "after 4 scrolls", shot, hier, t0)
+        if not fb:
+            # Only Back out of Settings itself; Back on Home exits the app.
+            if any(best_match(nodes, m, exact=True) for m in
+                   ("Check for updates", "Sign out", "Background play")):
+                self.back()
+            else:
+                self.tap_bottom_bar("Home")
             return
         # Feedback screen.
         t1 = time.time()
-        nodes, _ = self.dump()
-        fb = best_match(nodes, "Send feedback", exact=True, clickable_only=True)
         self.tap_node(fb, settle=2.0)
         nodes, found = self.wait_for(
             lambda ns: [n for n in ns if n.desc == "Write your feedback"] or None,
             timeout=20, label="feedback input")
+        self.hide_keyboard()
+        nodes, send = self.find_visible_scrolling("Send feedback",
+                                                  max_swipes=2)
         nodes, shot, hier = self.capture("feedback")
-        send = best_match(nodes, "Send feedback", exact=True, clickable_only=True)
+        send = visible_match(nodes, "Send feedback", self.screen_w,
+                             self.screen_h, exact=True,
+                             clickable_only=True) or send
         ok = bool(found and send)
         self.record("feedback", "pass" if ok else "fail",
-                    "feedback input + Send button present" if ok else
-                    f"feedback screen incomplete (input={bool(found)}, send={bool(send)})",
-                    shot, hier, t1)
+                    "feedback input + on-screen Send button present" if ok else
+                    f"feedback screen incomplete (input={bool(found)}, "
+                    f"send_on_screen={bool(send)})", shot, hier, t1)
         self.hide_keyboard()
-        self.back(settle=1.0)  # feedback -> settings
-        self.back(settle=1.0)  # settings -> home
+        nodes, _ = self.dump()
+        if any(n.desc == "Write your feedback" for n in nodes):
+            self.back(settle=1.0)  # feedback -> settings
+            nodes, _ = self.dump()
+        if any(best_match(nodes, m, exact=True) for m in
+               ("Check for updates", "Sign out", "Background play")):
+            self.back(settle=1.0)  # settings -> home
 
     def collect_logcat(self):
         t0 = time.time()

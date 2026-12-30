@@ -90,7 +90,8 @@ class TestHierarchy(unittest.TestCase):
         self.assertEqual(len(qa.edit_texts(self.nodes)), 2)
 
     def test_chips_and_song_rows(self):
-        chips = [c.label for c in qa.chip_candidates(self.nodes, 2400)]
+        chips = [c.label for c in qa.chip_candidates(self.nodes, 2400,
+                                                      screen_w=1080)]
         self.assertEqual(chips, ["All", "Weddings"])
         rows = qa.song_candidates(self.nodes, 1080, 2400)
         self.assertEqual([r.label for r in rows],
@@ -157,6 +158,152 @@ class TestTextHelpers(unittest.TestCase):
         pw = qa.random_password()
         self.assertEqual(len(pw), 20)
         self.assertTrue(pw.isalnum())  # safe for adb input text
+
+
+def node(**kw):
+    return qa.Node(**kw)
+
+
+class TestGateAndDialogs(unittest.TestCase):
+    def test_gate_or_inside(self):
+        gate = qa.parse_hierarchy(HIERARCHY)
+        # Fixture has both gate fields and a bottom bar: inside wins.
+        self.assertEqual(qa.gate_or_inside(gate), "inside")
+        gate_only = [n for n in gate if n.label not in ("Home", "Library",
+                                                        "Samples", "Explore")]
+        self.assertEqual(qa.gate_or_inside(gate_only), "gate")
+        splash = [node(text="YidMusic", bounds=(0, 0, 1080, 2400))]
+        self.assertIsNone(qa.gate_or_inside(splash))
+        self.assertIsNone(qa.gate_or_inside([]))
+
+    def test_notification_dialog_button(self):
+        xml = """<hierarchy>
+        <node text="Allow YidMusic to send you notifications?" class="android.widget.TextView"
+              package="com.android.permissioncontroller" bounds="[80,900][1000,1100]" />
+        <node text="Allow" class="android.widget.Button" clickable="true"
+              package="com.android.permissioncontroller" bounds="[80,1200][1000,1330]" />
+        <node text="Don't allow" class="android.widget.Button" clickable="true"
+              package="com.android.permissioncontroller" bounds="[80,1360][1000,1490]" />
+        </hierarchy>"""
+        btn = qa.notification_dialog_button(qa.parse_hierarchy(xml))
+        self.assertEqual(btn.label, "Allow")
+        # A stray Allow with no permission context is not tapped.
+        stray = [node(text="Allow", clickable=True, bounds=(0, 0, 200, 100))]
+        self.assertIsNone(qa.notification_dialog_button(stray))
+
+    def test_update_dialog_later(self):
+        xml = """<hierarchy>
+        <node text="Update available — 1.2" class="android.widget.TextView" bounds="[80,900][1000,1000]" />
+        <node text="Update now" class="android.widget.Button" clickable="true" bounds="[600,1200][1000,1330]" />
+        <node text="Later" class="android.widget.Button" clickable="true" bounds="[80,1200][500,1330]" />
+        </hierarchy>"""
+        self.assertEqual(
+            qa.update_dialog_later(qa.parse_hierarchy(xml)).label, "Later")
+        stray = [node(text="Later", clickable=True, bounds=(0, 0, 200, 100))]
+        self.assertIsNone(qa.update_dialog_later(stray))
+
+    def test_launcher_detection(self):
+        home = [node(text="YidMusic", package="com.google.android.apps.nexuslauncher",
+                     bounds=(0, 0, 200, 200))]
+        self.assertTrue(qa.looks_like_launcher(home, "com.yidmusic.app"))
+        ours = home + [node(text="Home", package="com.yidmusic.app",
+                            bounds=(0, 2200, 270, 2400))]
+        self.assertFalse(qa.looks_like_launcher(ours, "com.yidmusic.app"))
+
+
+class TestVisibilityAndChips(unittest.TestCase):
+    def test_node_on_screen(self):
+        self.assertTrue(qa.node_on_screen(
+            node(bounds=(80, 400, 1000, 520)), 1080, 2400))
+        # Centre under the bottom-bar zone / off the side: not tappable.
+        self.assertFalse(qa.node_on_screen(
+            node(bounds=(80, 2100, 1000, 2240)), 1080, 2400))
+        self.assertFalse(qa.node_on_screen(
+            node(bounds=(1000, 300, 1400, 380)), 1080, 2400))
+        self.assertFalse(qa.node_on_screen(node(), 1080, 2400))
+
+    def test_visible_match_skips_below_fold(self):
+        below = node(text="Send feedback", desc="Send feedback",
+                     clickable=True, bounds=(0, 2050, 1080, 2200))
+        above = node(text="Send feedback", desc="Send feedback",
+                     clickable=True, bounds=(0, 900, 1080, 1050))
+        self.assertIs(qa.visible_match([below, above], "Send feedback",
+                                       1080, 2400), above)
+        self.assertIsNone(qa.visible_match([below], "Send feedback",
+                                           1080, 2400))
+
+    def test_chips_filter_offscreen_and_prefer_unselected(self):
+        nodes = [
+            node(text="All", desc="All", clickable=True, selected=True,
+                 bounds=(40, 300, 180, 380)),
+            node(text="Weddings", desc="Weddings", clickable=True,
+                 bounds=(200, 300, 420, 380)),
+            node(text="Artists", desc="Artists", clickable=True,
+                 bounds=(1000, 300, 1400, 380)),  # centre off screen
+        ]
+        chips = [c.label for c in qa.chip_candidates(nodes, 2400,
+                                                      screen_w=1080)]
+        self.assertEqual(chips, ["Weddings", "All"])
+
+    def test_chip_verified_selected_or_header(self):
+        selected = [node(text="New releases", desc="New releases",
+                         clickable=True, selected=True,
+                         bounds=(40, 300, 320, 380))]
+        self.assertTrue(qa.chip_verified(selected, "New releases", 2400))
+        header = [node(text="Albums", bounds=(120, 90, 400, 160))]
+        self.assertTrue(qa.chip_verified(header, "Albums", 2400))
+        # The unselected chip itself, and a low section title, prove nil.
+        chip = [node(text="Albums", desc="Albums", clickable=True,
+                     bounds=(40, 300, 220, 380))]
+        self.assertFalse(qa.chip_verified(chip, "Albums", 2400))
+        section = [node(text="Artists", bounds=(40, 1500, 300, 1570))]
+        self.assertFalse(qa.chip_verified(section, "Artists", 2400))
+
+
+class TestPasswordAndSearchHelpers(unittest.TestCase):
+    def test_password_field_length(self):
+        self.assertEqual(qa.password_field_length(None), 0)
+        self.assertEqual(qa.password_field_length(
+            node(text="", desc="Password", password=True)), 0)
+        self.assertEqual(qa.password_field_length(
+            node(text="Password", desc="Password", password=True)), 0)
+        self.assertEqual(qa.password_field_length(
+            node(text="••••••••", desc="Password", password=True)), 8)
+        self.assertEqual(qa.password_field_length(
+            node(text="hunter2x", desc="Password", password=True)), 8)
+
+    def test_search_query_from_catalog(self):
+        payload = [
+            {"artist": "Unknown artist", "artists": ["Unknown artist"]},
+            {"artist": "Avraham Fried", "artists": ["Avraham Fried"]},
+            {"artist": "Avraham Fried", "artists": ["Avraham Fried"]},
+            {"artist": "Yaakov Shwekey", "artists": ["Yaakov Shwekey"]},
+        ]
+        self.assertEqual(qa.search_query_from_catalog(payload), "Avraham")
+        self.assertEqual(qa.search_query_from_catalog({"songs": payload}),
+                         "Avraham")
+        self.assertEqual(qa.search_query_from_catalog([]), "")
+        self.assertEqual(qa.search_query_from_catalog("junk"), "")
+
+    def test_search_results_ignores_echo_and_empty_state(self):
+        nodes = [
+            node(text="Fried", cls="android.widget.EditText",
+                 bounds=(80, 100, 1000, 220)),
+            node(text='No results for "Fried"', bounds=(80, 600, 1000, 700)),
+        ]
+        rows, hits = qa.search_results(nodes, "Fried", 1080, 2400)
+        self.assertEqual((rows, hits), ([], []))
+        nodes.append(node(desc="Song: A Nigun by Avraham Fried",
+                          clickable=True, bounds=(0, 900, 1080, 1080)))
+        rows, hits = qa.search_results(nodes, "Fried", 1080, 2400)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(len(hits), 1)
+
+    def test_player_overlay_detection(self):
+        self.assertTrue(qa.has_player_overlay(
+            [node(desc="Player: X by Y", bounds=(0, 0, 1080, 2400))]))
+        self.assertFalse(qa.has_player_overlay(
+            [node(desc="Now playing: X by Y", bounds=(0, 2000, 1080, 2200))]))
 
 
 if __name__ == "__main__":
