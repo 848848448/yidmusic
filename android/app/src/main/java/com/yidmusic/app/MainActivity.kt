@@ -393,7 +393,7 @@ class MainActivity : ComponentActivity() {
         extendQueueAfterStart()
         if (c.hasNextMediaItem() && consecutiveSkips < 12) {
             consecutiveSkips++
-            toast(message)
+            if (consecutiveSkips == 1) toast(message)
             c.seekToNextMediaItem(); c.prepare(); c.play()
             // The skip target gets the same start deadline, so a slow
             // (not erroring) next song is also moved past in time.
@@ -877,7 +877,8 @@ class MainActivity : ComponentActivity() {
     }
     // Track titles often carry their number ("12- 2nd Dance 1"); the row
     // number is shown separately, so the title itself stays clean.
-    fun cleanTitle(t: String) = t.replace(Regex("^\\s*\\d{1,3}\\s*[-.–—]\\s*"), "").trim().ifBlank { t }
+    private val cleanTitleRe = Regex("^\\s*\\d{1,3}\\s*[-.–—]\\s*")
+    fun cleanTitle(t: String) = t.replace(cleanTitleRe, "").trim().ifBlank { t }
     private fun songCard(s: Song, w: Int = shelfCardW()): LinearLayout {
         noteVisibleForWarm(s)
         val l = LinearLayout(this); l.orientation = LinearLayout.VERTICAL
@@ -1396,13 +1397,16 @@ class MainActivity : ComponentActivity() {
     }
 
     fun norm(s: String): String = normCache.getOrPut(s) { normRaw(s) }
+    private val normMarksRe = Regex("[\u0591-\u05C7]")
+    private val normPunctRe = Regex("[^\\p{L}\\p{N} ]")
+    private val normSpaceRe = Regex("\\s+")
     private fun normRaw(s: String): String {
         var t = s.lowercase()
         // Strip Hebrew vowel points, fold final letters, unify Yiddish spellings.
-        t = t.replace(Regex("[\u0591-\u05C7]"), "")
+        t = t.replace(normMarksRe, "")
         t = t.replace("ך", "כ").replace("ם", "מ").replace("ן", "נ").replace("ף", "פ").replace("ץ", "צ")
         t = t.replace("װ", "וו").replace("ױ", "וי").replace("ײ", "יי")
-        return t.replace(Regex("[^\\p{L}\\p{N} ]"), " ").replace(Regex("\\s+"), " ").trim()
+        return t.replace(normPunctRe, " ").replace(normSpaceRe, " ").trim()
     }
     private val aliases = mapOf(
         "hershy bleich" to "הערשי בלייך", "הערשי בלייך" to "hershy bleich",
@@ -1869,6 +1873,9 @@ class MainActivity : ComponentActivity() {
                     if (c.playbackState == Player.STATE_ENDED || c.playbackState == Player.STATE_IDLE) return@postDelayed
                     if (c.currentPosition > 2000) return@postDelayed
                     if (i == 0) {
+                        // Already receiving bytes: reopening would throw
+                        // the buffer away and restart the cold stream.
+                        if (c.bufferedPosition > 1000) return@postDelayed
                         val item = c.currentMediaItem ?: return@postDelayed
                         if (c.mediaItemCount == 1) {
                             windowStart = queueIndex; windowEnd = queueIndex + 1; queueExtended = false
@@ -2026,9 +2033,11 @@ class MainActivity : ComponentActivity() {
                 if (c != null && prog != null && mini.visibility == View.VISIBLE && c.duration > 0) {
                     val parentW = (prog.parent as? View)?.width ?: 0
                     if (parentW > 0) {
-                        val lp = prog.layoutParams
-                        lp.width = (parentW * c.currentPosition / c.duration).toInt()
-                        prog.layoutParams = lp
+                        val w = (parentW * c.currentPosition / c.duration).toInt()
+                        if (prog.layoutParams.width != w) {
+                            val lp = prog.layoutParams; lp.width = w
+                            prog.layoutParams = lp
+                        }
                     }
                 }
                 checkSleepAndClip(); recordStats()
@@ -2040,8 +2049,15 @@ class MainActivity : ComponentActivity() {
 
     private var playerViews: MutableMap<String, View> = mutableMapOf()
     private var playerTickGen = 0
-    private fun matchingVideo(s: Song): Song? =
-        if (s.isVideo) s else Catalog.songs.firstOrNull { it.isVideo && norm(it.title) == norm(s.title) && norm(it.artist) == norm(s.artist) }
+    private fun matchingVideo(s: Song): Song? {
+        if (s.isVideo) return s
+        // Videos only (~65), never the whole catalog: scanning every song
+        // with norm() on the main thread in openPlayer blocked the UI for
+        // seconds on slow phones/emulators (QA run16: hierarchy dump
+        // idle-timed-out, app looked gone, 60.6s instant start).
+        val t = norm(s.title); val a = norm(s.artist)
+        return Catalog.videos().firstOrNull { norm(it.title) == t && norm(it.artist) == a }
+    }
     private fun openPlayer(animate: Boolean = true) {
         val s = currentSong() ?: return
         playerOverlay?.let { root.removeView(it) }
@@ -2303,9 +2319,14 @@ class MainActivity : ComponentActivity() {
     private fun tickPlayerLoop(gen: Int) {
         if (playerOverlay == null || gen != playerTickGen) return
         val c = controller
-        (playerViews["seek"] as? SeekBar)?.let { if (c != null && c.duration > 0 && !it.isPressed)
-            it.progress = (c.currentPosition * 1000 / c.duration).toInt() }
-        (playerViews["pos"] as? TextView)?.text = fmtMs(c?.currentPosition ?: 0)
+        (playerViews["seek"] as? SeekBar)?.let { if (c != null && c.duration > 0 && !it.isPressed) {
+            val p = (c.currentPosition * 1000 / c.duration).toInt()
+            if (it.progress != p) it.progress = p } }
+        // Only touch the position text when the second actually changes:
+        // rewriting it every 500ms floods accessibility events and can
+        // keep hierarchy dumps from ever seeing an idle UI.
+        (playerViews["pos"] as? TextView)?.let { val t = fmtMs(c?.currentPosition ?: 0)
+            if (it.text != t) it.text = t }
         // The Player title description must always name the song that
         // is actually current, even after a skip/transition that no
         // refresh caught.

@@ -1218,3 +1218,33 @@ class TestScanAndSwipeRegression(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestEmptyDumpRecovery(unittest.TestCase):
+    def test_verify_playing_empty_dump_is_transient(self):
+        # Run16: one empty hierarchy (non-idle UI) read as "app left
+        # foreground (unknown)" and failed playback + cascaded.
+        d = make_driver()
+        def frame(pos):
+            return [app_node("Pause", (470, 1900, 610, 2040)),
+                    node(text=f"0:{pos:02d}", desc="Playback position",
+                         package=PKG, bounds=(0, 1700, 200, 1800))]
+        dumps = iter([[], frame(0), [], frame(2)])
+        d.dump = lambda label=None: (next(dumps), "")
+        d.foreground_package = lambda: PKG
+        d.ensure_in_app = lambda context="", timeout=25: \
+            self.fail("empty dump must not trigger relaunch")
+        ok, detail, _ = qa.Driver.verify_playing(d, "song", timeout=30,
+                                                 poll=0)
+        self.assertTrue(ok, detail)
+
+    def test_verify_playing_confirmed_foreign_still_fails(self):
+        d = make_driver()
+        dumps = iter([[], []])
+        d.dump = lambda label=None: (next(dumps), "")
+        d.foreground_package = lambda: LAUNCHER
+        d.ensure_in_app = lambda context="", timeout=25: (inside_nodes(), True)
+        ok, detail, _ = qa.Driver.verify_playing(d, "song", timeout=30,
+                                                 poll=0)
+        self.assertFalse(ok)
+        self.assertIn("left foreground", detail)

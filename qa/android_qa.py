@@ -1110,24 +1110,29 @@ class Driver:
         nodes instead of re-dumping (see ensure_in_app/wait_for)."""
         t0 = time.time()
         xml_text = ""
+        # Once a route is known to work, ONE attempt per dump: if it
+        # returns no hierarchy the UI was not idle (busy/animating),
+        # and falling through to the other route only burns a second
+        # full timeout on the same non-idle UI (run16: one dump call
+        # ate ~60s and the empty result read as "app left foreground").
         for _ in range(2):
             if getattr(self, "_dump_via_tty", None) is not False:
                 rc, out, _ = self.adb("exec-out", "uiautomator", "dump",
-                                      "/dev/tty", timeout=20)
+                                      "/dev/tty", timeout=12)
                 xml_text = out.decode("utf-8", "replace")
                 if "<hierarchy" in xml_text:
                     self._dump_via_tty = True
                     break
+                if getattr(self, "_dump_via_tty", None) is True:
+                    break  # known route, non-idle UI: caller retries
                 self._dump_via_tty = False
             self.shell("uiautomator", "dump",
-                       "/sdcard/qa_window_dump.xml", timeout=20)
+                       "/sdcard/qa_window_dump.xml", timeout=12)
             rc, out, _ = self.adb("exec-out", "cat",
                                   "/sdcard/qa_window_dump.xml",
-                                  timeout=20)
+                                  timeout=12)
             xml_text = out.decode("utf-8", "replace")
-            if "<hierarchy" in xml_text:
-                break
-            self._sleep(0.3)
+            break
         self._stat("hierarchy dump", time.time() - t0)
         nodes = parse_hierarchy(xml_text)
         self._last_nodes = nodes
@@ -1616,6 +1621,15 @@ class Driver:
                 in_app, foreign = foreground_state(
                     nodes, self.package, self.foreground_package())
             if in_app:
+                if not nodes:
+                    # Foreground is ours but hierarchy empty (non-idle
+                    # UI / splash): re-dump instead of handing callers
+                    # an empty screen they fail every label against.
+                    for _ in range(3):
+                        self._sleep(0.4)
+                        nodes, _ = self.dump()
+                        if nodes:
+                            break
                 if self.dismiss_update_dialog(nodes):
                     nodes, _ = self.dump()
                 if gate_or_inside(nodes, package=self.package) == "inside":
@@ -1885,6 +1899,30 @@ class Driver:
             return True
         if node is None or (self.screen_h and node.center
                             and node.center[1] < self.screen_h * 0.7):
+            # Bar may simply not be up yet (splash/catalog reload after
+            # a relaunch, player closing): wait for it instead of
+            # failing on one dump and cascading (run16 Samples/Home/
+            # Library all failed this way after the song step).
+            def _bottom(ns):
+                n = best_match(ns, label, exact=True, prefer_bottom=True,
+                               package=self.package)
+                if n is None or (self.screen_h and n.center
+                                 and n.center[1] < self.screen_h * 0.7):
+                    return None
+                return n
+            nodes, found_node = self.wait_for(
+                _bottom, timeout=20, label=f"bottom bar {label} appears")
+            if found_node is not None:
+                node = found_node
+            else:
+                # One recovery: close any player, ensure foreground
+                # (gate recovery included), then look once more.
+                self.close_player_overlay()
+                nodes, in_app = self.ensure_in_app(
+                    f"bottom bar {label} recovery")
+                node = _bottom(nodes) if in_app else None
+        if node is None or (self.screen_h and node.center
+                            and node.center[1] < self.screen_h * 0.7):
             # Label may exist in content but not in the bottom bar.
             nodes, shot, hier = self.capture(f"tab-{label.lower()}-missing",
                                              nodes=nodes)
@@ -2009,6 +2047,16 @@ class Driver:
                 return False, "crash/process death during playback", nodes
             in_app, foreign = foreground_state(nodes, self.package)
             if not in_app and foreign not in SYSTEM_OVERLAY_PACKAGES:
+                if not nodes or foreign == "unknown":
+                    # Empty hierarchy = dump could not get an idle UI
+                    # (busy main thread / animation), NOT proof the app
+                    # left foreground (run16). Confirm with dumpsys;
+                    # only a confirmed foreign package fails here.
+                    fg = self.foreground_package()
+                    if not fg or fg == self.package:
+                        self._sleep(poll)
+                        continue
+                    foreign = fg
                 self.ensure_in_app("playback left app")
                 return False, (f"app left foreground during playback "
                                f"(foreground {foreign!r}); relaunched"), nodes
@@ -2022,12 +2070,13 @@ class Driver:
                 if saw_pause and pos > first_pos:
                     return True, (f"position advanced {first_pos}s -> {pos}s, "
                                   f"Pause control shown"), nodes
-            if saw_pause and pos is not None and pos >= 2 \
+            if saw_pause and (pos is None or pos >= 2) \
                     and time.time() - t0 > 6 and not audio_checked:
                 audio_checked = True
                 if self.audio_active():
                     return True, (f"position {pos}s, Pause shown, "
                                   f"audio session active"), nodes
+                audio_checked = False  # re-check later; stream may start late
             self._sleep(poll)
         return False, (f"playback not verified in {timeout}s "
                        f"(pause_ui={saw_pause}, position {first_pos}->{last_pos}, "
@@ -2612,6 +2661,9 @@ class Driver:
             nodes, in_app = self.ensure_in_app(f"find {label!r}")
             if not in_app:
                 return nodes, None
+            if not nodes:
+                self._sleep(0.4)
+                continue  # non-idle dump; swiping blind loses the row
             node = visible_match(nodes, label, self.screen_w,
                                  self.screen_h, exact=True,
                                  clickable_only=True,
@@ -2697,11 +2749,20 @@ class Driver:
         if node is not None:
             return nodes, node
         self.tap_bottom_bar("Home", evidence=False, force=True)
-        nodes, in_app = self.ensure_in_app(f"home entry {label} at top")
-        node = visible_match(nodes, label, self.screen_w, self.screen_h,
-                             exact=True, clickable_only=True,
-                             prefer_top=True, package=self.package) \
-            if in_app else None
+        nodes, node = self.wait_for(
+            lambda ns: visible_match(
+                ns, label, self.screen_w, self.screen_h, exact=True,
+                clickable_only=True, prefer_top=True,
+                package=self.package),
+            timeout=12, label=f"home entry {label}")
+        if node is None:
+            nodes, in_app = self.ensure_in_app(
+                f"home entry {label} at top")
+            node = visible_match(nodes, label, self.screen_w,
+                                 self.screen_h, exact=True,
+                                 clickable_only=True, prefer_top=True,
+                                 package=self.package) \
+                if in_app else None
         return nodes, node
 
     def _scan_page(self, collect_labels, wanted, max_depth=28):
@@ -2720,6 +2781,9 @@ class Driver:
             nodes, in_app = self.ensure_in_app("page scan")
             if not in_app:
                 break
+            if not nodes:
+                self._sleep(0.4)
+                continue
             for n in in_package(nodes, self.package):
                 # Record desc and text independently: a row whose
                 # container desc differs from its leaf text must

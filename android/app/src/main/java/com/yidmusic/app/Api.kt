@@ -63,7 +63,7 @@ object Catalog {
     // screen (they used to be rebuilt several times per page, which made
     // scrolling and search stutter).
     var songs: List<Song> = emptyList()
-        set(v) { field = v; byIdCache = null; playableCache = null; singlesCache = null
+        set(v) { field = v; byIdCache = null; playableCache = null; videosCache = null; singlesCache = null
             songSinglesCache = null; albumsCache = null; weddingsCache = null; artistsCache = null }
     private var byIdCache: Map<String, Song>? = null
     private var playableCache: List<Song>? = null
@@ -76,6 +76,8 @@ object Catalog {
     fun realArtist(s: Song) = s.artist.isNotBlank() && s.artist != "YidMusic" && s.artist != "Unknown artist"
     private val promo = Regex("discount|% off|\\bsale\\b|promo|tickets|festival|\\bnews\\b|election|protest|police|gaza|trump|mayor|food for thought|chanukah discount", RegexOption.IGNORE_CASE)
     fun playable(): List<Song> = playableCache ?: songs.filter { !(it.isVideo && !realArtist(it)) && !(it.isVideo && promo.containsMatchIn(it.title)) }.also { playableCache = it }
+    private var videosCache: List<Song>? = null
+    fun videos(): List<Song> = videosCache ?: songs.filter { it.isVideo }.also { videosCache = it }
     fun singles(): List<Song> = singlesCache ?: playable().filter { !it.wedding }.also { singlesCache = it }
     fun songSingles(): List<Song> = songSinglesCache ?: playable().filter { !it.wedding && !it.isVideo }.also { songSinglesCache = it }
     fun year(s: Song) = s.date?.take(4)?.takeIf { it.all { c -> c.isDigit() } }
@@ -94,7 +96,8 @@ object Catalog {
         }.filter { it.real || it.list.size >= 3 }.sortedWith(compareByDescending<Album> { it.recent }.thenByDescending { it.list.size })
             .also { albumsCache = it }
     }
-    fun trackNo(s: Song) = Regex("^(\\d+)\\b").find(s.title)?.groupValues?.get(1)?.toIntOrNull() ?: 999
+    private val trackNoRe = Regex("^(\\d+)\\b")
+    fun trackNo(s: Song) = trackNoRe.find(s.title)?.groupValues?.get(1)?.toIntOrNull() ?: 999
     fun weddings(): List<Wedding> { weddingsCache?.let { return it }
         val m = LinkedHashMap<String, MutableList<Song>>()
         for (s in songs.filter { it.wedding }) {
