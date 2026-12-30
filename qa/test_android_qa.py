@@ -1173,10 +1173,10 @@ class TestScanAndSwipeRegression(unittest.TestCase):
         d._sleep = lambda *_: None
         self.assertTrue(qa.Driver.swipe_up(d, settle=0))
         self.assertEqual(cmds[-1], ("input", "swipe", "540", "1728",
-                                    "540", "1008", "800"))
+                                    "540", "1440", "1000"))
         cmds.clear()
         self.assertTrue(qa.Driver.swipe_up_many(d, 2, settle=0))
-        self.assertIn("input swipe 540 1728 540 1008 800", cmds[-1][0])
+        self.assertIn("input swipe 540 1728 540 1440 1000", cmds[-1][0])
 
     def test_scan_records_text_even_when_desc_differs(self):
         d = make_driver()
@@ -1287,6 +1287,19 @@ class TestScanAndSwipeRegression(unittest.TestCase):
         finally:
             qa._post_json, qa.time.sleep = orig_post, orig_sleep
         self.assertEqual(calls.count("signup"), 2)
+
+
+    def test_sample_candidates_only_on_screen_centre(self):
+        above = node(desc="Sample video: A by X", package=PKG,
+                     clickable=True, bounds=(0, -1500, 1080, 200))
+        current = node(desc="Sample video: B by Y", package=PKG,
+                       clickable=True, bounds=(0, 300, 1080, 2000))
+        below = node(desc="Sample video: C by Z", package=PKG,
+                     clickable=True, bounds=(0, 2100, 1080, 3800))
+        out = qa.sample_candidates([above, below, current], 2400,
+                                   package=PKG)
+        self.assertEqual([n.desc for n in out],
+                         ["Sample video: B by Y"])
 
 
 

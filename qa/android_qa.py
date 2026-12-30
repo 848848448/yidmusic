@@ -715,10 +715,19 @@ def song_tap_point(node, screen_w: int = 0):
 
 
 def sample_candidates(nodes, screen_h: int, package=None) -> list[Node]:
-    """Samples cards, labelled "Sample video: <title> by <artist>"."""
+    """Samples cards, labelled "Sample video: <title> by <artist>".
+    Only cards whose centre is actually on screen (15%-80% of the
+    height): the RecyclerView also binds the card above/below, and
+    tapping the first by centre-y hit the mini player / top bar
+    instead of a card (run19: tapped Ari Gold, player showed the
+    previous song). Closest to screen centre first."""
     out = [n for n in in_package(nodes, package)
            if n.clickable and n.bounds and n.center
-           and n.desc.startswith("Sample video: ")]
+           and n.desc.startswith("Sample video: ")
+           and (not screen_h
+                or screen_h * 0.15 <= n.center[1] <= screen_h * 0.80)]
+    if screen_h:
+        return sorted(out, key=lambda n: abs(n.center[1] - screen_h // 2))
     return sorted(out, key=lambda n: n.center[1])
 
 
@@ -1258,7 +1267,7 @@ class Driver:
         w = self.screen_w or 1080
         h = self.screen_h or 2400
         one = (f"input swipe {w // 2} {int(h * 0.72)} "
-               f"{w // 2} {int(h * 0.42)} 800")
+               f"{w // 2} {int(h * 0.60)} 1000")
         self._dirty = True
         self.shell("; ".join([one] * count), timeout=30)
         self._sleep(settle)
@@ -1278,8 +1287,8 @@ class Driver:
                 return False
         w = self.screen_w or 1080
         h = self.screen_h or 2400
-        one = (f"input swipe {w // 2} {int(h * 0.42)} "
-               f"{w // 2} {int(h * 0.72)} 800")
+        one = (f"input swipe {w // 2} {int(h * 0.60)} "
+               f"{w // 2} {int(h * 0.72)} 1000")
         self._dirty = True
         self.shell("; ".join([one] * count), timeout=30)
         self._sleep(settle)
@@ -1294,17 +1303,18 @@ class Driver:
         w = self.screen_w or 1080
         h = self.screen_h or 2400
         self._dirty = True
-        # Slow drag: 30% of the screen over 800ms. A 450ms swipe is
+        # Slow drag: 12% of the screen over 1000ms. A 450ms swipe is
         # a fling -- momentum carried Settings several screens past
         # the finger distance and jumped whole sections between
-        # scan dumps (runs 15/17: every toggle row + Premium/
+        # scan dumps (runs 15/17/19: every toggle row + Premium/
         # Family/Smart/Equalizer missing from a "complete" scan,
         # while the Music-for-you rows were seen). 800ms is a drag,
-        # not a fling, so one step moves ~30% with overlap.
+        # not a fling, so one step moves ~12% with heavy overlap;
+        # even 30%/800ms still flung whole Settings sections.
         # Blind jumps (swipe_up_many) use the identical gesture so
         # recorded scan depths stay in the same units.
         self.shell("input", "swipe", str(w // 2), str(int(h * 0.72)),
-                   str(w // 2), str(int(h * 0.42)), "800", timeout=15)
+                   str(w // 2), str(int(h * 0.60)), "1000", timeout=15)
         self._sleep(settle)
         return True
 
@@ -2761,7 +2771,7 @@ class Driver:
             # Charts: 'Top artists' is under the whole song list).
             # Scroll the opened page looking for it before failing --
             # reachable-by-scroll is shown, not assumed.
-            for _ in range(5):
+            for _ in range(8):
                 if not self.swipe_up():
                     break
                 nodes, found = self.wait_for(
@@ -2885,7 +2895,7 @@ class Driver:
         self.tap_bottom_bar("Library", evidence=False)
         labels = ["Import playlist", "Wedding planner", "New playlist"]
         _, depths, complete, nodes = self._scan_page(labels, labels,
-                                                     max_depth=16)
+                                                     max_depth=24)
         for label, marker, name in [
                 ("Import playlist", "Import playlist",
                  "additions: import playlist"),
@@ -3037,7 +3047,7 @@ class Driver:
             ("Premium", "Notify me later", "additions: premium"),
             ("Your year in music", "Share my year",
              "additions: year stats"),
-            ("Top Charts", "Top artists", "additions: top charts"),
+            ("Top Charts", "Your most played", "additions: top charts"),
             ("Mood mixes", "Daily Mix", "additions: mood mixes"),
             ("Wedding planner", "Share with band",
              "additions: wedding planner page"),

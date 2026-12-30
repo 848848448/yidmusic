@@ -352,7 +352,7 @@ class MainActivity : ComponentActivity() {
             Player.STATE_ENDED -> "ended"
             else -> "idle"
         }
-        return "Playback state: $st buffered ${c.bufferedPosition / 1000}s"
+        return "Playback state: $st buffered ${c.bufferedPosition / 1000}s skips $consecutiveSkips queue $queueIndex/${queue.size} items ${c.mediaItemCount}"
     }
     private fun attachPlayerListener(player: Player) {
         player.addListener(object : Player.Listener {
@@ -406,29 +406,21 @@ class MainActivity : ComponentActivity() {
     // so a stretch of unplayable songs stops with a message instead of
     // skipping forever. The player/mini keep showing a title either way.
     private fun skipUnplayable(message: String) {
-        val c = controller ?: return
-        extendQueueAfterStart()
         if (consecutiveSkips >= 12) {
             toast("This song could not play.")
             refreshMini(); refreshPlayer(); return
         }
-        // Arm the watchdog for the song we are moving TO, by queue index:
-        // currentMediaItem can still name the dead song right after a
-        // seek, which left the skip target with no start deadline at
-        // all (QA run17: title stuck at 0:00 for the whole 20s).
-        val next = queue.getOrNull(queueIndex + 1)
-        if (c.hasNextMediaItem()) {
+        val nextIndex = queueIndex + 1
+        if (nextIndex in queue.indices) {
             consecutiveSkips++
             if (consecutiveSkips == 1) toast(message)
-            c.seekToNextMediaItem(); c.prepare(); c.play()
-            next?.let { pendingSong = it; scheduleStartWatchdog(playGen, it.id) }
-            refreshMini(); refreshPlayer()
-        } else if (next != null) {
-            // Queue window never extended (extend failed / index drift):
-            // start the next song directly instead of sitting dead.
-            consecutiveSkips++
-            if (consecutiveSkips == 1) toast(message)
-            playQueue(queue, queueIndex + 1)
+            // Start the next song fresh (new media item, new watchdog)
+            // instead of seekToNext on an extended window: window/
+            // index drift left run19 buffering at 0s for 20s with
+            // the title never moving. playQueue also reopens the
+            // player title via pendingSong/refreshPlayer below.
+            playQueue(queue, nextIndex, keepSkips = true)
+            if (playerOverlay != null) openPlayer(false) else refreshMini()
         } else {
             toast("This song could not play.")
             refreshMini(); refreshPlayer()
@@ -1836,11 +1828,11 @@ class MainActivity : ComponentActivity() {
     private var playRetries = 0
     private var playGen = 0
     private var queueExtended = true
-    private fun playQueue(list: List<Song>, start: Int) {
+    private fun playQueue(list: List<Song>, start: Int, keepSkips: Boolean = false) {
         if (list.isEmpty() || start !in list.indices) return
         try {
             closeOverlays()
-            queue = list; queueIndex = start; pendingSong = list[start]; videoMode = list[start].isVideo; retriedId = null; consecutiveSkips = 0
+            queue = list; queueIndex = start; pendingSong = list[start]; videoMode = list[start].isVideo; retriedId = null; if (!keepSkips) consecutiveSkips = 0
             playTapAt = System.currentTimeMillis(); clipEndSec = -1
             val c = controller ?: run { initPlayer()
                 // The tapped song is already pendingSong: show it in the
