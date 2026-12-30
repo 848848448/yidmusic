@@ -1793,7 +1793,7 @@ class Driver:
             return
         self.tap_node(node, settle=2.0)
         nodes, fb = self.find_visible_scrolling("Send feedback",
-                                                max_swipes=4)
+                                                max_swipes=12)
         nodes, shot, hier = self.capture("settings")
         if self.crash_dialog(nodes) or not self.app_pid():
             self.record("settings", "fail", "crash in settings",
