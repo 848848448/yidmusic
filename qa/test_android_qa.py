@@ -71,6 +71,9 @@ class TestHierarchy(unittest.TestCase):
         noisy = "UI hierchary dumped to: /sdcard/x.xml\n" + HIERARCHY
         self.assertEqual(len(qa.parse_hierarchy(noisy)), 13)
         self.assertEqual(qa.parse_hierarchy("no xml here"), [])
+        # uiautomator dump /dev/tty appends a status line after the XML.
+        tty = HIERARCHY + "\nUI hierchary dumped to: /dev/tty\n"
+        self.assertEqual(len(qa.parse_hierarchy(tty)), 13)
 
     def test_bottom_bar_prefers_bottom_clickable(self):
         home = qa.best_match(self.nodes, "Home", exact=True,
@@ -472,6 +475,25 @@ class TestEnsureInApp(unittest.TestCase):
         dumps = iter([gate, inside_nodes()])
         d.dump = lambda label=None: (next(dumps), "")
         d.sign_in = lambda: True
+        _, ok = d.ensure_in_app("x")
+        self.assertTrue(ok)
+
+
+    def test_fresh_in_app_dump_is_reused_without_redumping(self):
+        import time as _time
+        d = make_driver()
+        d._last_nodes = inside_nodes()
+        d._last_dump_at = _time.time()
+        d._dirty = False
+        d._dump_in_app = True
+        d._dump_foreign = ""
+        d.dump = lambda label=None: self.fail("must reuse cached dump")
+        nodes, ok = d.ensure_in_app("x")
+        self.assertTrue(ok)
+        self.assertEqual(nodes, d._last_nodes)
+        # After a tap/swipe (dirty) the cache must not be reused.
+        d._dirty = True
+        d.dump = lambda label=None: (inside_nodes(), "")
         _, ok = d.ensure_in_app("x")
         self.assertTrue(ok)
 

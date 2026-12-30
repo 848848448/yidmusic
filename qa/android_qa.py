@@ -136,6 +136,9 @@ def parse_hierarchy(xml_text: str) -> list[Node]:
         start = xml_text.find("<hierarchy")
     if start < 0:
         return []
+    end = xml_text.rfind("</hierarchy>")
+    if end >= 0:
+        xml_text = xml_text[:end + len("</hierarchy>")]
     try:
         root = ET.fromstring(xml_text[start:])
     except ET.ParseError:
@@ -825,6 +828,12 @@ class Driver:
         # this so they can never land on the launcher/Settings.
         self._dump_in_app = False
         self._dump_foreign = ""
+        # Last hierarchy + whether anything was tapped/swiped/typed
+        # since: ensure_in_app reuses a fresh in-app dump instead of
+        # paying another multi-second uiautomator dump per check.
+        self._last_nodes = []
+        self._last_dump_at = 0.0
+        self._dirty = True
         self.report = Report(package=package, base_url=base_url,
                              started=time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                                    time.gmtime()))
@@ -882,15 +891,25 @@ class Driver:
         while windows animate or the keyboard opens."""
         xml_text = ""
         for _ in range(3):
-            self.shell("uiautomator", "dump", "/sdcard/qa_window_dump.xml",
-                       timeout=30)
-            rc, out, _ = self.adb("exec-out", "cat",
-                                  "/sdcard/qa_window_dump.xml", timeout=30)
+            # One adb call: dump straight to stdout. The file+cat
+            # route is the fallback for devices where /dev/tty fails.
+            rc, out, _ = self.adb("exec-out", "uiautomator", "dump",
+                                  "/dev/tty", timeout=30)
             xml_text = out.decode("utf-8", "replace")
+            if "<hierarchy" not in xml_text:
+                self.shell("uiautomator", "dump",
+                           "/sdcard/qa_window_dump.xml", timeout=30)
+                rc, out, _ = self.adb("exec-out", "cat",
+                                      "/sdcard/qa_window_dump.xml",
+                                      timeout=30)
+                xml_text = out.decode("utf-8", "replace")
             if "<hierarchy" in xml_text:
                 break
             time.sleep(1)
         nodes = parse_hierarchy(xml_text)
+        self._last_nodes = nodes
+        self._last_dump_at = time.time()
+        self._dirty = False
         self._dump_in_app, self._dump_foreign = foreground_state(
             nodes, self.package)
         rel = ""
@@ -912,13 +931,26 @@ class Driver:
             rel = f"hierarchy/{name}"
         return nodes, rel
 
-    def capture(self, label: str):
+    def capture(self, label: str, nodes=None):
         """Screenshot + hierarchy under one number. Returns (nodes, shot, hier).
-        Labels are sanitised: artifact upload rejects ':' etc. in filenames."""
+        Labels are sanitised: artifact upload rejects ':' etc. in filenames.
+        Pass nodes just dumped by the caller to reuse that hierarchy
+        (written as the .txt summary) instead of dumping again."""
         label = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-") or "step"
         shot = self.screenshot(label)
-        nodes, hier = self.dump(label)
-        return nodes, shot, hier
+        if nodes is None:
+            nodes, hier = self.dump(label)
+            return nodes, shot, hier
+        summary = "\n".join(
+            f"{'[click] ' if n.clickable else ''}"
+            f"text={n.text!r} desc={n.desc!r} id={n.resource_id!r} "
+            f"class={n.cls} bounds={n.bounds}"
+            for n in nodes if n.label or n.resource_id)
+        name = f"{self.counter:02d}-{label}.txt"
+        (self.hiers / name).write_text(
+            redact(summary, [self.password, self.email]),
+            encoding="utf-8", errors="replace")
+        return nodes, shot, f"hierarchy/{name}"
 
     # -- interaction ----------------------------------------------------------
     def tap(self, x: int, y: int, settle: float = 1.2,
@@ -931,6 +963,7 @@ class Driver:
             print(f"tap refused: foreground is {self._dump_foreign!r}, "
                   f"not {self.package}")
             return False
+        self._dirty = True
         self.shell("input", "tap", str(x), str(y), timeout=15)
         time.sleep(settle)
         return True
@@ -959,6 +992,7 @@ class Driver:
         if not ok:
             print("back refused: app not in foreground")
             return False
+        self._dirty = True
         self.shell("input", "keyevent", "4", timeout=15)  # KEYCODE_BACK
         time.sleep(settle)
         _, ok = self.ensure_in_app("after Back")
@@ -972,8 +1006,9 @@ class Driver:
                 return False
         w = self.screen_w or 1080
         h = self.screen_h or 2400
-        self.shell("input", "swipe", str(w // 2), str(int(h * 0.75)),
-                   str(w // 2), str(int(h * 0.35)), "350", timeout=15)
+        self._dirty = True
+        self.shell("input", "swipe", str(w // 2), str(int(h * 0.82)),
+                   str(w // 2), str(int(h * 0.28)), "300", timeout=15)
         time.sleep(settle)
         return True
 
@@ -989,6 +1024,7 @@ class Driver:
         self.back(settle=0.6)
 
     def type_text(self, text: str):
+        self._dirty = True
         self.shell("input", "text", escape_input_text(text), timeout=30)
         time.sleep(0.6)
 
@@ -1001,7 +1037,7 @@ class Driver:
             self.shell("input", "keyevent",
                        " ".join(["67"] * 20), timeout=15)
 
-    def wait_for(self, predicate, timeout=30, interval=1.5, label=""):
+    def wait_for(self, predicate, timeout=30, interval=0.7, label=""):
         """Poll hierarchy dumps until predicate(nodes) is truthy.
         Returns (nodes, value) -- value None on timeout."""
         deadline = time.time() + timeout
@@ -1222,6 +1258,18 @@ class Driver:
         app. Returns (nodes, ok); ok=False means still outside after
         relaunching, and the caller must fail its step without
         tapping anything."""
+        # Fast path: a fresh dump already proved the app foreground
+        # and nothing was tapped/swiped/typed since it was taken.
+        if (getattr(self, "_last_nodes", None)
+                and not getattr(self, "_dirty", True)
+                and time.time() - getattr(self, "_last_dump_at", 0) < 20
+                and self._dump_in_app and not self._dump_foreign
+                and not self.crash_dialog(self._last_nodes)
+                and not update_dialog_later(self._last_nodes,
+                                            package=self.package)
+                and not (self._signed_in_once and gate_or_inside(
+                    self._last_nodes, package=self.package) == "gate")):
+            return self._last_nodes, True
         nodes = []
         for attempt in range(1, 4):
             nodes, _ = self.dump()
@@ -1940,7 +1988,8 @@ class Driver:
             lambda ns: best_match(ns, marker, exact=False,
                                   package=self.package) or None,
             timeout=15, label=marker)
-        nodes, shot, hier = self.capture("add-" + name.replace(" ", "-"))
+        nodes, shot, hier = self.capture("add-" + name.replace(" ", "-"),
+                                         nodes=nodes)
         in_app, foreign = foreground_state(nodes, self.package)
         ok = bool(found) and in_app and not self.crash_dialog(nodes) \
             and bool(self.app_pid())
