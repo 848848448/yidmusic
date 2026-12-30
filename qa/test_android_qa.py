@@ -365,7 +365,14 @@ def make_driver():
     d.taps = []
     d.record = lambda name, status, detail="", shot="", hier="", t0=None: \
         d.records.append((name, status, detail))
-    d.capture = lambda label: (d._capture_nodes, "s.png", "h.xml")
+    d.capture = lambda label, nodes=None: \
+        (nodes if nodes is not None else d._capture_nodes, "s.png", "h.xml")
+    d._last_nodes = []
+    d._last_dump_at = 0.0
+    d._dirty = True
+    d.stats = {}
+    d._settings_depths = {}
+    d._settings_scan_complete = False
     d._capture_nodes = inside_nodes()
     d.app_pid = lambda: "1234"
     d.foreground_package = lambda: ""
@@ -607,8 +614,9 @@ class TestCascadeSteps(unittest.TestCase):
             (launcher_nodes(), False)
         d._capture_nodes = launcher_nodes()
         d.foreground_package = lambda: LAUNCHER
-        d.tap_bottom_bar = lambda label: self.fail("no tap outside")
-        d.swipe_up = lambda settle=1.0: self.fail("no swipe outside")
+        d.tap_bottom_bar = lambda label, evidence=True: \
+            self.fail("no tap outside")
+        d.swipe_up = lambda settle=0.45: self.fail("no swipe outside")
         self.assertFalse(qa.Driver.final_state(d))
         self.assertEqual(d.records[-1], ("final state", "fail",
                                          d.records[-1][2]))
@@ -618,12 +626,146 @@ class TestCascadeSteps(unittest.TestCase):
         d = make_driver()
         d.ensure_in_app = lambda context="", timeout=45: \
             (inside_nodes(), True)
-        d.tap_bottom_bar = lambda label: True
-        d.swipe_up = lambda settle=1.0: True
+        d.tap_bottom_bar = lambda label, evidence=True: True
+        d.swipe_up = lambda settle=0.45: True
         d._capture_nodes = inside_nodes()
         d.foreground_package = lambda: PKG
         self.assertTrue(qa.Driver.final_state(d))
         self.assertEqual(d.records[-1][1], "pass")
+
+
+class TestSpeedPaths(unittest.TestCase):
+    """The run must stay fast without dropping checks: navigation
+    taps verify from a dump (no screenshot), settings rows are
+    collected in one pass and jumped to by depth, waits reuse a
+    fresh dump, and playback polling does not burn dumpsys/pidof."""
+
+    def test_navigation_bottom_bar_verifies_without_capture(self):
+        d = make_driver()
+        d.ensure_in_app = lambda context="", timeout=45: \
+            (inside_nodes(), True)
+        tapped = []
+        d.tap_node = lambda n, settle=0.7, allow_foreign=False: \
+            tapped.append((n.label, settle)) or True
+        d.dump = lambda label=None: (inside_nodes(), "")
+        d.capture = lambda label, nodes=None: \
+            self.fail("navigation tap must not capture")
+        self.assertTrue(qa.Driver.tap_bottom_bar(d, "Home",
+                                                 evidence=False))
+        self.assertEqual(tapped, [("Home", 0.7)])
+        self.assertEqual(d.records[-1][1], "pass")
+        self.assertIn("navigation", d.records[-1][2])
+
+    def test_collect_visible_depths_and_page_plan(self):
+        depths = {}
+        top = [app_node("Equalizer", (0, 400, 1080, 550)),
+               app_node("Premium", (0, 2300, 1080, 2450))]  # below fold
+        qa.collect_visible_depths(depths, top,
+                                  ["Equalizer", "Premium"], 0,
+                                  1080, 2400, package=PKG)
+        self.assertEqual(depths, {"Equalizer": 0})
+        qa.collect_visible_depths(
+            depths, [app_node("Premium", (0, 900, 1080, 1050))],
+            ["Equalizer", "Premium"], 6, 1080, 2400, package=PKG)
+        self.assertEqual(depths, {"Equalizer": 0, "Premium": 6})
+        # Blind to depth-2, then checked; absent from a complete
+        # scan fails fast; absent from an incomplete scan searches.
+        self.assertEqual(qa.page_search_plan(6, True), (4, 4))
+        self.assertEqual(qa.page_search_plan(1, True), (0, 4))
+        self.assertEqual(qa.page_search_plan(None, True), (0, 0))
+        self.assertEqual(qa.page_search_plan(None, False), (0, 14))
+
+    def test_blind_swipes_only_after_foreground_dump(self):
+        d = make_driver()
+        events = []
+        target = [app_node("Premium", (0, 900, 1080, 1050))]
+        dumps = iter([inside_nodes(), target])
+        def ensure(context="", timeout=45):
+            events.append("ensure")
+            return next(dumps), True
+        d.ensure_in_app = ensure
+        d.swipe_up = lambda settle=0.45: events.append(
+            f"swipe{settle}") or True
+        nodes, node = qa.Driver.find_visible_scrolling(
+            d, "Premium", max_swipes=4, blind_swipes=5)
+        self.assertIsNotNone(node)
+        # Foreground verified first, then 5 blind swipes with no
+        # dumps between them, then the checked dump that finds it.
+        self.assertEqual(events, ["ensure"] + ["swipe0.35"] * 5
+                         + ["ensure"])
+
+    def test_wait_for_reuses_fresh_untouched_dump(self):
+        import time as _time
+        d = make_driver()
+        d._last_nodes = inside_nodes()
+        d._last_dump_at = _time.time()
+        d._dirty = False
+        d.dump = lambda label=None: self.fail("must reuse cached dump")
+        nodes, value = qa.Driver.wait_for(
+            d, lambda ns: qa.is_inside_app(ns, package=PKG),
+            timeout=5, label="inside")
+        self.assertTrue(value)
+        # Dirty (something tapped since): must dump again.
+        d._dirty = True
+        d.dump = lambda label=None: (inside_nodes(), "")
+        _, value = qa.Driver.wait_for(
+            d, lambda ns: qa.is_inside_app(ns, package=PKG),
+            timeout=5, label="inside")
+        self.assertTrue(value)
+
+    def test_verify_playing_polls_without_pid_or_repeated_audio(self):
+        d = make_driver()
+        def frame(pos):
+            return [app_node("Pause", (470, 1900, 610, 2040)),
+                    node(text=f"0:{pos:02d}", desc="Playback position",
+                         package=PKG, bounds=(0, 1700, 200, 1800))]
+        dumps = iter([frame(0), frame(1), frame(2)])
+        d.dump = lambda label=None: (next(dumps), "")
+        d.app_pid = lambda: self.fail("no pidof per poll")
+        audio = []
+        d.audio_active = lambda: audio.append(1) or False
+        ok, detail, _ = qa.Driver.verify_playing(d, "song", timeout=30,
+                                                 poll=0)
+        self.assertTrue(ok)
+        self.assertIn("advanced", detail)
+        self.assertLessEqual(len(audio), 1)
+
+    def test_final_state_no_dumpsys_when_hierarchy_in_app(self):
+        d = make_driver()
+        d.ensure_in_app = lambda context="", timeout=45: \
+            (inside_nodes(), True)
+        d.tap_bottom_bar = lambda label, evidence=True: True
+        d.swipe_up = lambda settle=0.45: True
+        d._capture_nodes = inside_nodes()
+        d.foreground_package = lambda: \
+            self.fail("dumpsys only when hierarchy looks foreign")
+        self.assertTrue(qa.Driver.final_state(d))
+
+    def test_report_has_per_step_timing_and_counters(self):
+        import json as _json
+        import tempfile
+        d = make_driver()
+        with tempfile.TemporaryDirectory() as tmp:
+            d.out = qa.Path(tmp)
+            d.report = qa.Report(package=PKG, base_url="https://x")
+            d.report.steps = [
+                qa.Step(name="fast", status="pass", seconds=1.5),
+                qa.Step(name="slow", status="pass", seconds=42.0),
+            ]
+            d.stats = {"hierarchy dump": {"count": 10, "seconds": 25.0}}
+            d._run_t0 = qa.time.time() - 60
+            qa.Driver.write_report(d)
+            md = (d.out / "report.md").read_text()
+            data = _json.loads((d.out / "report.json").read_text())
+        self.assertIn("| Step | Result | Time |", md)
+        self.assertIn("42.0s", md)
+        self.assertIn("Slowest steps", md)
+        self.assertIn("hierarchy dump x10", md)
+        self.assertGreaterEqual(data["total_seconds"], 59)
+        self.assertEqual(data["timing"]["steps_by_seconds"][0]["name"],
+                         "slow")
+        self.assertEqual(
+            data["timing"]["counters"]["hierarchy dump"]["count"], 10)
 
 
 if __name__ == "__main__":

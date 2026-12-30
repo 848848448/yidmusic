@@ -96,3 +96,20 @@ Add `qa-output/` to `.gitignore`.
 - Emulator timing: catalog loading from the live worker can be slow;
   sign-in waits up to 60s for the bottom bar. A red run caused by a
   catalog outage will show the gate/error in the screenshots.
+
+## Driver speed (report timing)
+
+`report.md` / `report.json` carry per-step seconds, total driver time,
+the slowest steps, and counters (hierarchy dumps, screenshots, grepped
+dumpsys calls, settle/poll sleep) so a slow run shows where it went.
+The driver stays fast by: reusing a fresh hierarchy dump instead of
+re-dumping (foreground is judged from the hierarchy package; `dumpsys`
+runs only when that looks foreign, and grepped on-device), verifying
+navigation bottom-bar taps from a dump without a screenshot (the
+bottom-bar check itself still captures), one collecting scroll pass
+over Settings that records every row's depth so each additions page /
+car mode / feedback blind-swipes to near its row instead of a dump per
+swipe, and short settles with polling waits (playback position, search
+field, markers) instead of fixed sleeps. Checks are unchanged: every
+label, marker, selected state and playback proof is still verified
+from a hierarchy dump in `com.yidmusic.app`.
