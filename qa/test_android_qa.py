@@ -1308,6 +1308,46 @@ class TestScanAndSwipeRegression(unittest.TestCase):
 
 
 
+class TestRun21Failures(unittest.TestCase):
+    def test_bottom_sheet_button_needs_full_height_fraction(self):
+        # Run21 create-playlist sheet: Create button centre sits
+        # below 85% of a 2400px screen; default visible_match
+        # filtered it out, max_y_frac=0.98 finds the real button.
+        create = node(text="Create playlist", desc="Create playlist",
+                      package=PKG, clickable=True,
+                      bounds=(52, 2200, 1028, 2331))
+        self.assertIsNone(qa.visible_match(
+            [create], "Create playlist", 1080, 2400, exact=True,
+            clickable_only=True, package=PKG))
+        self.assertIs(qa.visible_match(
+            [create], "Create playlist", 1080, 2400, exact=True,
+            clickable_only=True, max_y_frac=0.98, package=PKG), create)
+
+    def test_verify_playing_resumes_paused_ready_player(self):
+        # Run21 Samples: ready, buffered, position stuck at 23,
+        # pwr false. Verify taps Play once, then still requires
+        # the position to advance.
+        d = make_driver()
+        def frame(pos, control):
+            return [node(desc="Player: Clip by Singer", package=PKG,
+                         bounds=(0, 0, 1080, 2400)),
+                    app_node(control, (470, 1900, 610, 2040)),
+                    node(text=f"0:{pos:02d}", desc="Playback position",
+                         package=PKG, bounds=(0, 1700, 200, 1800))]
+        dumps = iter([frame(23, "Play"), frame(23, "Pause"),
+                      frame(25, "Pause")])
+        d.dump = lambda label=None: (next(dumps), "")
+        taps = []
+        d.tap_node = lambda n, settle=0.3, allow_foreign=False: \
+            taps.append(n.label) or True
+        ok, detail, _ = qa.Driver.verify_playing(
+            d, "sample", timeout=30, poll=0,
+            seed_nodes=frame(23, "Play"))
+        self.assertTrue(ok, detail)
+        self.assertEqual(taps, ["Play"])
+        self.assertIn("23s -> 25s", detail)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

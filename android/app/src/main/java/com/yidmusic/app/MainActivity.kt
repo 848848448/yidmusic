@@ -74,6 +74,13 @@ class MainActivity : ComponentActivity() {
         override fun sizeOf(k: String, v: Bitmap) = v.byteCount
     }
     private var presenceTimer: Runnable? = null
+    // True only when the listener deliberately paused (play/pause
+    // control, cover tap, sleep/clip end, remote). A fresh tap /
+    // Samples card clears it, so openPlayer can re-assert play
+    // if attaching the video surface or a focus blip paused the
+    // start the listener just asked for (QA run21 Samples:
+    // ready, buffered 53s, position stuck, pwr false).
+    private var userPaused = false
     private var retriedId: String? = null
     // Consecutive unplayable songs skipped without one starting; capped
     // so a run of not-yet-copied songs cannot cascade through the
@@ -362,6 +369,15 @@ class MainActivity : ComponentActivity() {
                     if (pendingSong?.id == id) pendingSong = null
                     if (id != null) { history.remove(id); history.add(0, id); sync() }
                     extendWindow(); refreshMini(); refreshPlayer()
+                } catch (e: Throwable) {}
+            }
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                try {
+                    if (!playWhenReady && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST ||
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE ||
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM))
+                        userPaused = true
+                    if (playWhenReady) userPaused = false
                 } catch (e: Throwable) {}
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -1114,7 +1130,7 @@ class MainActivity : ComponentActivity() {
         rv.adapter = SimpleAdapter(minOf(videos.size, 40),
             create = { FrameLayout(it) },
             bind = { v, i ->
-                val s = videos[i]; val card = v as FrameLayout
+                val s = videos[i]; noteVisibleForWarm(s); val card = v as FrameLayout
                 card.layoutParams = FrameLayout.LayoutParams(-1, pageH)
                 val cover = img(s.coverUrl, screenDp(), (pageH / resources.displayMetrics.density).toInt(), 0, s.title, Icon.VIDEO)
                 cover.layoutParams = FrameLayout.LayoutParams(-1, -1)
@@ -1833,7 +1849,7 @@ class MainActivity : ComponentActivity() {
         try {
             closeOverlays()
             queue = list; queueIndex = start; pendingSong = list[start]; videoMode = list[start].isVideo; retriedId = null; if (!keepSkips) consecutiveSkips = 0
-            playTapAt = System.currentTimeMillis(); clipEndSec = -1
+            playTapAt = System.currentTimeMillis(); clipEndSec = -1; userPaused = false
             val c = controller ?: run { initPlayer()
                 // The tapped song is already pendingSong: show it in the
                 // mini player NOW, while the controller is still
@@ -1881,44 +1897,63 @@ class MainActivity : ComponentActivity() {
     private fun seekNextSong() { extendQueueAfterStart(); controller?.seekToNextMediaItem() }
     private fun seekPrevSong() { extendQueueAfterStart(); controller?.seekToPreviousMediaItem() }
     // A tapped song must never sit buffering in silence: reopen the
-    // stream once at 4s (the server prefix cache is warm by then, and
-    // a dead socket is replaced), and at 8s move on instead of hanging.
-    // Reopening repeatedly (the old 5s/10s/15s ladder) restarted the
-    // player's own load retries each time, so one unplayable song
-    // could burn ~50s before anything was heard (QA run12). A hard
-    // error (409 not-copied) never waits for this: onPlayerError
-    // skips it at once. Skipping at 8s still leaves room inside a
-    // 15s tap-to-playing budget for the next song to start.
+    // stream once at 2s if no bytes arrived (the server prefix cache
+    // is warm by then, and a dead socket is replaced), and at 5s
+    // move on instead of hanging. Reopening repeatedly (the old
+    // 5s/10s/15s ladder) restarted the player's own load retries
+    // each time, so one unplayable song could burn ~50s before
+    // anything was heard (QA run12). A hard error (409 not-copied)
+    // never waits for this: onPlayerError skips it at once.
+    // Skipping at 5s leaves room inside a 15s tap-to-playing budget
+    // for the next (warmed) song to start.
     private fun scheduleStartWatchdog(gen: Int, id: String) {
-        listOf(2500L, 6000L).forEachIndexed { i, delay ->
-            ui.postDelayed({
+        // Repeating check, not two one-shot messages (QA run21:
+        // Achshav sat buffering, buffered 0s, position 0, pwr true
+        // for the whole 20s verify with skips 0 -- the one-shot 6s
+        // skip never landed, so a stalled fresh song ate the whole
+        // instant-start budget). Every 500ms until this song is
+        // actually playing: reopen the stream once at 2s if no
+        // bytes arrived, skip at 5s if still not playing. A main-
+        // thread hiccup only delays one tick; the next tick sees
+        // the elapsed time and still skips.
+        val startedAt = System.currentTimeMillis()
+        var reopened = false
+        val tick = object : Runnable {
+            override fun run() {
                 try {
-                    if (gen != playGen) return@postDelayed
-                    val c = controller ?: return@postDelayed
-                    if (c.currentMediaItem?.mediaId != id || c.isPlaying || !c.playWhenReady) return@postDelayed
-                    if (c.currentPosition > 2000) return@postDelayed
-                    // IDLE/ENDED with playWhenReady is a dead start, not
-                    // a reason to wait forever: first stage re-prepares,
-                    // second stage skips (below).
-                    if (i == 0) {
-                        // Already receiving bytes: reopening would throw
-                        // the buffer away and restart the cold stream.
-                        if (c.bufferedPosition > 1000) return@postDelayed
-                        val item = c.currentMediaItem ?: return@postDelayed
-                        if (c.mediaItemCount == 1) {
-                            windowStart = queueIndex; windowEnd = queueIndex + 1; queueExtended = false
-                            c.setMediaItem(item, 0); c.prepare(); c.play()
-                        } else { c.seekTo(c.currentPosition); c.prepare(); c.play() }
-                    } else {
-                        // Watchdog follows the song it was armed for; the
-                        // skip target gets its own error handling, and a
-                        // fresh watchdog is not needed for it to be
-                        // skipped fast if it errors too.
-                        skipUnplayable("This song is taking too long. Skipping\u2026")
+                    if (gen != playGen) return
+                    val c = controller ?: return
+                    if (c.currentMediaItem?.mediaId != id) return
+                    if (c.isPlaying || c.currentPosition > 2000) return
+                    if (!c.playWhenReady) {
+                        // Paused before it ever started and the
+                        // listener did not ask for that: resume the
+                        // start instead of sitting ready/paused.
+                        if (!userPaused && System.currentTimeMillis() - startedAt < 8000) {
+                            c.volume = 1f; c.play()
+                            ui.postDelayed(this, 500)
+                        }
+                        return
+                    }
+                    val elapsed = System.currentTimeMillis() - startedAt
+                    when {
+                        elapsed >= 5000 -> skipUnplayable(
+                            "This song is taking too long. Skipping\u2026")
+                        elapsed >= 2000 && !reopened && c.bufferedPosition <= 1000 -> {
+                            reopened = true
+                            val item = c.currentMediaItem ?: return
+                            if (c.mediaItemCount == 1) {
+                                windowStart = queueIndex; windowEnd = queueIndex + 1; queueExtended = false
+                                c.setMediaItem(item, 0); c.prepare(); c.play()
+                            } else { c.seekTo(c.currentPosition); c.prepare(); c.play() }
+                            ui.postDelayed(this, 500)
+                        }
+                        elapsed < 8000 -> ui.postDelayed(this, 500)
                     }
                 } catch (e: Throwable) {}
-            }, delay)
+            }
         }
+        ui.postDelayed(tick, 500)
     }
     // Warm first-megabyte server cache for songs on screen / next in queue.
     private val warmedIds = HashSet<String>()
@@ -1931,17 +1966,27 @@ class MainActivity : ComponentActivity() {
         exec.execute { try { api.warmSongs(ids) } catch (e: Throwable) {} }
     }
     private fun noteVisibleForWarm(s: Song) {
-        if (s.isVideo || warmedIds.contains(s.id) || pendingWarm.size >= 12) return
+        // Videos too: a Samples card tap must start like a song tap.
+        // Overflow is queued, never dropped: Home renders ~30 rows/
+        // cards, and the old 12-cap silently left every song past
+        // the first batch cold until some later re-render.
+        if (warmedIds.contains(s.id) || pendingWarm.contains(s.id) ||
+            pendingWarm.size >= 48) return
         pendingWarm.add(s.id)
-        if (warmFlushScheduled) return
+        scheduleWarmFlush()
+    }
+    private fun scheduleWarmFlush() {
+        if (warmFlushScheduled || pendingWarm.isEmpty()) return
         warmFlushScheduled = true
         ui.postDelayed({
             warmFlushScheduled = false
-            val ids = pendingWarm.toList(); pendingWarm.clear()
+            val ids = pendingWarm.take(12)
+            pendingWarm.removeAll(ids.toSet())
             warmedIds.addAll(ids)
             if (ids.isNotEmpty() && !prefBool("dataSaver", false))
                 exec.execute { try { api.warmSongs(ids) } catch (e: Throwable) {} }
-        }, 900)
+            scheduleWarmFlush() // next batch, if any queued
+        }, 250)
     }
     private fun extendWindow() {
         val c = controller ?: return
@@ -2320,6 +2365,13 @@ class MainActivity : ComponentActivity() {
             overlay.animate().translationY(0f).setDuration(240)
                 .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
         }
+        // Samples/video autoplay: attaching PlayerView (or a focus
+        // blip while the player built) must not leave a just-tapped
+        // song ready-but-paused. Only a deliberate pause stands.
+        if (!userPaused && controller?.currentMediaItem != null &&
+            controller?.playbackState != Player.STATE_ENDED) {
+            controller?.volume = 1f; controller?.play()
+        }
         refreshMini(); tickPlayer()
         } catch (e: Throwable) {
             try {
@@ -2390,6 +2442,13 @@ class MainActivity : ComponentActivity() {
         val durMs = if (c != null && c.duration > 0) c.duration else (currentSong()?.duration?.times(1000) ?: 0)
         (playerViews["dur"] as? TextView)?.text = if (durMs > 0) fmtMs(durMs) else "--:--"
         checkSleepAndClip(); recordStats()
+        // Ready + buffered + paused with no deliberate pause is a
+        // stuck start, not a choice: resume it (throttled by the
+        // 500ms tick itself; a deliberate pause sets userPaused).
+        if (!userPaused && c != null && !c.playWhenReady &&
+            c.playbackState == Player.STATE_READY && c.currentMediaItem != null) {
+            c.volume = 1f; c.play()
+        }
         ui.postDelayed({ tickPlayerLoop(gen) }, 500)
     }
     private fun refreshPlayer() {
@@ -2667,7 +2726,8 @@ class MainActivity : ComponentActivity() {
         if (shared) sharePlaylist(p)
         return p
     }
-    private fun showCreatePlaylist(first: Song? = null) = sheet("Add to playlist") { body, close ->
+    private fun showCreatePlaylist(first: Song? = null) =
+        sheet(if (first != null) "Add to playlist" else "Create playlist") { body, close ->
         if (first != null) {
             val head = LinearLayout(this); head.orientation = LinearLayout.HORIZONTAL; head.gravity = Gravity.CENTER_VERTICAL
             head.addView(img(first.coverUrl, DS.THUMB, DS.THUMB, DS.R_THUMB, first.title))
@@ -2677,6 +2737,7 @@ class MainActivity : ComponentActivity() {
             head.addView(ht, LinearLayout.LayoutParams(0, -2, 1f)); body.addView(head)
         }
         val nameIn = EditText(this); nameIn.hint = "New playlist name"; nameIn.contentDescription = "New playlist name"
+        nameIn.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         nameIn.setTextColor(Color.WHITE); nameIn.setHintTextColor(DS.FAINT)
         nameIn.background = bg(CARD, 12); nameIn.setPadding(dp(16), dp(14), dp(16), dp(14))
         nameIn.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) }
@@ -2707,6 +2768,7 @@ class MainActivity : ComponentActivity() {
             if (first == null) showPlaylist(p)
         }
         create.contentDescription = if (first != null) "Create and add song" else "Create playlist"
+        create.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         body.addView(create)
         if (playlists.isNotEmpty()) {
             body.addView(tv("Add to an existing playlist", DS.T_SUB, MUT, true).apply { setPadding(0, dp(18), 0, dp(6)) })

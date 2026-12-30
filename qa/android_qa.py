@@ -2078,6 +2078,8 @@ class Driver:
         saw_pause = is_playing_ui(seed_nodes or [],
                                   package=self.package)
         audio_checked = False
+        resume_taps = 0
+        last_resume_at = 0.0
         nodes = []
         while time.time() - t0 < timeout:
             nodes, _ = self.dump()
@@ -2108,6 +2110,28 @@ class Driver:
             saw_pause = saw_pause or is_playing_ui(nodes,
                                                    package=self.package)
             pos = playback_position(nodes, package=self.package)
+            # Ready but paused (run21 Samples: buffered 53s,
+            # position 23->23, pwr false): a listener taps Play.
+            # Do that once or twice and still require the position
+            # to advance afterwards -- a paused player is not
+            # verified by the tap, only by playing after it.
+            if (not is_playing_ui(nodes, package=self.package)
+                    and has_player_overlay(nodes, package=self.package)
+                    and resume_taps < 2
+                    and time.time() - last_resume_at > 3):
+                play = best_match(nodes, "Play", exact=True,
+                                  clickable_only=True,
+                                  package=self.package)
+                if play is not None:
+                    print(f"verify_playing[{label}]: player paused "
+                          f"at {pos}s; tapping Play to resume")
+                    resume_taps += 1
+                    last_resume_at = time.time()
+                    if pos is not None:
+                        first_pos = pos
+                        last_pos = pos
+                    self.tap_node(play, settle=0.4)
+                    continue
             if pos is not None:
                 if first_pos is None:
                     first_pos = pos
@@ -2687,6 +2711,25 @@ class Driver:
             if opened or self.crash_dialog(nodes):
                 break
             nodes, _ = self.dump()
+            # Never tap card coordinates again while any player or
+            # mini is up: those coordinates now land on the player
+            # cover/controls and pause the very start being verified
+            # (run21: ready, buffered 53s, position 23->23, pwr
+            # false). Slow dumps can miss the opened check while
+            # playback runs; the player being up is enough to stop
+            # tapping and let verify_playing judge/resume it.
+            if (has_player_overlay(nodes, package=self.package)
+                    or mini_title(nodes, self.screen_h,
+                                  package=self.package)
+                    or best_match(nodes, "Play", exact=True,
+                                  clickable_only=True,
+                                  package=self.package)
+                    or best_match(nodes, "Pause", exact=True,
+                                  clickable_only=True,
+                                  package=self.package)):
+                print("samples: player/mini already up; "
+                      "not retapping card coordinates")
+                break
         if self.crash_dialog(nodes):
             nodes, shot, hier = self.capture("samples-tapped", nodes=nodes)
             self.record("samples item", "fail",
@@ -2943,18 +2986,23 @@ class Driver:
                         "New playlist row not in Library", shot, hier, t0)
             return
         self.tap_node(node, settle=0.4)
+        # Bottom sheet: the Create button sits at the very bottom
+        # of the screen, centre below the usual 85% tap zone
+        # (run21: sheet was up with both labels, but the default
+        # visible_match fraction filtered the button out and the
+        # step failed as "missing name field or Create button").
         nodes, _ = self.wait_for(
             lambda ns: visible_match(
                 ns, "Create playlist", self.screen_w, self.screen_h,
-                exact=True, clickable_only=True,
+                exact=True, clickable_only=True, max_y_frac=0.98,
                 package=self.package),
             timeout=5, label="create playlist sheet")
         field = visible_match(nodes, "New playlist name", self.screen_w,
-                              self.screen_h, exact=True,
+                              self.screen_h, exact=True, max_y_frac=0.98,
                               package=self.package)
         create = visible_match(nodes, "Create playlist", self.screen_w,
                                self.screen_h, exact=True,
-                               clickable_only=True,
+                               clickable_only=True, max_y_frac=0.98,
                                package=self.package)
         if not (field and create):
             nodes, shot, hier = self.capture("add-playlist-sheet",
@@ -2969,7 +3017,7 @@ class Driver:
         nodes, _ = self.dump()
         create = visible_match(nodes, "Create playlist", self.screen_w,
                                self.screen_h, exact=True,
-                               clickable_only=True,
+                               clickable_only=True, max_y_frac=0.98,
                                package=self.package)
         if create is None:
             # Keyboard covers the button: hide it and re-find.
@@ -2978,6 +3026,7 @@ class Driver:
             create = visible_match(nodes, "Create playlist",
                                    self.screen_w, self.screen_h,
                                    exact=True, clickable_only=True,
+                                   max_y_frac=0.98,
                                    package=self.package)
         if create is None:
             nodes, shot, hier = self.capture("add-playlist-sheet",
@@ -3024,9 +3073,30 @@ class Driver:
             self.record("additions: daily mix", "fail",
                         "Daily Mix card not in Explore", shot, hier, t0)
         else:
-            self.tap_node(node, settle=0.4)
-            ok, detail, nodes = self.verify_playing("daily mix",
-                                                    timeout=15)
+            # Centre-left of the card, never its centre: the card
+            # can sit half under the mini player, and a centre tap
+            # there opens/keeps the previous song instead of the
+            # mix (run21: title stayed the Samples video, position
+            # None). If no player opens, re-find and tap once more.
+            for attempt in range(2):
+                point = song_tap_point(node, self.screen_w)
+                if point is None:
+                    break
+                print(f"daily mix tap {attempt + 1} at {point} "
+                      f"bounds={node.bounds}")
+                self.tap(point[0], point[1], settle=0.4)
+                nodes, opened = self.wait_for(
+                    lambda ns: has_player_overlay(
+                        ns, package=self.package) or None,
+                    timeout=5, label="player after daily mix tap")
+                if opened:
+                    break
+                nodes, node = self.find_visible_scrolling(
+                    "Daily Mix", max_swipes=2)
+                if node is None:
+                    break
+            ok, detail, nodes = self.verify_playing(
+                "daily mix", timeout=15, seed_nodes=nodes)
             nodes, shot, hier = self.capture("add-daily-playing",
                                              nodes=nodes)
             self.record("additions: daily mix", "pass" if ok else "fail",
