@@ -306,5 +306,303 @@ class TestPasswordAndSearchHelpers(unittest.TestCase):
             [node(desc="Now playing: X by Y", bounds=(0, 2000, 1080, 2200))]))
 
 
+PKG = "com.yidmusic.app"
+LAUNCHER = "com.google.android.apps.nexuslauncher"
+SETTINGS = "com.android.settings"
+
+
+def app_node(label, bounds=(0, 2200, 270, 2400), **kw):
+    return node(text=label, desc=label, package=PKG, clickable=True,
+                bounds=bounds, **kw)
+
+
+def inside_nodes():
+    return [app_node("Home", selected=True),
+            app_node("Library", (810, 2200, 1080, 2400)),
+            app_node("Settings", (950, 80, 1080, 210))]
+
+
+def launcher_nodes():
+    # run6 hierarchy 22: launcher icons labelled Home/Search.
+    return [node(text="Home", desc="Home", package=LAUNCHER,
+                 clickable=True, bounds=(0, 1800, 270, 2050)),
+            node(text="Search", desc="Search", package=LAUNCHER,
+                 clickable=True, bounds=(270, 1800, 540, 2050)),
+            node(text="YidMusic", desc="Predicted app: YidMusic",
+                 package=LAUNCHER, clickable=True,
+                 bounds=(540, 1800, 810, 2050))]
+
+
+def settings_nodes():
+    # run6 hierarchy 34: Android Settings rows with our labels.
+    return [node(text="Settings", desc="Settings", package=SETTINGS,
+                 clickable=True, bounds=(0, 200, 1080, 350)),
+            node(text="Notifications", desc="Notifications",
+                 package=SETTINGS, clickable=True,
+                 bounds=(0, 350, 1080, 500)),
+            node(text="Family profiles", desc="Family profiles",
+                 package=SETTINGS, clickable=True,
+                 bounds=(0, 500, 1080, 650))]
+
+
+def make_driver():
+    d = object.__new__(qa.Driver)
+    d.package = PKG
+    d.base_url = "https://example.invalid"
+    d.email = "qa@example.com"
+    d.password = "secret"
+    d.screen_w, d.screen_h = 1080, 2400
+    d.counter = 0
+    d._signed_in_once = True
+    d._recovering = False
+    d.relaunches = 0
+    d._dump_in_app = False
+    d._dump_foreign = ""
+    d.records = []
+    d.taps = []
+    d.record = lambda name, status, detail="", shot="", hier="", t0=None: \
+        d.records.append((name, status, detail))
+    d.capture = lambda label: (d._capture_nodes, "s.png", "h.xml")
+    d._capture_nodes = inside_nodes()
+    d.app_pid = lambda: "1234"
+    d.foreground_package = lambda: ""
+    d.recover_anr = lambda nodes: False
+    d.dismiss_update_dialog = lambda nodes=None: False
+    d.dismiss_notification_dialog = lambda nodes=None: False
+    d.crash_dialog = lambda nodes: ""
+    return d
+
+
+class TestForegroundState(unittest.TestCase):
+    def test_launcher_and_settings_are_foreign(self):
+        self.assertEqual(qa.foreground_state(launcher_nodes(), PKG),
+                         (False, LAUNCHER))
+        self.assertEqual(qa.foreground_state(settings_nodes(), PKG),
+                         (False, SETTINGS))
+        self.assertEqual(qa.foreground_state(inside_nodes(), PKG),
+                         (True, ""))
+        self.assertEqual(qa.foreground_state([], PKG), (False, "unknown"))
+
+    def test_dumpsys_wins_over_hierarchy(self):
+        # App nodes in a stale dump do not make Settings foreground ours.
+        self.assertEqual(
+            qa.foreground_state(inside_nodes(), PKG, SETTINGS),
+            (False, SETTINGS))
+        self.assertEqual(qa.foreground_state([], PKG, PKG), (True, ""))
+        # Permission dialog over the app: not tappable app foreground.
+        self.assertEqual(
+            qa.foreground_state(
+                inside_nodes(), PKG, "com.android.permissioncontroller"),
+            (False, "com.android.permissioncontroller"))
+
+    def test_parse_foreground_package(self):
+        self.assertEqual(qa.parse_foreground_package(
+            "  mCurrentFocus=Window{abc u0 com.yidmusic.app/"
+            "com.yidmusic.app.MainActivity}\n"), PKG)
+        self.assertEqual(qa.parse_foreground_package(
+            "  mFocusedApp=ActivityRecord{abc u0 com.android.settings/"
+            ".Settings t42}\n"), SETTINGS)
+        self.assertEqual(qa.parse_foreground_package(
+            "    topResumedActivity=ActivityRecord{abc u0 "
+            "com.google.android.apps.nexuslauncher/.NexusLauncherActivity"
+            " t1}\n"), LAUNCHER)
+        self.assertEqual(qa.parse_foreground_package("nothing"), "")
+
+    def test_labels_filtered_by_package(self):
+        mixed = launcher_nodes() + settings_nodes() + inside_nodes()
+        home = qa.best_match(mixed, "Home", exact=True, prefer_bottom=True,
+                             package=PKG)
+        self.assertEqual(home.package, PKG)
+        self.assertIsNone(qa.best_match(settings_nodes(), "Settings",
+                                        exact=True, package=PKG))
+        self.assertIsNone(qa.visible_match(settings_nodes(), "Notifications",
+                                           1080, 2400, package=PKG))
+        self.assertFalse(qa.is_inside_app(launcher_nodes(), package=PKG))
+        self.assertTrue(qa.is_inside_app(inside_nodes(), package=PKG))
+        self.assertEqual(qa.in_package(mixed, PKG), inside_nodes())
+
+
+class TestEnsureInApp(unittest.TestCase):
+    def test_relaunches_from_launcher_and_waits_inside(self):
+        d = make_driver()
+        dumps = iter([launcher_nodes(), inside_nodes()])
+        d.dump = lambda label=None: (next(dumps), "")
+        starts = []
+        d._start_app = lambda: starts.append(1)
+        d.wait_in_app = lambda timeout=45: (inside_nodes(), "inside")
+        nodes, ok = d.ensure_in_app("bottom bar Samples")
+        self.assertTrue(ok)
+        self.assertEqual(starts, [1])
+        self.assertEqual(d.relaunches, 1)
+        self.assertTrue(qa.is_inside_app(nodes, package=PKG))
+
+    def test_relaunches_from_android_settings(self):
+        d = make_driver()
+        d.dump = lambda label=None: (settings_nodes(), "")
+        d._start_app = lambda: None
+        d.wait_in_app = lambda timeout=45: (inside_nodes(), "inside")
+        _, ok = d.ensure_in_app("additions settings rows")
+        self.assertTrue(ok)
+        self.assertEqual(d.relaunches, 1)
+
+    def test_no_relaunch_when_already_inside(self):
+        d = make_driver()
+        d.dump = lambda label=None: (inside_nodes(), "")
+        d._start_app = lambda: self.fail("must not relaunch")
+        _, ok = d.ensure_in_app("x")
+        self.assertTrue(ok)
+        self.assertEqual(d.relaunches, 0)
+
+    def test_still_outside_after_relaunches_fails(self):
+        d = make_driver()
+        d.dump = lambda label=None: (launcher_nodes(), "")
+        starts = []
+        d._start_app = lambda: starts.append(1)
+        d.wait_in_app = lambda timeout=45: (launcher_nodes(), None)
+        _, ok = d.ensure_in_app("x", timeout=1)
+        self.assertFalse(ok)
+        self.assertEqual(len(starts), 3)
+
+    def test_gate_after_being_inside_signs_in_again(self):
+        d = make_driver()
+        gate = [app_node("Sign in", (80, 920, 1000, 1040)),
+                node(text="Email", desc="Email", package=PKG,
+                     cls="android.widget.EditText", clickable=True,
+                     bounds=(80, 400, 1000, 520))]
+        dumps = iter([gate, inside_nodes()])
+        d.dump = lambda label=None: (next(dumps), "")
+        d.sign_in = lambda: True
+        _, ok = d.ensure_in_app("x")
+        self.assertTrue(ok)
+
+
+class TestTapGuards(unittest.TestCase):
+    def test_tap_node_refuses_foreign_label(self):
+        d = make_driver()
+        tapped = []
+        d.tap = lambda x, y, settle=1.2, allow_foreign=False: \
+            tapped.append((x, y)) or True
+        self.assertFalse(d.tap_node(settings_nodes()[0]))
+        self.assertFalse(d.tap_node(launcher_nodes()[0]))
+        self.assertEqual(tapped, [])
+        self.assertTrue(d.tap_node(inside_nodes()[0]))
+        self.assertEqual(len(tapped), 1)
+        # Permission-dialog Allow is the deliberate exception.
+        allow = node(text="Allow", clickable=True,
+                     package="com.android.permissioncontroller",
+                     bounds=(80, 1200, 1000, 1330))
+        self.assertTrue(d.tap_node(allow, allow_foreign=True))
+
+    def test_raw_tap_and_swipe_refused_outside_app(self):
+        d = make_driver()
+        d._dump_in_app, d._dump_foreign = False, LAUNCHER
+        d.shell = lambda *a, **kw: self.fail("must not tap/swipe outside")
+        d.ensure_in_app = lambda context="", timeout=45: \
+            (launcher_nodes(), False)
+        self.assertFalse(qa.Driver.tap(d, 100, 100, settle=0))
+        self.assertFalse(qa.Driver.swipe_up(d, settle=0))
+
+    def test_back_never_pressed_outside_and_recovers_exit(self):
+        d = make_driver()
+        keys = []
+        d.shell = lambda *a, **kw: keys.append(a) or (0, "")
+        # Already outside and relaunch fails: no Back into Settings.
+        d.ensure_in_app = lambda context="", timeout=45: \
+            (settings_nodes(), False)
+        self.assertFalse(qa.Driver.back(d, settle=0))
+        self.assertEqual(keys, [])
+        # Inside, Back exits, ensure relaunches: back() reports ok.
+        states = iter([(inside_nodes(), True), (inside_nodes(), True)])
+        d.ensure_in_app = lambda context="", timeout=45: next(states)
+        self.assertTrue(qa.Driver.back(d, settle=0))
+        self.assertEqual(len(keys), 1)
+
+
+class TestCascadeSteps(unittest.TestCase):
+    def test_bottom_bar_relaunches_instead_of_tapping_launcher(self):
+        d = make_driver()
+        d.ensure_in_app = lambda context="", timeout=45: \
+            (inside_nodes(), True)
+        tapped = []
+        d.tap_node = lambda n, settle=1.2, allow_foreign=False: \
+            tapped.append(n) or True
+        self.assertTrue(qa.Driver.tap_bottom_bar(d, "Home"))
+        self.assertEqual([n.package for n in tapped], [PKG])
+        self.assertEqual(d.records[-1][1], "pass")
+
+    def test_bottom_bar_fails_without_tapping_when_outside(self):
+        d = make_driver()
+        d.ensure_in_app = lambda context="", timeout=45: \
+            (launcher_nodes(), False)
+        d._capture_nodes = launcher_nodes()
+        d.tap_node = lambda *a, **kw: self.fail("must not tap outside")
+        self.assertFalse(qa.Driver.tap_bottom_bar(d, "Samples"))
+        self.assertEqual(d.records[-1][1], "fail")
+        self.assertIn("not tapping", d.records[-1][2])
+
+    def test_tap_label_never_taps_android_settings(self):
+        d = make_driver()
+        # find_visible_scrolling ensures/relaunches; still outside.
+        d.ensure_in_app = lambda context="", timeout=45: \
+            (settings_nodes(), False)
+        d._capture_nodes = settings_nodes()
+        d.tap_node = lambda *a, **kw: self.fail("must not tap outside")
+        self.assertFalse(qa.Driver._tap_label(
+            d, "Notifications", "Mark all as read",
+            "additions: notifications", max_swipes=0))
+        self.assertEqual(d.records[-1][1], "fail")
+
+    def test_close_player_taps_close_not_back(self):
+        d = make_driver()
+        player = inside_nodes() + [
+            node(desc="Player: X by Y", package=PKG,
+                 bounds=(0, 0, 1080, 2400)),
+            node(desc="Pause", package=PKG, clickable=True,
+                 bounds=(470, 1900, 610, 2040)),
+            node(desc="Close player", package=PKG, clickable=True,
+                 bounds=(40, 80, 160, 200)),
+        ]
+        closed = inside_nodes()
+        dumps = iter([player, closed])
+        d.ensure_in_app = lambda context="", timeout=45: \
+            (player if context == "close player" else closed, True)
+        d.dump = lambda label=None: (next(dumps), "")
+        tapped = []
+        d.tap_node = lambda n, settle=1.2, allow_foreign=False: \
+            tapped.append(n.label) or True
+        d.back = lambda settle=1.0: self.fail("Back must not close player")
+        qa.Driver.close_player_overlay(d)
+        self.assertEqual(tapped, ["Pause", "Close player"])
+
+    def test_close_player_node_filtered_by_package(self):
+        foreign = node(desc="Close player", package=SETTINGS,
+                       clickable=True, bounds=(40, 80, 160, 200))
+        self.assertIsNone(qa.close_player_node([foreign], package=PKG))
+
+    def test_final_state_must_be_inside_app(self):
+        d = make_driver()
+        d.ensure_in_app = lambda context="", timeout=45: \
+            (launcher_nodes(), False)
+        d._capture_nodes = launcher_nodes()
+        d.foreground_package = lambda: LAUNCHER
+        d.tap_bottom_bar = lambda label: self.fail("no tap outside")
+        d.swipe_up = lambda settle=1.0: self.fail("no swipe outside")
+        self.assertFalse(qa.Driver.final_state(d))
+        self.assertEqual(d.records[-1], ("final state", "fail",
+                                         d.records[-1][2]))
+        self.assertIn("not inside the app", d.records[-1][2])
+
+    def test_final_state_recovers_to_home(self):
+        d = make_driver()
+        d.ensure_in_app = lambda context="", timeout=45: \
+            (inside_nodes(), True)
+        d.tap_bottom_bar = lambda label: True
+        d.swipe_up = lambda settle=1.0: True
+        d._capture_nodes = inside_nodes()
+        d.foreground_package = lambda: PKG
+        self.assertTrue(qa.Driver.final_state(d))
+        self.assertEqual(d.records[-1][1], "pass")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

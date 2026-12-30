@@ -339,6 +339,7 @@ class MainActivity : ComponentActivity() {
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 try {
+                    if (isPlaying) extendQueueAfterStart()
                     if (isPlaying && playTapAt > 0) {
                         prefs.edit().putLong("lastStartMs", System.currentTimeMillis() - playTapAt).apply()
                         playTapAt = 0
@@ -351,8 +352,9 @@ class MainActivity : ComponentActivity() {
                     val c = controller ?: return
                     val id = c.currentMediaItem?.mediaId
                     if (id != null && retriedId != id) { retriedId = id; c.prepare(); c.play() }
-                    else if (c.hasNextMediaItem()) { toast("This song could not play. Skipping\u2026"); c.seekToNextMediaItem() }
-                    else toast("This song could not play.")
+                    else { extendQueueAfterStart()
+                        if (c.hasNextMediaItem()) { toast("This song could not play. Skipping\u2026"); c.seekToNextMediaItem(); c.prepare(); c.play() }
+                        else toast("This song could not play.") }
                 } catch (e: Throwable) { toast("This song could not play.") }
             }
         })
@@ -364,7 +366,7 @@ class MainActivity : ComponentActivity() {
             val player = ExoPlayer.Builder(this)
                 .setMediaSourceFactory(DefaultMediaSourceFactory(factory))
                 .setLoadControl(DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(if (prefBool("dataSaver", false)) 4000 else 8000, if (prefBool("highQuality", true)) 45000 else 30000, 400, 800).build())
+                    .setBufferDurationsMs(if (prefBool("dataSaver", false)) 3000 else 6000, if (prefBool("highQuality", true)) 45000 else 30000, 250, 600).build())
                 .setWakeMode(C.WAKE_MODE_NETWORK)
                 .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
@@ -826,6 +828,7 @@ class MainActivity : ComponentActivity() {
     // number is shown separately, so the title itself stays clean.
     fun cleanTitle(t: String) = t.replace(Regex("^\\s*\\d{1,3}\\s*[-.–—]\\s*"), "").trim().ifBlank { t }
     private fun songCard(s: Song, w: Int = shelfCardW()): LinearLayout {
+        noteVisibleForWarm(s)
         val l = LinearLayout(this); l.orientation = LinearLayout.VERTICAL
         l.layoutParams = LinearLayout.LayoutParams(dp(w), -2).apply { rightMargin = dp(DS.GAP) }
         if (s.isVideo) {
@@ -838,6 +841,7 @@ class MainActivity : ComponentActivity() {
         l.safeClick { val list = Catalog.singles(); playSong(list, s); openPlayer() }; return l
     }
     private fun songRow(s: Song, list: List<Song>, sub: String? = null, inset: Int = DS.PAGE): LinearLayout {
+        noteVisibleForWarm(s)
         val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
         row.layoutDirection = View.LAYOUT_DIRECTION_LTR
         row.setPadding(dp(inset), dp(6), dp(4), dp(6))
@@ -1707,6 +1711,8 @@ class MainActivity : ComponentActivity() {
         if (i >= 0) playQueue(list, i) else playQueue(listOf(s) + list, 0)
     }
     private var playRetries = 0
+    private var playGen = 0
+    private var queueExtended = true
     private fun playQueue(list: List<Song>, start: Int) {
         if (list.isEmpty() || start !in list.indices) return
         try {
@@ -1714,22 +1720,101 @@ class MainActivity : ComponentActivity() {
             queue = list; queueIndex = start; pendingSong = list[start]; videoMode = list[start].isVideo; retriedId = null
             playTapAt = System.currentTimeMillis(); clipEndSec = -1
             val c = controller ?: run { initPlayer()
-                if (playRetries++ < 6) ui.postDelayed({ playQueue(list, start) }, 500)
+                if (playRetries++ < 16) ui.postDelayed({ playQueue(list, start) }, 500)
                 else { playRetries = 0; toast("Player could not start. Close and reopen the app.") }; return }
             playRetries = 0
-            // Small window only: handing the player 70 items at once on a
-            // small phone can kill the app before the song even starts.
-            windowStart = maxOf(0, start - 3); windowEnd = minOf(list.size, start + if (prefBool("gapless", true)) 12 else 4)
-            c.setMediaItems(list.subList(windowStart, windowEnd).map { mediaItem(it) }, start - windowStart, 0)
+            // Instant start: hand the player ONLY the tapped song first, so
+            // nothing else competes for the first bytes. The rest of the
+            // queue window is added the moment the song is actually playing
+            // (extendQueueAfterStart), still in time for gapless next.
+            val gen = ++playGen
+            windowStart = start; windowEnd = start + 1; queueExtended = false
+            c.setMediaItems(listOf(mediaItem(list[start])), 0, 0)
             c.shuffleModeEnabled = shuffleOn; c.repeatMode = repeatMode
             c.volume = 1f; c.prepare(); c.play(); refreshMini()
+            scheduleStartWatchdog(gen, list[start].id)
+            warmSongs(list.subList(start + 1, minOf(list.size, start + 4)))
         } catch (e: Throwable) {
             toast("This song could not play. Try again.")
         }
     }
+    // Add the surrounding queue window once the tapped song is playing.
+    private fun extendQueueAfterStart() {
+        if (queueExtended) return
+        val c = controller ?: return
+        if (queue.isEmpty() || queueIndex !in queue.indices) return
+        queueExtended = true
+        try {
+            val afterTo = minOf(queue.size, queueIndex + if (prefBool("gapless", true)) 12 else 4)
+            if (afterTo > windowEnd) {
+                c.addMediaItems(queue.subList(windowEnd, afterTo).map { mediaItem(it) })
+                windowEnd = afterTo
+            }
+            val beforeFrom = maxOf(0, queueIndex - 3)
+            if (beforeFrom < windowStart) {
+                c.addMediaItems(0, queue.subList(beforeFrom, windowStart).map { mediaItem(it) })
+                windowStart = beforeFrom
+            }
+            warmSongs(queue.subList(queueIndex + 1, minOf(queue.size, queueIndex + 4)))
+        } catch (e: Throwable) {}
+    }
+    private fun seekNextSong() { extendQueueAfterStart(); controller?.seekToNextMediaItem() }
+    private fun seekPrevSong() { extendQueueAfterStart(); controller?.seekToPreviousMediaItem() }
+    // A tapped song must never sit buffering in silence: reopen the stream
+    // at 5s and 10s (the server prefix cache is warm by then, and a dead
+    // socket is replaced), and at 15s move on instead of hanging forever.
+    private fun scheduleStartWatchdog(gen: Int, id: String) {
+        listOf(5000L, 10000L, 15000L).forEachIndexed { i, delay ->
+            ui.postDelayed({
+                try {
+                    if (gen != playGen) return@postDelayed
+                    val c = controller ?: return@postDelayed
+                    if (c.currentMediaItem?.mediaId != id || c.isPlaying || !c.playWhenReady) return@postDelayed
+                    if (c.playbackState == Player.STATE_ENDED || c.playbackState == Player.STATE_IDLE) return@postDelayed
+                    if (c.currentPosition > 2000) return@postDelayed
+                    if (i < 2) {
+                        val item = c.currentMediaItem ?: return@postDelayed
+                        if (c.mediaItemCount == 1) {
+                            windowStart = queueIndex; windowEnd = queueIndex + 1; queueExtended = false
+                            c.setMediaItem(item, 0); c.prepare(); c.play()
+                        } else { c.seekTo(c.currentPosition); c.prepare(); c.play() }
+                    } else {
+                        extendQueueAfterStart()
+                        if (c.hasNextMediaItem()) {
+                            toast("This song is taking too long. Skipping\u2026")
+                            c.seekToNextMediaItem(); c.prepare(); c.play()
+                        } else toast("This song is taking too long to start. Check your connection.")
+                    }
+                } catch (e: Throwable) {}
+            }, delay)
+        }
+    }
+    // Warm first-megabyte server cache for songs on screen / next in queue.
+    private val warmedIds = HashSet<String>()
+    private val pendingWarm = LinkedHashSet<String>()
+    private var warmFlushScheduled = false
+    private fun warmSongs(songs: List<Song>) {
+        if (prefBool("dataSaver", false)) return
+        val ids = songs.map { it.id }.filter { warmedIds.add(it) }
+        if (ids.isEmpty()) return
+        exec.execute { try { api.warmSongs(ids) } catch (e: Throwable) {} }
+    }
+    private fun noteVisibleForWarm(s: Song) {
+        if (s.isVideo || warmedIds.contains(s.id) || pendingWarm.size >= 12) return
+        pendingWarm.add(s.id)
+        if (warmFlushScheduled) return
+        warmFlushScheduled = true
+        ui.postDelayed({
+            warmFlushScheduled = false
+            val ids = pendingWarm.toList(); pendingWarm.clear()
+            warmedIds.addAll(ids)
+            if (ids.isNotEmpty() && !prefBool("dataSaver", false))
+                exec.execute { try { api.warmSongs(ids) } catch (e: Throwable) {} }
+        }, 900)
+    }
     private fun extendWindow() {
         val c = controller ?: return
-        if (queue.isEmpty()) return
+        if (queue.isEmpty() || !queueExtended) return
         // Endless radio: refill the queue before it runs out.
         if (radioSeed != null && queueIndex >= queue.size - 10) {
             val more = radioQueue(radioSeed!!).filter { s -> queue.none { it.id == s.id } }
@@ -1792,7 +1877,7 @@ class MainActivity : ComponentActivity() {
             if (controller?.isPlaying == true) controller?.pause() else { controller?.volume = 1f; controller?.play() }
             ui.postDelayed({ refreshMini() }, 120)
         })
-        row.addView(iconBtn(Icon.NEXT, 24, desc = "Next song") { controller?.seekToNextMediaItem() })
+        row.addView(iconBtn(Icon.NEXT, 24, desc = "Next song") { seekNextSong() })
         mini.addView(row)
         // Tap opens · swipe up opens · swipe down dismisses · swipe sideways skips
         var downX = 0f; var downY = 0f; var dragging = false
@@ -1819,8 +1904,8 @@ class MainActivity : ComponentActivity() {
                                     controller?.stop(); controller?.clearMediaItems()
                                     queue = emptyList(); mini.translationY = 0f; mini.alpha = 1f; refreshMini()
                                 }.start() }
-                        dx < -dp(64) -> { mini.translationY = 0f; controller?.seekToNextMediaItem() }
-                        dx > dp(64) -> { mini.translationY = 0f; controller?.seekToPreviousMediaItem() }
+                        dx < -dp(64) -> { mini.translationY = 0f; seekNextSong() }
+                        dx > dp(64) -> { mini.translationY = 0f; seekPrevSong() }
                         else -> mini.animate().translationY(0f).setDuration(160).start()
                     }
                     true }
@@ -1939,11 +2024,11 @@ class MainActivity : ComponentActivity() {
                         dx < -dp(64) && abs(dx) > abs(dy) -> {
                             art.animate().translationX(-dp(60).toFloat()).alpha(0.3f).setDuration(140)
                                 .withEndAction { art.translationX = 0f; art.alpha = 1f }.start()
-                            controller?.seekToNextMediaItem() }
+                            seekNextSong() }
                         dx > dp(64) && abs(dx) > abs(dy) -> {
                             art.animate().translationX(dp(60).toFloat()).alpha(0.3f).setDuration(140)
                                 .withEndAction { art.translationX = 0f; art.alpha = 1f }.start()
-                            controller?.seekToPreviousMediaItem() }
+                            seekPrevSong() }
                         abs(dx) < dp(12) && abs(dy) < dp(12) -> {
                             val wasPlaying = controller?.isPlaying == true
                             if (wasPlaying) controller?.pause() else { controller?.volume = 1f; controller?.play() }
@@ -1984,7 +2069,7 @@ class MainActivity : ComponentActivity() {
             sync(); openPlayer(false) }
         action(Icon.THUMB_DOWN, "Dislike", disliked.contains(s.id)) {
             if (disliked.contains(s.id)) { disliked.remove(s.id); sync(); openPlayer(false) }
-            else { disliked.add(s.id); liked.remove(s.id); sync(); controller?.seekToNextMediaItem() } }
+            else { disliked.add(s.id); liked.remove(s.id); sync(); seekNextSong() } }
         action(if (saved.contains(s.id)) Icon.BOOKMARK_FILL else Icon.BOOKMARK,
             if (saved.contains(s.id)) "Saved" else "Save", saved.contains(s.id)) {
             if (saved.contains(s.id)) saved.remove(s.id) else saved.add(s.id); sync(); openPlayer(false) }
@@ -2024,7 +2109,7 @@ class MainActivity : ComponentActivity() {
             shuffleOn = !shuffleOn; controller?.shuffleModeEnabled = shuffleOn
             toast(if (shuffleOn) "Shuffle on" else "Shuffle off"); openPlayer(false) }
         controls.addView(shuffleBtn, LinearLayout.LayoutParams(0, -2, 1f))
-        controls.addView(iconBtn(Icon.PREV, 32, desc = "Previous song") { controller?.seekToPreviousMediaItem() },
+        controls.addView(iconBtn(Icon.PREV, 32, desc = "Previous song") { seekPrevSong() },
             LinearLayout.LayoutParams(0, -2, 1f))
         val playBox = FrameLayout(this); playBox.background = bg(Color.WHITE, 36)
         playBox.layoutParams = LinearLayout.LayoutParams(dp(72), dp(72))
@@ -2037,7 +2122,7 @@ class MainActivity : ComponentActivity() {
             ui.postDelayed({ refreshPlayer() }, 120)
         }
         controls.addView(playBox); playerViews["playIcon"] = playIcon; playerViews["playBox"] = playBox
-        controls.addView(iconBtn(Icon.NEXT, 32, desc = "Next song") { controller?.seekToNextMediaItem() },
+        controls.addView(iconBtn(Icon.NEXT, 32, desc = "Next song") { seekNextSong() },
             LinearLayout.LayoutParams(0, -2, 1f))
         val repeatIcon = when (repeatMode) {
             Player.REPEAT_MODE_ONE -> Icon.REPEAT_ONE; else -> Icon.REPEAT }
@@ -2913,12 +2998,12 @@ class MainActivity : ComponentActivity() {
                 FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
             b.contentDescription = desc; b.safeClick { click() }; return b
         }
-        controls.addView(big(Icon.PREV, "Previous song") { controller?.seekToPreviousMediaItem() })
+        controls.addView(big(Icon.PREV, "Previous song") { seekPrevSong() })
         controls.addView(big(if (controller?.isPlaying == true) Icon.PAUSE else Icon.PLAY,
             if (controller?.isPlaying == true) "Pause" else "Play", true) {
             if (controller?.isPlaying == true) controller?.pause() else controller?.play()
             ui.postDelayed({ root.removeView(overlay); showCarMode() }, 250) })
-        controls.addView(big(Icon.NEXT, "Next song") { controller?.seekToNextMediaItem() })
+        controls.addView(big(Icon.NEXT, "Next song") { seekNextSong() })
         l.addView(controls)
         val row2 = LinearLayout(this); row2.orientation = LinearLayout.HORIZONTAL; row2.gravity = Gravity.CENTER
         fun small(icon: Icon, label: String, click: () -> Unit) {
@@ -3602,7 +3687,7 @@ class MainActivity : ComponentActivity() {
             "com.yidmusic.PLAY_PAUSE" -> {
                 if (controller?.isPlaying == true) controller?.pause() else controller?.play()
                 refreshMini() }
-            "com.yidmusic.NEXT" -> controller?.seekToNextMediaItem()
+            "com.yidmusic.NEXT" -> seekNextSong()
             "com.yidmusic.OPEN_PLAYER" -> if (currentSong() != null) openPlayer()
             Intent.ACTION_VIEW -> {
                 val uri = intent.data ?: return

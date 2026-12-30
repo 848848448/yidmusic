@@ -150,14 +150,25 @@ class OwnHttpDataSource(private val client: OkHttpClient, private val cookieProv
     }
 
     class Factory(private val cookieProvider: () -> String) : DataSource.Factory {
-        private val client: OkHttpClient = OkHttpClient.Builder()
-            .addNetworkInterceptor { chain ->
-                val host = chain.request().url.host
-                if (host != BASE_HOST) throw IOException("Blocked address: $host")
-                chain.proceed(chain.request())
-            }
-            .connectTimeout(20, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
-        override fun createDataSource(): DataSource = OwnHttpDataSource(client, cookieProvider)
+        override fun createDataSource(): DataSource = OwnHttpDataSource(sharedClient, cookieProvider)
+        companion object {
+            // One shared client/pool for every player (local + service), so a
+            // song tap reuses a warm TLS connection instead of handshaking.
+            // Short read timeout on purpose: a stream that delivers no bytes
+            // for 15s is dead -- error out and let the app reopen it (the
+            // prefix cache is warm by then) instead of buffering silently
+            // for a minute. Normal streaming reads bytes constantly, and a
+            // full buffer pauses loading by closing the source, so 15s of
+            // true silence never happens on a healthy play.
+            val sharedClient: OkHttpClient = OkHttpClient.Builder()
+                .addNetworkInterceptor { chain ->
+                    val host = chain.request().url.host
+                    if (host != BASE_HOST) throw IOException("Blocked address: $host")
+                    chain.proceed(chain.request())
+                }
+                .connectTimeout(10, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS)
+                .pingInterval(10, TimeUnit.SECONDS).build()
+        }
     }
 }
 
@@ -182,7 +193,7 @@ class PlaybackService : MediaLibraryService() {
             val player = ExoPlayer.Builder(this)
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
                 .setLoadControl(DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(10000, 30000, 500, 1000).build())
+                    .setBufferDurationsMs(6000, 30000, 250, 600).build())
                 .setWakeMode(C.WAKE_MODE_NETWORK)
                 .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
                 .setHandleAudioBecomingNoisy(true)

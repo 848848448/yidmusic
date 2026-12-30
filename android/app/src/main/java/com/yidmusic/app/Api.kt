@@ -248,6 +248,12 @@ class Api(ctx: Context) {
         getJson("/api/comments?song=" + android.net.Uri.encode(songId))
     fun postComment(songId: String, text: String): JSONObject? =
         postJson("/api/comments", JSONObject().put("song", songId).put("text", text))
+    // Warm the server's first-megabyte cache for songs about to be tapped,
+    // so the tap itself starts from the edge instead of a cold upstream.
+    fun warmSongs(ids: List<String>) {
+        if (ids.isEmpty()) return
+        postJson("/api/warm", JSONObject().put("ids", JSONArray(ids.take(20))))
+    }
     class AuthException : Exception("signed out")
 }
 
