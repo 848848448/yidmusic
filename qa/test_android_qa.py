@@ -1323,6 +1323,17 @@ class TestRun21Failures(unittest.TestCase):
             [create], "Create playlist", 1080, 2400, exact=True,
             clickable_only=True, max_y_frac=0.98, package=PKG), create)
 
+    def test_post_json_timeout_is_retryable_not_crash(self):
+        orig = qa.urllib.request.urlopen
+        qa.urllib.request.urlopen = lambda req, timeout=30: \
+            (_ for _ in ()).throw(TimeoutError("timed out"))
+        try:
+            status, body = qa._post_json("https://example.invalid/x", {})
+        finally:
+            qa.urllib.request.urlopen = orig
+        self.assertEqual(status, 0)
+        self.assertIn("TimeoutError", body)
+
     def test_verify_playing_resumes_paused_ready_player(self):
         # Run21 Samples: ready, buffered, position stuck at 23,
         # pwr false. Verify taps Play once, then still requires

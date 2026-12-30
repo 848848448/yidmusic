@@ -886,6 +886,11 @@ def _post_json(url: str, payload: dict, timeout: int = 30):
             return resp.status, body
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode("utf-8", "replace")
+    except Exception as e:
+        # Timeout / connection reset while the server is busy
+        # (run22 signup: 503 error 1102, and a local probe timed
+        # out at 30s): a retryable failure, not a driver crash.
+        return 0, f"{type(e).__name__}: {e}"
 
 
 def _server_error(body: str) -> str:
@@ -898,7 +903,7 @@ def _server_error(body: str) -> str:
 def create_account(base_url: str, run_tag: str, env_file: str | None) -> int:
     base = base_url.rstrip("/")
     last_err = ""
-    for attempt in range(1, 4):
+    for attempt in range(1, 7):
         email = random_qa_email(run_tag)
         password = random_password()
         # Mask before anything could echo them (GitHub Actions log masking).
@@ -915,14 +920,14 @@ def create_account(base_url: str, run_tag: str, env_file: str | None) -> int:
             # few times, then fall through to a fresh account instead
             # of failing the whole run on one lost write.
             s2, b2 = 0, ""
-            for verify in range(4):
+            for verify in range(6):
                 s2, b2 = _post_json(f"{base}/api/auth/signin",
                                     {"email": email, "password": password})
                 if s2 == 200:
                     break
                 print(f"Signin verification attempt {verify + 1} failed "
                       f"(HTTP {s2}): {_server_error(b2)}")
-                time.sleep(3)
+                time.sleep(3 + verify * 3)
             if s2 != 200:
                 last_err = (f"signup 200 but signin HTTP {s2}: "
                             f"{_server_error(b2)}")
@@ -948,7 +953,10 @@ def create_account(base_url: str, run_tag: str, env_file: str | None) -> int:
             # collision, which one retry covers.
             if "already" not in last_err.lower() or attempt >= 2:
                 break
-        time.sleep(3 * attempt)
+        # 5xx / timeout (server busy, error 1102): back off longer
+        # each time instead of burning all attempts inside one
+        # busy minute (run22 lost the whole run to this).
+        time.sleep(min(45, 5 * (2 ** (attempt - 1))))
     print(f"::error::Could not create a QA account via {base}/api/auth/signup "
           f"({last_err}). If signup is closed or the runner IP is "
           f"rate-limited, sign-in QA cannot run with a fresh account.")
