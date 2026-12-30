@@ -762,6 +762,10 @@ class Driver:
                     screenshot=shot, hierarchy=hier,
                     seconds=round(time.time() - t0, 1) if t0 else 0.0)
         self.report.steps.append(step)
+        if status == "fail":
+            # Public annotation: failing steps readable without log access.
+            print(f"::error title=QA FAIL {name}::" +
+                  detail.replace("%", "%25").replace("\n", " "))
         print(f"[{status.upper()}] {name}"
               + (f" -- {step.detail}" if step.detail else ""))
         return step
@@ -1744,7 +1748,7 @@ class Driver:
         for label, marker, name in pages:
             # Settings rebuilds at the top on Back, so each search
             # scrolls down from the top of the page.
-            self._tap_label(label, marker, name, max_swipes=8)
+            self._tap_label(label, marker, name, max_swipes=14)
             nodes, _ = self.dump()
             if not best_match(nodes, "Check for updates", exact=True) and \
                     not best_match(nodes, "Sign out", exact=True) and \
@@ -1757,7 +1761,7 @@ class Driver:
                 if st:
                     self.tap_node(st, settle=2.0)
         # Car mode opens and exits cleanly.
-        nodes, node = self.find_visible_scrolling("Open car mode", max_swipes=8)
+        nodes, node = self.find_visible_scrolling("Open car mode", max_swipes=14)
         t0 = time.time()
         if node is None:
             self.record("additions: car mode", "fail",
