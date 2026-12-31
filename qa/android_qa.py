@@ -1843,6 +1843,18 @@ class Driver:
             nodes, shot, hier = self.capture(label, nodes=nodes)
             state = state or gate_or_inside(nodes, package=self.package)
         dialog = self.crash_dialog(nodes)
+        # Foreign ANR (e.g. Pixel Launcher on a cold emulator) is infra,
+        # not our app: tap Wait and relaunch, up to 2 retries. Our own
+        # crash dialog still fails hard.
+        retries = 0
+        while dialog and "yidmusic" not in dialog.lower() and retries < 2:
+            if not self.recover_anr(nodes):
+                break
+            retries += 1
+            self._start_app()
+            nodes, state = self.wait_gate_or_inside(timeout=45)
+            nodes, shot, hier = self.capture(label, nodes=nodes)
+            dialog = self.crash_dialog(nodes)
         if dialog:
             self.record("launch app", "fail",
                         f"crash/ANR dialog: {dialog}", shot, hier, t0)
