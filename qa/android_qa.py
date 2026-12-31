@@ -2035,8 +2035,14 @@ class Driver:
             # API-verified): a listener taps Sign in again. Retry
             # the whole form up to 3 submits before failing; a
             # wrong-password/closed error is never retried.
+            # "email or password is wrong" too: credentials were
+            # API-verified at create-account, so this is a stale
+            # server isolate that has not seen the new account yet
+            # (run38). Waiting and resubmitting cannot mask a real
+            # wrong password.
             if _attempt < 4 and err and any(k in err.lower() for k in
-                    ("sign-in failed", "no connection", "try again")):
+                    ("sign-in failed", "no connection", "try again",
+                     "email or password is wrong")):
                 print(f"sign-in attempt {_attempt} got {err!r}; "
                       "retrying submit")
                 self._sleep(5 * _attempt)
