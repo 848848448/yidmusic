@@ -817,6 +817,41 @@ def bottom_bar_tap_points(nodes, label, screen_h: int = 0,
     return out
 
 
+def visible_control(nodes, label, screen_w: int = 0,
+                    screen_h: int = 0, package=None):
+    """Player control (Play/Pause/Next song) whose centre is really
+    on screen. best_match alone picks a control below the fold of
+    the player's ScrollView (artwork + actions + seek push the
+    controls off a short screen): its centre can sit past the
+    screen bottom, so the tap lands on whatever is under that
+    point -- or nowhere -- and Pause/Next silently do nothing
+    while the hierarchy still shows the label."""
+    return visible_match(nodes, label, screen_w, screen_h, exact=True,
+                         clickable_only=True, max_y_frac=0.98,
+                         package=package)
+
+
+def card_tap_point(node, nodes, screen_w: int = 0,
+                   screen_h: int = 0, package=None):
+    """Tap point on a shelf card (Daily Mix) that stays in the
+    card's VISIBLE part: centre-left x, and y clamped above the
+    mini player / bottom bar. A card half under the mini has its
+    centre under the mini, so a centre tap opens the previous
+    song instead of the card. None when too little of the card
+    shows to tap safely (caller scrolls and re-finds)."""
+    point = song_tap_point(node, screen_w)
+    if point is None or not node.bounds:
+        return None
+    limit = content_bottom_limit(nodes, screen_h, package=package)
+    top, bottom = node.bounds[1], node.bounds[3]
+    visible_bottom = min(bottom, limit) if limit else bottom
+    if visible_bottom - top < 48:
+        return None
+    y = min(point[1], visible_bottom - 24)
+    y = max(y, top + 24)
+    return (point[0], y)
+
+
 def keyboard_in_hierarchy(nodes) -> bool:
     """True when an IME window's nodes are in the dump: the keyboard
     is up over the bottom bar, so bar taps land on keys, not tabs."""
@@ -2027,10 +2062,15 @@ class Driver:
         # Foreground first: on the launcher this label is an app icon
         # (Home/Search) and tapping it cascades outside the app.
         nodes, in_app = self.ensure_in_app(f"bottom bar {label}")
-        if in_app and any(n.desc == "Search songs, albums, artists"
-                          for n in in_package(nodes, self.package)):
-            # Search overlay left up covers the bar (its Back may
-            # have only closed the keyboard): close it, then re-dump.
+        # Search overlay left up covers the bar. One Back may only
+        # hide its keyboard and leave the overlay up, so Back until
+        # the search marker is really gone (max 3), re-dumping each
+        # time -- a bar tap under the overlay never selects.
+        for _ in range(3):
+            if not (in_app and any(
+                    n.desc == "Search songs, albums, artists"
+                    for n in in_package(nodes, self.package))):
+                break
             print(f"bottom bar {label}: closing search overlay first")
             self.back(settle=0.4, verify=False)
             nodes, in_app = self.ensure_in_app(f"bottom bar {label}")
@@ -2200,6 +2240,27 @@ class Driver:
         # Started playback configurations name the owning package nearby.
         return self.package in out and ("state:started" in out or "started" in out.lower())
 
+    def find_player_control(self, label, nodes):
+        """On-screen player control, scrolling the player once if
+        the controls sit below its fold. Returns (nodes, node|None);
+        never returns an off-screen node to tap blind."""
+        node = visible_control(nodes, label, self.screen_w,
+                               self.screen_h, package=self.package)
+        if node is not None:
+            return nodes, node
+        if has_player_overlay(nodes, package=self.package) \
+                and best_match(nodes, label, exact=True,
+                               clickable_only=True,
+                               package=self.package) is not None:
+            print(f"player control {label!r} below the fold; "
+                  "scrolling player up")
+            if self.swipe_up():
+                nodes, _ = self.dump()
+                node = visible_control(nodes, label, self.screen_w,
+                                       self.screen_h,
+                                       package=self.package)
+        return nodes, node
+
     def verify_playing(self, label: str, timeout=30, poll=0.1,
                        seed_nodes=None):
         """Poll until the position advances (2s+ alone, or 1s+ with
@@ -2269,9 +2330,7 @@ class Driver:
                     and has_player_overlay(nodes, package=self.package)
                     and resume_taps < 2
                     and time.time() - last_resume_at > 3):
-                play = best_match(nodes, "Play", exact=True,
-                                  clickable_only=True,
-                                  package=self.package)
+                nodes, play = self.find_player_control("Play", nodes)
                 if play is not None:
                     print(f"verify_playing[{label}]: player paused "
                           f"at {pos}s; tapping Play to resume")
@@ -2542,8 +2601,9 @@ class Driver:
             if not in_app or not has_player_overlay(nodes,
                                                     package=self.package):
                 return
-            pause = best_match(nodes, "Pause", exact=True,
-                               clickable_only=True, package=self.package)
+            pause = visible_control(nodes, "Pause", self.screen_w,
+                                    self.screen_h,
+                                    package=self.package)
             if pause:
                 # Close node is in the same dump; tapping Pause does
                 # not move it, so no dump between the two taps.
@@ -2787,8 +2847,7 @@ class Driver:
         t1 = time.time()
         if self._dirty:
             nodes, _ = self.dump()
-        nxt = best_match(nodes, "Next song", exact=True,
-                         clickable_only=True, package=self.package)
+        nodes, nxt = self.find_player_control("Next song", nodes)
         if nxt is None:
             nodes, shot, hier = self.capture("next-missing", nodes=nodes)
             self.record("next song", "fail", "no Next song control",
@@ -2804,8 +2863,7 @@ class Driver:
         t2 = time.time()
         if self._dirty:
             nodes, _ = self.dump()
-        pause = best_match(nodes, "Pause", exact=True,
-                           clickable_only=True, package=self.package)
+        nodes, pause = self.find_player_control("Pause", nodes)
         if pause is None:
             nodes, shot, hier = self.capture("pause-missing", nodes=nodes)
             self.record("pause song", "fail", "no Pause control while playing",
@@ -2823,9 +2881,7 @@ class Driver:
             # bounds / overlay edge) or playback resumed. A listener
             # taps Pause again; do that once from a fresh dump and
             # still require Play afterwards.
-            pause2 = best_match(nodes, "Pause", exact=True,
-                                clickable_only=True,
-                                package=self.package)
+            nodes, pause2 = self.find_player_control("Pause", nodes)
             if pause2 is not None:
                 retapped = True
                 print("pause: still playing after first tap; "
@@ -2959,8 +3015,9 @@ class Driver:
                     f"{player_title(nodes, package=self.package)!r}; {detail}",
                     shot, hier, t0)
         if ok:
-            pause = best_match(nodes, "Pause", exact=True,
-                               clickable_only=True, package=self.package)
+            pause = visible_control(nodes, "Pause", self.screen_w,
+                                    self.screen_h,
+                                    package=self.package)
             if pause:
                 self.tap_node(pause, settle=0.3)
         # Close player control from the same dump; safe Back
@@ -3347,9 +3404,17 @@ class Driver:
             # mix (run21: title stayed the Samples video, position
             # None). If no player opens, re-find and tap once more.
             for attempt in range(2):
-                point = song_tap_point(node, self.screen_w)
+                point = card_tap_point(node, nodes, self.screen_w,
+                                       self.screen_h,
+                                       package=self.package)
                 if point is None:
-                    break
+                    # Too little of the card above the mini/bar to
+                    # tap: scroll it fully into view and re-find.
+                    nodes, node = self.find_visible_scrolling(
+                        "Daily Mix", max_swipes=2)
+                    if node is None:
+                        break
+                    continue
                 print(f"daily mix tap {attempt + 1} at {point} "
                       f"bounds={node.bounds}")
                 self.tap(point[0], point[1], settle=0.4)
@@ -3373,9 +3438,8 @@ class Driver:
                 # skipping a dead track; the detail keeps the first
                 # track's failure visible either way.
                 first_title = player_title(nodes, package=self.package)
-                nxt = best_match(nodes, "Next song", exact=True,
-                                 clickable_only=True,
-                                 package=self.package)
+                nodes, nxt = self.find_player_control(
+                    "Next song", nodes)
                 if nxt is not None:
                     print(f"daily mix: first track {first_title!r} "
                           "did not verify; tapping Next song")
@@ -3631,13 +3695,13 @@ class Driver:
         t0 = time.time()
         nodes, in_app = self.ensure_in_app("final state")
         if in_app:
-            self.tap_bottom_bar("Home", evidence=False)
+            self.tap_bottom_bar("Home", evidence=False, force=True)
             nodes, in_app = self.ensure_in_app("final state check")
         if not (in_app and is_inside_app(nodes, package=self.package)):
             # One more relaunch + Home attempt before failing.
             nodes, in_app = self.ensure_in_app("final state retry")
             if in_app:
-                self.tap_bottom_bar("Home", evidence=False)
+                self.tap_bottom_bar("Home", evidence=False, force=True)
                 nodes, in_app = self.ensure_in_app("final state recheck")
         home_now = best_match(nodes, "Home", exact=True,
                               prefer_bottom=True, package=self.package)
@@ -3657,7 +3721,7 @@ class Driver:
                                   package=self.package)
             if in_app and not (home_now and (home_now.selected
                                              or home_now.checked)):
-                self.tap_bottom_bar("Home", evidence=False)
+                self.tap_bottom_bar("Home", evidence=False, force=True)
                 nodes, in_app = self.ensure_in_app(
                     "final state back recheck")
         nodes, shot, hier = self.capture("final-home", nodes=nodes)

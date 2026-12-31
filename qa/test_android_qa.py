@@ -1625,6 +1625,56 @@ class TestRun53019185087(unittest.TestCase):
         self.assertEqual(d.records[-1][0], "final state")
         self.assertEqual(d.records[-1][1], "pass")
 
+class TestVisiblePlayerControls(unittest.TestCase):
+    def test_visible_control_rejects_below_fold_pause(self):
+        # Player ScrollView: Pause exists in hierarchy but its
+        # centre is past the screen bottom -- tapping it is blind.
+        nodes = [app_node("Pause", (470, 2350, 610, 2490)),
+                 app_node("Player: A by B", (0, 0, 1080, 2400))]
+        self.assertIsNone(qa.visible_control(
+            nodes, "Pause", 1080, 2400, package=PKG))
+        nodes[0] = app_node("Pause", (470, 1900, 610, 2040))
+        self.assertIsNotNone(qa.visible_control(
+            nodes, "Pause", 1080, 2400, package=PKG))
+
+    def test_find_player_control_scrolls_player_once(self):
+        d = make_driver()
+        below = [app_node("Player: A by B", (0, 0, 1080, 2400)),
+                 app_node("Pause", (470, 2350, 610, 2490))]
+        above = [app_node("Player: A by B", (0, 0, 1080, 2400)),
+                 app_node("Pause", (470, 1900, 610, 2040))]
+        swipes = []
+        d.swipe_up = lambda settle=0.25: swipes.append(1) or True
+        d.dump = lambda label=None: (above, "")
+        nodes, node_ = qa.Driver.find_player_control(d, "Pause", below)
+        self.assertEqual(swipes, [1])
+        self.assertIsNotNone(node_)
+        self.assertEqual(node_.bounds, (470, 1900, 610, 2040))
+
+    def test_card_tap_point_clamps_above_mini(self):
+        # Daily Mix card half under the mini player: centre y is
+        # under the mini, tap must land in the visible part.
+        card = app_node("Daily Mix", (40, 1900, 500, 2300))
+        nodes = [card,
+                 app_node("Home", (0, 2200, 270, 2400),
+                          selected=True),
+                 node(text="", desc="Now playing: X by Y (playing)",
+                      package=PKG, clickable=True,
+                      bounds=(0, 2030, 1080, 2200))]
+        point = qa.card_tap_point(card, nodes, 1080, 2400,
+                                  package=PKG)
+        self.assertIsNotNone(point)
+        self.assertLess(point[1], 2030)
+        self.assertGreaterEqual(point[1], 1924)
+
+    def test_card_tap_point_none_when_barely_visible(self):
+        card = app_node("Daily Mix", (40, 2180, 500, 2580))
+        nodes = [card, app_node("Home", (0, 2200, 270, 2400),
+                                selected=True)]
+        self.assertIsNone(qa.card_tap_point(
+            card, nodes, 1080, 2400, package=PKG))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

@@ -478,12 +478,13 @@ class MainActivity : ComponentActivity() {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 try {
                     when (playbackState) {
-                        // Ready: hand over the rest of the queue window
-                        // now, not only after the position crosses 2s.
-                        // A short preview/clip could end before that
-                        // and sit ended with no next item in the player
-                        // (QA daily mix: title stuck, never verified).
-                        Player.STATE_READY -> extendQueueAfterStart()
+                        // No queue extension on READY: adding up to a
+                        // dozen items then lets the player load ahead
+                        // against the song that just started, and the
+                        // 3-item window already covers Next and a
+                        // short clip ending. Extension waits until
+                        // the position is really moving (checkStartStall
+                        // / onIsPlayingChanged), as before.
                         Player.STATE_ENDED -> ui.post {
                             val next = queueIndex + 1
                             if (!userPaused && next in queue.indices &&
@@ -2268,12 +2269,32 @@ class MainActivity : ComponentActivity() {
         stallReopened = true
         stallLastPos = -1L
         stallPosChangedAt = System.currentTimeMillis()
+        // Warm the next songs now: if this start still fails and the
+        // watchdog skips at 5-8s, the skip target must not be cold
+        // (visible-song warming is paused while a start stalls).
+        if (queueIndex + 1 in queue.indices)
+            warmSongs(queue.subList(queueIndex + 1,
+                minOf(queue.size, queueIndex + 3)))
         val item = c.currentMediaItem ?: return
-        if (c.mediaItemCount == 1) {
+        // Truly reopen the stream, preserving the queue window:
+        // seekTo(currentPosition)+prepare on a multi-item player
+        // can keep the same dead load instead of opening a fresh
+        // one (the window is 3 items since the instant-start fix,
+        // so the old single-item reopen path never ran).
+        if (queueIndex in queue.indices &&
+            queue[queueIndex].id == item.mediaId &&
+            windowStart <= queueIndex && queueIndex < windowEnd) {
+            queueExtended = false
+            c.setMediaItems(
+                queue.subList(windowStart, windowEnd)
+                    .map { mediaItem(it) },
+                queueIndex - windowStart, 0)
+        } else {
             windowStart = queueIndex; windowEnd = queueIndex + 1
             queueExtended = false
-            c.setMediaItem(item, 0); c.prepare(); c.play()
-        } else { c.seekTo(c.currentPosition); c.prepare(); c.play() }
+            c.setMediaItem(item, 0)
+        }
+        c.prepare(); c.play()
     }
     // Warm first-megabyte server cache for songs on screen / next in queue.
     private val warmedIds = HashSet<String>()
@@ -2813,8 +2834,11 @@ class MainActivity : ComponentActivity() {
         // pauses (and sleep/clip pauses) within one tick whenever
         // userPaused had not been set by the listener yet. A stuck
         // start is resumed by checkStartStall, inside its start
-        // window only.
-        ui.postDelayed({ tickPlayerLoop(gen) }, 1000)
+        // window only. 500ms tick: position text only changes once
+        // a second and the state label is stable now, so this no
+        // longer floods accessibility -- and a 1s tick delayed the
+        // visible position/Pause sync by up to a second.
+        ui.postDelayed({ tickPlayerLoop(gen) }, 500)
     }
     private fun refreshPlayer() {
         if (playerOverlay == null) return
