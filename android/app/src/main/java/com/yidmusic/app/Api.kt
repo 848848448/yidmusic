@@ -129,25 +129,25 @@ object Catalog {
     private var samplesCache: List<Song>? = null
     private var musicVideosCache: List<Song>? = null
     private var albumTrackIdsCache: Set<String>? = null
-    val byId: Map<String, Song> get() = byIdCache ?: songs.associateBy { it.id }.also { byIdCache = it }
+    val byId: Map<String, Song> @Synchronized get() = byIdCache ?: songs.associateBy { it.id }.also { byIdCache = it }
     // Warm every derived list on the loading thread, so the first
     // Home/Samples/Library/Settings build on the main thread never
     // pays the grouping/sorting cost while a tap is waiting.
-    fun precompute() {
+    @Synchronized fun precompute() {
         try { byId; playable(); videos(); singles(); songSingles(); pureSingles(); samples()
             albums(); weddings(); artists() } catch (e: Throwable) {}
     }
     fun realArtist(s: Song) = s.artist.isNotBlank() && s.artist != "YidMusic" && s.artist != "Unknown artist"
     private val promo = Regex("discount|% off|\\bsale\\b|promo|tickets|festival|\\bnews\\b|election|protest|police|gaza|trump|mayor|food for thought|chanukah discount", RegexOption.IGNORE_CASE)
-    fun playable(): List<Song> = playableCache ?: songs.filter { it.classified || !(it.isVideo && !realArtist(it)) && !(it.isVideo && promo.containsMatchIn(it.title)) }.also { playableCache = it }
+    @Synchronized fun playable(): List<Song> = playableCache ?: songs.filter { it.classified || !(it.isVideo && !realArtist(it)) && !(it.isVideo && promo.containsMatchIn(it.title)) }.also { playableCache = it }
     private var videosCache: List<Song>? = null
-    fun videos(): List<Song> = videosCache ?: musicVideos().also { videosCache = it }
-    fun singles(): List<Song> = singlesCache ?: playable().filter { !it.wedding }.also { singlesCache = it }
-    fun songSingles(): List<Song> = songSinglesCache ?: playable().filter { !it.wedding && !it.isVideo }.also { songSinglesCache = it }
+    @Synchronized fun videos(): List<Song> = videosCache ?: musicVideos().also { videosCache = it }
+    @Synchronized fun singles(): List<Song> = singlesCache ?: playable().filter { !it.wedding }.also { singlesCache = it }
+    @Synchronized fun songSingles(): List<Song> = songSinglesCache ?: playable().filter { !it.wedding && !it.isVideo }.also { songSinglesCache = it }
     // True singles only: no album tracks, no wedding tracks, no videos/samples.
-    fun pureSingles(): List<Song> = pureSinglesCache ?: songSingles().filter { !isAlbumTrack(it) }.also { pureSinglesCache = it }
-    fun samples(): List<Song> = samplesCache ?: playable().filter { it.isSample }.also { samplesCache = it }
-    fun musicVideos(): List<Song> = musicVideosCache ?: playable().filter { !it.wedding && it.isMusicVideo }.also { musicVideosCache = it }
+    @Synchronized fun pureSingles(): List<Song> = pureSinglesCache ?: songSingles().filter { !isAlbumTrack(it) }.also { pureSinglesCache = it }
+    @Synchronized fun samples(): List<Song> = samplesCache ?: playable().filter { it.isSample }.also { samplesCache = it }
+    @Synchronized fun musicVideos(): List<Song> = musicVideosCache ?: playable().filter { !it.wedding && it.isMusicVideo }.also { musicVideosCache = it }
     // Album track: cls=album decides. Fallback (unclassified): an album
     // name shared by 2+ songs of the same singer. A lone song carrying
     // an album name is a single, not a one-song album, and cls=single
@@ -171,7 +171,7 @@ object Catalog {
     // album and a lone album-named song is a single; neither is ever
     // counted or shown as an album. Case/space variants of one album
     // name are one album.
-    fun albums(): List<Album> { albumsCache?.let { return it }
+    @Synchronized fun albums(): List<Album> { albumsCache?.let { return it }
         val m = LinkedHashMap<String, MutableList<Song>>()
         for (s in songSingles()) {
             if (!realArtist(s) || !isAlbumTrack(s)) continue
@@ -192,7 +192,7 @@ object Catalog {
     }
     private val trackNoRe = Regex("^(\\d+)\\b")
     fun trackNo(s: Song) = trackNoRe.find(s.title)?.groupValues?.get(1)?.toIntOrNull() ?: 999
-    fun weddings(): List<Wedding> { weddingsCache?.let { return it }
+    @Synchronized fun weddings(): List<Wedding> { weddingsCache?.let { return it }
         val m = LinkedHashMap<String, MutableList<Song>>()
         for (s in playable().filter { it.wedding }) {
             val day = (s.date ?: "").take(10)
@@ -217,7 +217,7 @@ object Catalog {
         }.sortedWith(compareByDescending<Wedding> { it.day }.thenByDescending { it.recent })
             .also { weddingsCache = it }
     }
-    fun artists(): List<Artist> { artistsCache?.let { return it }
+    @Synchronized fun artists(): List<Artist> { artistsCache?.let { return it }
         val m = LinkedHashMap<String, MutableList<Song>>()
         // Count only what is actually visible/playable, by kind, so the
         // numbers on an artist card match the lists on the artist page:

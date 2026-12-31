@@ -3549,6 +3549,8 @@ class Driver:
         self.report.crashes = crashes
         diag = [ln.strip()[-220:] for ln in logcat.splitlines()
                 if "YidMusic" in ln and ("tab " in ln or "song tap" in ln
+                or "player open" in ln or "player build failed" in ln
+                or "play start failed" in ln
                 or "settings open" in ln or "search open" in ln)
                 or "isn't responding" in ln or "ANR in" in ln
                 or "Skipped" in ln and "frames" in ln

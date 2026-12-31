@@ -46,7 +46,8 @@ const val FEEDBACK_UI = true // owner approved feedback pictures 2026-12-29; ema
 class MainActivity : ComponentActivity() {
     private lateinit var api: Api
     private val exec = Executors.newCachedThreadPool()
-    private val imgExec = Executors.newFixedThreadPool(4)
+    private val imgExec = Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "ym-img").apply { priority = Thread.MIN_PRIORITY + 1 } }
     private val ui = Handler(Looper.getMainLooper())
     private var user: User? = null
     // Bumped on every sign-in/out: a slow startup /api/auth/me answer
@@ -177,7 +178,19 @@ class MainActivity : ComponentActivity() {
         frame.addView(ph, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         val iv = ImageView(this); iv.scaleType = if (fit) ImageView.ScaleType.FIT_CENTER else ImageView.ScaleType.CENTER_CROP
         frame.addView(iv, FrameLayout.LayoutParams(-1, -1))
-        if (!url.isNullOrBlank()) loadImg(url, iv, dp(w), dp(h))
+        if (!url.isNullOrBlank()) {
+            // Load only once on screen: covers built for a page that
+            // is replaced before attaching never burn network/decode
+            // ahead of the visible page or a song start.
+            if (frame.isAttachedToWindow) loadImg(url, iv, dp(w), dp(h))
+            else frame.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    v.removeOnAttachStateChangeListener(this)
+                    loadImg(url, iv, dp(w), dp(h))
+                }
+                override fun onViewDetachedFromWindow(v: View) {}
+            })
+        }
         return frame
     }
     // In-flight cover loads by key: every page rebuild used to enqueue
@@ -194,6 +207,10 @@ class MainActivity : ComponentActivity() {
         synchronized(imgInFlight) {
             val waiting = imgInFlight[key]
             if (waiting != null) { waiting.add(java.lang.ref.WeakReference(iv)); return }
+            // Cap in-flight covers: a page with 60 covers must not
+            // queue 60 downloads/decodes that flood the main thread
+            // with bitmap uploads and starve taps/dumps (run33).
+            if (imgInFlight.size >= 24) return
             imgInFlight[key] = mutableListOf(java.lang.ref.WeakReference(iv))
         }
         imgExec.execute {
@@ -754,7 +771,11 @@ class MainActivity : ComponentActivity() {
             try {
                 val fresh = api.loadSongs()
                 val changed = fresh.size != Catalog.songs.size
-                Catalog.songs = fresh; Catalog.precompute()
+                // Swapping in a same-size catalog clears every derived
+                // cache and races the main thread rebuilding them
+                // under the listener's taps; only swap on real change.
+                if (changed || Catalog.songs.isEmpty()) {
+                    Catalog.songs = fresh; Catalog.precompute() }
                 ui.post {
                     if (user == null) return@post
                     lastCatalogAt = System.currentTimeMillis()
@@ -807,7 +828,7 @@ class MainActivity : ComponentActivity() {
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES })
             l.foreground = ripple(true); l.contentDescription = label; l.isSelected = active
             l.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            l.safeClick { if (tab != key || backStack.isNotEmpty()) showTab(key) }
+            l.safeClick { Log.i("YidMusic", "tab tap $key from $tab"); if (tab != key || backStack.isNotEmpty()) showTab(key) }
             bottomBar.addView(l, LinearLayout.LayoutParams(0, -1, 1f))
         }
     }
@@ -879,7 +900,7 @@ class MainActivity : ComponentActivity() {
         l.layoutDirection = View.LAYOUT_DIRECTION_LTR
         l.setPadding(0, dp(4), 0, dp(28))
         build(l); scroll.addView(l); content.addView(scroll, FrameLayout.LayoutParams(-1, -1))
-        content.alpha = 0f; content.animate().alpha(1f).setDuration(140).start()
+        content.alpha = 1f
     }
     // Header + lazy RecyclerView body for long lists.
     private fun listPage(rebuild: () -> Unit, header: (LinearLayout) -> Unit, rv: RecyclerView) {
@@ -893,7 +914,7 @@ class MainActivity : ComponentActivity() {
         rv.itemAnimator = null
         l.addView(rv, LinearLayout.LayoutParams(-1, 0, 1f))
         content.addView(l, FrameLayout.LayoutParams(-1, -1))
-        content.alpha = 0f; content.animate().alpha(1f).setDuration(140).start()
+        content.alpha = 1f
       } catch (e: Throwable) { toast("Something went wrong. Try again.") }
     }
     private fun pushBack() { currentPage?.let { b -> backStack.add(b) } }
@@ -1135,23 +1156,32 @@ class MainActivity : ComponentActivity() {
         val albums = Catalog.albums(); val singles = Catalog.singles()
         val weddings = Catalog.weddings(); val artists = Catalog.artists()
         section(l, "New releases", "${albums.size} albums • newest first") { showAlbums() }
-        shelf(l, albums.take(12).map { albumCard(it) })
-        madeForYou(l)
-        val newSongs = visiblePureSingles().byNew({ it.newTs }, { it.isNewTagged }).take(10)
+        shelf(l, albums.take(8).map { albumCard(it) })
+        val pure = visiblePureSingles()
+        val newSongs = pure.byNew({ it.newTs }, { it.isNewTagged }).take(10)
         if (newSongs.isNotEmpty()) {
             section(l, "New music", "Just added")
             newSongs.take(5).forEach { l.addView(songRow(it, newSongs)) }
         }
         section(l, "Quick picks", "Start radio based on a song")
-        val quick = visiblePureSingles()
-        quick.take(6).forEach { l.addView(songRow(it, quick)) }
+        pure.take(6).forEach { l.addView(songRow(it, pure)) }
+        // Below-fold sections build after this frame, one per post,
+        // so Home is tappable at once and a song tap never queues
+        // behind mix computation + dozens of cover loads. The page
+        // generation guard drops chunks for a page already replaced.
+        val gen = pageGen
         val hist = history.mapNotNull { Catalog.byId[it] }.filter { !it.wedding }
-        section(l, "Listen again", user?.name)
-        shelf(l, (hist.ifEmpty { visiblePureSingles() }).take(12).map { songCard(it) })
-        section(l, "Weddings", "${weddings.size} weddings • each wedding separate") { showWeddings() }
-        shelf(l, weddings.take(10).map { weddingCard(it) })
-        section(l, "Artists", "${artists.size} artists") { showArtists() }
-        shelf(l, artists.take(14).map { artistCard(it) })
+        ui.post { if (gen == pageGen && l.isAttachedToWindow) {
+            madeForYou(l)
+            section(l, "Listen again", user?.name)
+            shelf(l, (hist.ifEmpty { pure }).take(8).map { songCard(it) })
+        } }
+        ui.post { if (gen == pageGen && l.isAttachedToWindow) {
+            section(l, "Weddings", "${weddings.size} weddings • each wedding separate") { showWeddings() }
+            shelf(l, weddings.take(6).map { weddingCard(it) })
+            section(l, "Artists", "${artists.size} artists") { showArtists() }
+            shelf(l, artists.take(8).map { artistCard(it) })
+        } }
     }
     private fun weddingCover(w: Wedding): String? =
         w.list.firstOrNull { !it.artistImg.isNullOrBlank() }?.artistImg?.let { ownUrl(it) }?.ifBlank { null }
@@ -1242,8 +1272,9 @@ class MainActivity : ComponentActivity() {
                 card.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
                 val playSample = {
                     videoMode = true
-                    try { playQueue(videos, i) } catch (e: Throwable) {}
+                    queue = videos; queueIndex = i; pendingSong = s; userPaused = false
                     try { openPlayer() } catch (e: Throwable) { refreshMini() }
+                    try { playQueue(videos, i) } catch (e: Throwable) {}
                 }
                 card.safeClick { playSample() }
                 cover.safeClick { playSample() }
@@ -1273,7 +1304,7 @@ class MainActivity : ComponentActivity() {
             else -> {
                 val albums = Catalog.albums(); val singles = Catalog.singles()
                 section(l, "Albums", "${albums.size} albums") { showAlbums() }
-                shelf(l, albums.take(12).map { albumCard(it) })
+                shelf(l, albums.take(6).map { albumCard(it) })
                 madeForYou(l)
                 section(l, "New releases", "New singles, newest first")
                 val newSingles = visiblePureSingles().byNew({ it.newTs }, { it.isNewTagged })
@@ -1604,10 +1635,10 @@ class MainActivity : ComponentActivity() {
             row.foreground = ripple(); row.contentDescription = "Artist: ${a.name}"
             row.safeClick { hideKeyboard(); root.removeView(overlay); showArtist(a) }; results.addView(row)
         }
-        if (songs.isNotEmpty()) { section(results, "Songs"); songs.take(25).forEach { results.addView(songRow(it, songs)) } }
+        if (songs.isNotEmpty()) { section(results, "Songs"); songs.take(12).forEach { results.addView(songRow(it, songs)) } }
         if (albums.isNotEmpty()) { section(results, "Albums"); shelf(results, albums.take(12).map { albumCard(it) }) }
-        if (artists.isNotEmpty()) { section(results, "Artists"); shelf(results, artists.take(14).map { artistCard(it) }) }
-        if (weds.isNotEmpty()) { section(results, "Weddings"); shelf(results, weds.take(10).map { weddingCard(it) }) }
+        if (artists.isNotEmpty()) { section(results, "Artists"); shelf(results, artists.take(6).map { artistCard(it) }) }
+        if (weds.isNotEmpty()) { section(results, "Weddings"); shelf(results, weds.take(4).map { weddingCard(it) }) }
     }
         fun runSearch() {
             val q = input.text.toString().trim(); results.removeAllViews()
@@ -1620,7 +1651,13 @@ class MainActivity : ComponentActivity() {
             val gen = ++searchGen
             results.addView(emptyState(Icon.SEARCH, "Searching…", ""))
             exec.execute {
-              val songs = kidsFilter(Catalog.playable()).filter { matches(q, it.title, it.artist, it.album, it.cls, it.tags.joinToString(" ")) }
+              // A superseded keystroke search must stop at once:
+              // several full-catalog fuzzy scans running together
+              // starved the main thread and every later tap.
+              var scanned = 0
+              val songs = kidsFilter(Catalog.playable()).filter {
+                if (++scanned % 256 == 0 && gen != searchGen) return@execute
+                matches(q, it.title, it.artist, it.album, it.cls, it.tags.joinToString(" ")) }
               val albums = Catalog.albums().filter { matches(q, it.name, it.artist) }
               val artists = Catalog.artists().filter { matches(q, it.name) }
               val weds = Catalog.weddings().filter { matches(q, it.name, it.artist) }
@@ -1909,8 +1946,19 @@ class MainActivity : ComponentActivity() {
     // a failure opening the player must leave the mini showing.
     private fun playAndOpen(list: List<Song>, s: Song) {
         Log.i("YidMusic", "song tap ${s.id} tab=$tab")
-        try { playSong(list, s) } catch (e: Throwable) {}
-        try { openPlayer() } catch (e: Throwable) { refreshMini() }
+        // Player first, playback second: the tap must show the
+        // player in the same frame even if starting the stream is
+        // slow, instead of queueing the overlay behind playQueue.
+        val i = list.indexOfFirst { it.id == s.id }
+        val useList = if (i >= 0) list else listOf(s) + list
+        val useIndex = if (i >= 0) i else 0
+        queue = useList; queueIndex = useIndex; pendingSong = s
+        videoMode = s.isVideo; userPaused = false
+        try { openPlayer() } catch (e: Throwable) {
+            Log.e("YidMusic", "player open failed", e); refreshMini() }
+        Log.i("YidMusic", "player open ${s.id} overlay=${playerOverlay != null}")
+        try { playQueue(useList, useIndex) } catch (e: Throwable) {
+            Log.e("YidMusic", "play start failed", e) }
     }
     private var playRetries = 0
     private var playGen = 0
@@ -2237,7 +2285,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 checkStartStall(); checkSleepAndClip(); recordStats()
-                if (mini.visibility == View.VISIBLE) ui.postDelayed(this, 500)
+                if (mini.visibility == View.VISIBLE) ui.postDelayed(this, 1000)
             }
         }
         ui.post(miniTicker!!)
@@ -2245,14 +2293,19 @@ class MainActivity : ComponentActivity() {
 
     private var playerViews: MutableMap<String, View> = mutableMapOf()
     private var playerTickGen = 0
+    private val matchingVideoCache = HashMap<String, Song?>()
     private fun matchingVideo(s: Song): Song? {
         if (s.isVideo) return s
+        if (matchingVideoCache.containsKey(s.id)) return matchingVideoCache[s.id]
         // Videos only (~65), never the whole catalog: scanning every song
         // with norm() on the main thread in openPlayer blocked the UI for
         // seconds on slow phones/emulators (QA run16: hierarchy dump
         // idle-timed-out, app looked gone, 60.6s instant start).
         val t = norm(s.title); val a = norm(s.artist)
-        return Catalog.videos().firstOrNull { norm(it.title) == t && norm(it.artist) == a }
+        val found = Catalog.videos().firstOrNull { norm(it.title) == t && norm(it.artist) == a }
+        if (matchingVideoCache.size > 512) matchingVideoCache.clear()
+        matchingVideoCache[s.id] = found
+        return found
     }
     private fun openPlayer(animate: Boolean = true) {
         val s = currentSong() ?: return
@@ -2478,20 +2531,27 @@ class MainActivity : ComponentActivity() {
             openPlayer(false)
         }, LinearLayout.LayoutParams(0, -2, 1f))
         l.addView(controls)
-        section(l, "Up next", inset = 0)
-        val upNext = queue.drop(queueIndex + 1).take(20)
-        if (upNext.isEmpty()) l.addView(tv("Nothing up next", DS.T_BODY, MUT).apply { setPadding(dp(2), 0, 0, 0) })
-        upNext.forEach { l.addView(songRow(it, queue, it.artist, inset = 0)) }
         scroll.addView(l); overlay.addView(scroll, FrameLayout.LayoutParams(-1, -1))
-        if (animate) {
-            overlay.translationY = dp(600).toFloat()
-            overlay.animate().translationY(0f).setDuration(240)
-                .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
+        // Up-next rows (8 covers) build after the player is on
+        // screen, so opening never waits on them.
+        val upNext = queue.drop(queueIndex + 1).take(8)
+        val upQueue = queue
+        overlay.post {
+            if (playerOverlay === overlay && overlay.isAttachedToWindow) {
+                section(l, "Up next", inset = 0)
+                if (upNext.isEmpty()) l.addView(tv("Nothing up next", DS.T_BODY, MUT).apply { setPadding(dp(2), 0, 0, 0) })
+                upNext.forEach { l.addView(songRow(it, upQueue, it.artist, inset = 0)) }
+            }
         }
+        // No slide-in: a translated overlay covers the bottom bar
+        // while its content is off-screen, and on a busy main thread
+        // the animation may not run for seconds (QA run33: player
+        // open, every later tap dead, hierarchy still Home).
+        overlay.translationY = 0f; overlay.alpha = 1f
         // Samples/video autoplay: attaching PlayerView (or a focus
         // blip while the player built) must not leave a just-tapped
         // song ready-but-paused. Only a deliberate pause stands.
-        if (!userPaused && controller?.currentMediaItem != null &&
+        if (!userPaused && controller?.currentMediaItem?.mediaId == s.id &&
             controller?.playbackState != Player.STATE_ENDED) {
             controller?.volume = 1f; controller?.play()
         }
@@ -2508,6 +2568,7 @@ class MainActivity : ComponentActivity() {
             // Fallback must still show the song: keep it pending so the
             // mini player (with its title) is guaranteed to appear.
             if (pendingSong == null) pendingSong = s
+            Log.e("YidMusic", "player build failed", e)
             refreshMini()
             toast("Something went wrong. Try again.")
         }
@@ -2574,7 +2635,7 @@ class MainActivity : ComponentActivity() {
             c.playbackState == Player.STATE_READY && c.currentMediaItem != null) {
             c.volume = 1f; c.play()
         }
-        ui.postDelayed({ tickPlayerLoop(gen) }, 500)
+        ui.postDelayed({ tickPlayerLoop(gen) }, 1000)
     }
     private fun refreshPlayer() {
         if (playerOverlay == null) return
@@ -3195,16 +3256,30 @@ class MainActivity : ComponentActivity() {
         return mixes
     }
     private fun madeForYou(l: LinearLayout) {
-        section(l, "Made for you", "Daily mix, mood mixes and top charts")
-        val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
-        row.setPadding(dp(DS.PAGE), 0, dp(4), dp(4))
-        val hs = HorizontalScrollView(this); hs.isHorizontalScrollBarEnabled = false
-        hs.overScrollMode = View.OVER_SCROLL_NEVER
-        val mixes = madeForYouMixes()
-        mixCard(row, "Daily Mix", "Made for you • Updated every day", mixes[0].second, "Daily Mix")
-        mixCard(row, "Top Charts", "Most played and loved", mixes[1].second, "Top Charts")
-        moods.forEachIndexed { i, m -> mixCard(row, m.second, "Mood mix • Updated every day", mixes[i + 2].second, "Mood mix: ${m.second}") }
-        hs.addView(row); l.addView(hs)
+        // Mix computation scans/sorts the catalog several times; it
+        // runs off the main thread and the shelf is appended when
+        // ready, never blocking the tap that opened Home.
+        val gen = pageGen
+        // Placeholder keeps the section in its place on the page
+        // while the mixes compute; it fills in when ready.
+        val holder = LinearLayout(this); holder.orientation = LinearLayout.VERTICAL
+        l.addView(holder)
+        val build = { mixes: List<Pair<String, List<Song>>> ->
+            if (gen == pageGen && holder.isAttachedToWindow && mixes.size >= 2) {
+                section(holder, "Made for you", "Daily mix, mood mixes and top charts")
+                val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
+                row.setPadding(dp(DS.PAGE), 0, dp(4), dp(4))
+                val hs = HorizontalScrollView(this); hs.isHorizontalScrollBarEnabled = false
+                hs.overScrollMode = View.OVER_SCROLL_NEVER
+                mixCard(row, "Daily Mix", "Made for you • Updated every day", mixes[0].second, "Daily Mix")
+                mixCard(row, "Top Charts", "Most played and loved", mixes[1].second, "Top Charts")
+                moods.forEachIndexed { i, m -> mixCard(row, m.second, "Mood mix • Updated every day", mixes[i + 2].second, "Mood mix: ${m.second}") }
+                hs.addView(row); holder.addView(hs)
+            }
+        }
+        if (mixCacheKey != null && mixCache.isNotEmpty()) build(madeForYouMixes())
+        else exec.execute { val mixes = try { madeForYouMixes() } catch (e: Throwable) { emptyList() }
+            ui.post { build(mixes) } }
     }
     private fun showTopCharts() { pushBack(); closeOverlays(); page { l ->
         backHeader(l, "Top Charts", "Your most played, liked and newest songs")
@@ -4167,7 +4242,8 @@ class MainActivity : ComponentActivity() {
                 val before = Catalog.songs.size
                 val fresh = api.loadSongs()
                 val added = fresh.size - before
-                Catalog.songs = fresh; Catalog.precompute()
+                if (added != 0 || Catalog.songs.isEmpty()) {
+                    Catalog.songs = fresh; Catalog.precompute() }
                 ui.post {
                     if (user == null) return@post
                     if (added > 0) {
