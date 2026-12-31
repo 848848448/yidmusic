@@ -73,6 +73,13 @@ object Catalog {
     private var weddingsCache: List<Wedding>? = null
     private var artistsCache: List<Artist>? = null
     val byId: Map<String, Song> get() = byIdCache ?: songs.associateBy { it.id }.also { byIdCache = it }
+    // Warm every derived list on the loading thread, so the first
+    // Home/Samples/Library/Settings build on the main thread never
+    // pays the grouping/sorting cost while a tap is waiting.
+    fun precompute() {
+        try { byId; playable(); videos(); singles(); songSingles()
+            albums(); weddings(); artists() } catch (e: Throwable) {}
+    }
     fun realArtist(s: Song) = s.artist.isNotBlank() && s.artist != "YidMusic" && s.artist != "Unknown artist"
     private val promo = Regex("discount|% off|\\bsale\\b|promo|tickets|festival|\\bnews\\b|election|protest|police|gaza|trump|mayor|food for thought|chanukah discount", RegexOption.IGNORE_CASE)
     fun playable(): List<Song> = playableCache ?: songs.filter { !(it.isVideo && !realArtist(it)) && !(it.isVideo && promo.containsMatchIn(it.title)) }.also { playableCache = it }

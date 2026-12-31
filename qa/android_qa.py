@@ -1108,10 +1108,15 @@ class Driver:
                     screenshot=shot, hierarchy=hier,
                     seconds=round(time.time() - t0, 1) if t0 else 0.0)
         self.report.steps.append(step)
+        # Public annotations: every step readable without log/artifact
+        # access (run26 artifact needed auth, so pass/fail timing and
+        # detail were invisible). Notice is not a warning.
+        esc = (f"({step.seconds:.1f}s) " + step.detail) \
+            .replace("%", "%25").replace("\n", " ")[:900]
         if status == "fail":
-            # Public annotation: failing steps readable without log access.
-            print(f"::error title=QA FAIL {name}::" +
-                  detail.replace("%", "%25").replace("\n", " "))
+            print(f"::error title=QA FAIL {name}::{esc}")
+        else:
+            print(f"::notice title=QA {status.upper()} {name}::{esc}")
         print(f"[{status.upper()}] {name} ({step.seconds:.1f}s)"
               + (f" -- {step.detail}" if step.detail else ""))
         return step
@@ -1416,6 +1421,12 @@ class Driver:
                 return nodes, value
             if self.crash_dialog(nodes):
                 return nodes, None
+            # A dialog landing mid-wait (update check after catalog
+            # load, notification permission) blocks every later tap
+            # while dumps keep showing the page under it. Dismiss it
+            # here, not only in ensure_in_app before the wait.
+            if self.dismiss_dialogs(nodes):
+                continue
             self._sleep(interval)
         print(f"wait_for timed out ({timeout}s): {label}")
         return nodes, None
@@ -1984,16 +1995,13 @@ class Driver:
             return n if (n and (n.selected or n.checked)) else None
         ok = False
         nodes = []
+        tap_diag = []
         for tap_try in (1, 2, 3):
-            if tap_try == 3:
-                # Two taps never selected the tab: something may be
-                # covering the bar (sheet/search overlay left up --
-                # run24 Samples/Library taps did nothing). Back
-                # dismisses an overlay in the app; ensure_in_app in
-                # the retap block relaunches if it exited instead.
-                print(f"bottom bar {label}: dismissing possible "
-                      "blocking overlay with Back before last tap")
-                self.back(settle=0.4, verify=False)
+            # No Back recovery here (runs 24-26): if a tap landed
+            # late behind a heavy page build, Back reverts the tab
+            # to Home and the failure dump then shows Home, hiding
+            # that the tap worked. Overlays are closed by
+            # close_player_overlay/ensure_in_app in the retap block.
             if tap_try > 1:
                 # Fresh dump, never the cached one: the bar may have
                 # rebuilt (mini appearing, catalog refresh) and moved
@@ -2029,6 +2037,10 @@ class Driver:
             if not points:
                 break
             point = points[min(tap_try - 1, len(points) - 1)]
+            tap_diag.append(f"try{tap_try}@{point} bounds={node.bounds} "
+                            f"clickable={node.clickable}")
+            print(f"bottom bar {label}: tap {tap_diag[-1]} "
+                  f"screen={self.screen_w}x{self.screen_h}")
             self.tap(point[0], point[1], settle=0.35)
             nodes, found = self.wait_for(
                 lambda ns: _selected(ns), timeout=12,
@@ -2053,10 +2065,14 @@ class Driver:
             return False
         labels = sorted({n.label for n in in_package(nodes, self.package)
                          if n.label})[:25] if not ok else []
+        selected = sorted({n.label for n in in_package(nodes, self.package)
+                           if n.label in BOTTOM_BAR
+                           and (n.selected or n.checked)})
         self.record(f"bottom bar: {label}", "pass" if ok else "fail",
                     ("selected state exposed" if ok else
                      "tapped tab does not expose selected state in "
-                     f"hierarchy; labels seen: {labels}")
+                     f"hierarchy; taps={tap_diag} selected={selected} "
+                     f"nodes={len(nodes)} labels seen: {labels}")
                     + ("" if evidence else " (navigation tap, no capture)"),
                     shot, hier, t0)
         return ok
@@ -3563,6 +3579,18 @@ class Driver:
                         and self.launch())
             if not self.report.hard_failures:
                 if self._phase("sign-in", self.sign_in):
+                    # Catalog first: the bottom bar appears with the
+                    # skeleton while the catalog + Home build are
+                    # still running; tapping tabs into that build
+                    # queued taps behind it (runs 24-26 Samples/
+                    # Library never selected, dumps showed Home).
+                    # A listener taps after music is up; wait for
+                    # song rows, then dismiss any update dialog the
+                    # catalog load triggered.
+                    self._phase("catalog", lambda: self.wait_catalog(
+                        timeout=60))
+                    nodes, _ = self.dump()
+                    self.dismiss_dialogs(nodes)
                     # Core first: bottom bar, chips, search, song,
                     # Samples, Settings/feedback. Additions after.
                     self._phase("bottom bar", lambda: [

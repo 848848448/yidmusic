@@ -209,10 +209,10 @@ class MainActivity : ComponentActivity() {
                     BitmapFactory.Options().apply { inSampleSize = sample }) ?: return@execute
                 imgCache.put(key, bmp)
                 ui.post {
-                    if (iv.tag == key) {
-                        iv.alpha = 0f; iv.setImageBitmap(bmp)
-                        iv.animate().alpha(1f).setDuration(180).start()
-                    }
+                    // No per-cover fade: dozens of concurrent alpha
+                    // animators keep the UI non-idle and starve taps
+                    // and accessibility dumps on slow phones.
+                    if (iv.tag == key) iv.setImageBitmap(bmp)
                 }
             } catch (e: Exception) {}
         }
@@ -726,17 +726,18 @@ class MainActivity : ComponentActivity() {
         Thread {
             val cached = if (hadSongs) Catalog.songs else api.loadSongsCached()
             if (!cached.isNullOrEmpty() && Catalog.songs.isEmpty()) {
-                Catalog.songs = cached
+                Catalog.songs = cached; Catalog.precompute()
                 // Show the saved catalog at once; never sit on the skeleton
                 // while derived lists warm up behind it.
                 ui.post { if (user != null) showTab(tab, closePlayerFirst = false) }
             }
             try {
                 val fresh = api.loadSongs()
+                val changed = fresh.size != Catalog.songs.size
+                Catalog.songs = fresh; Catalog.precompute()
                 ui.post {
                     if (user == null) return@post
-                    val changed = fresh.size != Catalog.songs.size
-                    Catalog.songs = fresh; lastCatalogAt = System.currentTimeMillis()
+                    lastCatalogAt = System.currentTimeMillis()
                     if ((changed || cached.isNullOrEmpty()) &&
                         (pageGen == genAtEnter || cached.isNullOrEmpty()))
                         showTab(tab, closePlayerFirst = false)
@@ -4026,17 +4027,23 @@ class MainActivity : ComponentActivity() {
         val now = System.currentTimeMillis()
         if (!force && now - lastCatalogAt < 120000) return
         lastCatalogAt = now
+        val genAtStart = pageGen
         exec.execute {
             try {
                 val before = Catalog.songs.size
                 val fresh = api.loadSongs()
+                val added = fresh.size - before
+                Catalog.songs = fresh; Catalog.precompute()
                 ui.post {
                     if (user == null) return@post
-                    val added = fresh.size - before
-                    Catalog.songs = fresh
                     if (added > 0) {
                         toast("$added new songs just added")
-                        if (playerOverlay == null && backStack.isEmpty()) showTab(tab)
+                        // Never rebuild under a listener who navigated
+                        // while this loaded: a rebuild mid-tap eats
+                        // the tap (QA runs 24-26). Next navigation
+                        // renders the fresh catalog.
+                        if (playerOverlay == null && backStack.isEmpty() &&
+                            pageGen == genAtStart) showTab(tab)
                     }
                 }
             } catch (e: Throwable) { /* keep playing from the saved catalog */ }
