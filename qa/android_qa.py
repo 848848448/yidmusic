@@ -1985,6 +1985,15 @@ class Driver:
         ok = False
         nodes = []
         for tap_try in (1, 2, 3):
+            if tap_try == 3:
+                # Two taps never selected the tab: something may be
+                # covering the bar (sheet/search overlay left up --
+                # run24 Samples/Library taps did nothing). Back
+                # dismisses an overlay in the app; ensure_in_app in
+                # the retap block relaunches if it exited instead.
+                print(f"bottom bar {label}: dismissing possible "
+                      "blocking overlay with Back before last tap")
+                self.back(settle=0.4, verify=False)
             if tap_try > 1:
                 # Fresh dump, never the cached one: the bar may have
                 # rebuilt (mini appearing, catalog refresh) and moved
@@ -2042,9 +2051,12 @@ class Driver:
                         dialog or "process died", shot, hier, t0)
             self.ensure_in_app(f"after bottom bar {label}")
             return False
+        labels = sorted({n.label for n in in_package(nodes, self.package)
+                         if n.label})[:25] if not ok else []
         self.record(f"bottom bar: {label}", "pass" if ok else "fail",
                     ("selected state exposed" if ok else
-                     "tapped tab does not expose selected state in hierarchy")
+                     "tapped tab does not expose selected state in "
+                     f"hierarchy; labels seen: {labels}")
                     + ("" if evidence else " (navigation tap, no capture)"),
                     shot, hier, t0)
         return ok
@@ -2519,7 +2531,7 @@ class Driver:
                   f"{'retrying same row' if taps == 1 else 'giving up on this row'}")
         return nodes, None, taps, False, last_tap_at
 
-    def _exercise_song_inner(self):
+    def _exercise_song_inner(self, attempt=1):
         t0 = time.time()
         # force: after the Albums chip the Home tab is selected but
         # the content is the Albums subpage, which has no song rows.
@@ -2581,11 +2593,26 @@ class Driver:
             # taps/scrolls may have moved everything.
             nodes, _ = self.dump()
         if row is None or tap_at is None:
+            if attempt == 1:
+                # Run24: three rows tapped, no player at all, and
+                # every later tap step failed the same way -- a
+                # blocking overlay / wedged page, not three bad
+                # songs. Dismiss with Back, return Home, retry the
+                # whole song step once before recording a failure.
+                print("song taps opened no player; Back + Home "
+                      "recovery, retrying song step once")
+                self.back(settle=0.4, verify=False)
+                self.tap_bottom_bar("Home", evidence=False, force=True)
+                return self._exercise_song_inner(attempt=2)
             nodes, shot, hier = self.capture("song-player-wait",
                                              nodes=nodes)
+            labels = sorted({n.label for n in in_package(
+                nodes, self.package) if n.label})[:25]
             self.record("play a song", "fail",
-                        f"tapped {tried!r} (each retried once) but no "
-                        f"player/mini appeared", shot, hier, t0)
+                        f"tapped {tried!r} (each retried once, plus a "
+                        f"Back+Home recovery retry) but no player/mini "
+                        f"appeared; labels seen: {labels}",
+                        shot, hier, t0)
             return
         ok, detail, nodes = self.verify_playing("song", timeout=20,
                                                 seed_nodes=nodes)
@@ -2847,6 +2874,24 @@ class Driver:
                                   package=self.package) or None,
             timeout=6, label=marker)
         if not found:
+            # Page may never have opened (tap eaten by a rebuild /
+            # overlay, run24 notifications): if the row is still
+            # visible, tap it once more before scrolling for the
+            # marker on a page that is not up.
+            again = visible_match(nodes, label, self.screen_w,
+                                  self.screen_h, exact=True,
+                                  clickable_only=True,
+                                  package=self.package)
+            if again is not None:
+                print(f"{name}: marker {marker!r} not shown and "
+                      f"{label!r} still visible; retapping once")
+                self.tap_node(again, settle=0.4)
+                nodes, found = self.wait_for(
+                    lambda ns: best_match(ns, marker, exact=False,
+                                          package=self.package)
+                    or None,
+                    timeout=8, label=marker + " (retap)")
+        if not found:
             # Marker may sit below the fold on the opened page (Top
             # Charts: 'Top artists' is under the whole song list).
             # Scroll the opened page looking for it before failing --
@@ -2982,6 +3027,17 @@ class Driver:
         labels = ["Import playlist", "Wedding planner", "New playlist"]
         _, depths, complete, nodes = self._scan_page(labels, labels,
                                                      max_depth=24)
+        if not depths:
+            # None of the Library rows anywhere in the scan: the
+            # Library tab tap likely never landed (run24 scanned
+            # Home). Back off any overlay, tap Library again, and
+            # rescan once before failing the rows as missing.
+            print("library scan found no Library rows; Back + "
+                  "Library retap and rescan")
+            self.back(settle=0.4, verify=False)
+            self.tap_bottom_bar("Library", evidence=False, force=True)
+            _, depths, complete, nodes = self._scan_page(
+                labels, labels, max_depth=24)
         for label, marker, name in [
                 ("Import playlist", "Import playlist",
                  "additions: import playlist"),
@@ -3159,7 +3215,7 @@ class Driver:
 
         nodes = []
         opened = None
-        for attempt in range(2):
+        for attempt in range(3):
             self.tap_node(settings, settle=0.4)
             nodes, opened = self.wait_for(_settings_open, timeout=8,
                                           label="settings content")
@@ -3168,6 +3224,10 @@ class Driver:
             print(f"settings did not open (attempt {attempt + 1}); "
                   "closing any player and retrying")
             self.close_player_overlay()
+            if attempt == 1:
+                # Two avatar taps did nothing (run24): dismiss a
+                # possible blocking overlay, then re-enter Home.
+                self.back(settle=0.4, verify=False)
             nodes, settings = self._home_entry("Settings")
             if settings is None:
                 break

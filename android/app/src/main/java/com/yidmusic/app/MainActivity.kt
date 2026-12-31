@@ -3123,10 +3123,11 @@ class MainActivity : ComponentActivity() {
     }
     private fun showNotifications() {
         pushBack(); closeOverlays()
-        val gen = pageGen; showLoading("Loading notifications…")
-        exec.execute {
-            val remote = api.notifications() // graceful: null -> derived below
-            ui.post { if (gen == pageGen) page { l ->
+        // Render the derived list at once: the server list is not
+        // merged in yet, so waiting on it only left a skeleton up
+        // for as long as the request took (run24 marker never came).
+        exec.execute { try { api.notifications() } catch (e: Throwable) {} }
+        page { l ->
                 backHeader(l, "Notifications", "New albums and singers you follow")
                 val items = derivedNotifs()
                 val seen = prefs.getLong("notifSeenAt", 0L)
@@ -3166,8 +3167,6 @@ class MainActivity : ComponentActivity() {
                 }
                 l.addView(tv("Only singers you follow get new-song alerts. Follow a singer on their page.",
                     DS.T_SUB, MUT, false, 2).apply { setPadding(dp(DS.PAGE), dp(16), dp(DS.PAGE), 0) })
-                if (remote == null) { /* derived list shown; server list joins when live */ }
-            } }
         }
     }
 

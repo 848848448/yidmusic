@@ -1131,13 +1131,18 @@ class TestSongTapRobustness(unittest.TestCase):
                                         1080 + i * 200))
                           for i, t in enumerate("ABCD")])
         d, state = self.fake_song_driver(home, opens_on_tap=None)
+        backs = []
+        d.back = lambda settle=0.4, verify=True: backs.append(1) or True
         qa.Driver._exercise_song_inner(d)
-        self.assertEqual(state["taps"], 6)  # 3 rows x (tap + retry)
+        # 3 rows x (tap + retry), then one Back+Home recovery retry
+        # of the whole step (run24: no player from any row).
+        self.assertEqual(state["taps"], 12)
+        self.assertEqual(len(backs), 1)
         name, status, detail = d.records[-1]
         self.assertEqual((name, status), ("play a song", "fail"))
         self.assertIn("Song: A by Singer", detail)
         self.assertIn("Song: C by Singer", detail)
-        self.assertNotIn("Song: D by Singer", detail)
+        self.assertNotIn("'Song: D by Singer'", detail.split("; labels")[0])
 
     def test_ensure_visible_scrolls_partial_row_into_view(self):
         partial = self.song("A", (0, 2000, 1080, 2240))
