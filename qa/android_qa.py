@@ -1795,7 +1795,7 @@ class Driver:
                       f"retrying once")
         return False
 
-    def sign_in(self) -> bool:
+    def sign_in(self, _attempt: int = 1) -> bool:
         t0 = time.time()
         # The gate can take a while (splash + /api/auth/me, permission
         # dialog first): wait up to 45s for gate-or-inside before
@@ -1821,11 +1821,12 @@ class Driver:
         google = best_match(nodes, "Continue with Google",
                             package=self.package) or \
             best_match(nodes, "Google", package=self.package)
-        self.record("sign-in gate shown", "pass" if google else "fail",
-                    "Google button present (not tapped: no Google account "
-                    "on the emulator)" if google else
-                    "no Google button found in hierarchy",
-                    shot, hier, t0)
+        if _attempt == 1:
+            self.record("sign-in gate shown", "pass" if google else "fail",
+                        "Google button present (not tapped: no Google "
+                        "account on the emulator)" if google else
+                        "no Google button found in hierarchy",
+                        shot, hier, t0)
         if not self.email or not self.password:
             self.record("sign in with QA account", "fail",
                         "QA_EMAIL/QA_PASSWORD not set (create-account "
@@ -1910,15 +1911,27 @@ class Driver:
                                           "not found", "invalid")):
                     err = n.label
                     break
+            # Generic server-busy failure (credentials were already
+            # API-verified): a listener taps Sign in again. Retry
+            # the whole form up to 3 submits before failing; a
+            # wrong-password/closed error is never retried.
+            if _attempt < 3 and err and any(k in err.lower() for k in
+                    ("sign-in failed", "no connection", "try again")):
+                print(f"sign-in attempt {_attempt} got {err!r}; "
+                      "retrying submit")
+                self._sleep(5 * _attempt)
+                return self.sign_in(_attempt + 1)
             self.record("sign in with QA account", "fail",
-                        f"bottom bar never appeared after submit"
+                        f"bottom bar never appeared after submit "
+                        f"({_attempt} attempt(s))"
                         + (f"; on-screen error: {err}" if err else
                            "; see screenshot/hierarchy"),
                         shot, hier, t0)
             return False
         self._signed_in_once = True
         self.record("sign in with QA account", "pass",
-                    "bottom bar visible after email/password sign-in",
+                    "bottom bar visible after email/password sign-in"
+                    + (f" (attempt {_attempt})" if _attempt > 1 else ""),
                     shot, hier, t0)
         # The auto update check can fire once the catalog loads and
         # its dialog would block later taps: dismiss it if it is in

@@ -290,10 +290,28 @@ class Api(ctx: Context) {
         auth("/api/auth/signup", JSONObject().put("name", name).put("email", email).put("password", pw))
     fun googleIdToken(cred: String): Pair<User?, String?> = auth("/api/auth/google-idtoken", JSONObject().put("credential", cred))
     private fun auth(path: String, body: JSONObject): Pair<User?, String?> {
-        val (code, txt) = req(path, "POST", body); val d = try { JSONObject(txt) } catch (e: Exception) { JSONObject() }
-        if (code != 200) return null to (d.optString("error").ifBlank { "Sign-in failed. Try again." })
-        val u = d.optJSONObject("user") ?: return null to "Sign-in failed. Try again."
-        return User(u.strOr("name", "Listener"), u.strOr("email", ""), u.str("role"), u.str("photo")) to null
+        // One quiet retry when the server is momentarily busy (5xx /
+        // dropped connection): a listener who tapped Sign in should
+        // not be bounced to a generic failure for a busy second.
+        // Signup is not retried (it may have landed).
+        var lastErr: Exception? = null
+        for (attempt in 0..1) {
+            try {
+                val (code, txt) = req(path, "POST", body)
+                if (code >= 500 && attempt == 0 && !path.contains("signup")) {
+                    Thread.sleep(1500); continue
+                }
+                val d = try { JSONObject(txt) } catch (e: Exception) { JSONObject() }
+                if (code != 200) return null to (d.str("error") ?: "Sign-in failed. Try again.")
+                val u = d.optJSONObject("user") ?: return null to "Sign-in failed. Try again."
+                return User(u.strOr("name", "Listener"), u.strOr("email", ""), u.str("role"), u.str("photo")) to null
+            } catch (e: Exception) {
+                lastErr = e
+                if (attempt == 0 && !path.contains("signup")) { Thread.sleep(1500); continue }
+                throw e
+            }
+        }
+        throw lastErr ?: Exception("Sign-in failed")
     }
     fun signOut() { try { req("/api/auth/signout", "POST") } catch (e: Exception) {}; prefs.edit().remove("cookies").apply() }
     fun presence() { try { req("/api/presence", "POST") } catch (e: Exception) {} }
