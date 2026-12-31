@@ -909,9 +909,22 @@ def create_account(base_url: str, run_tag: str, env_file: str | None) -> int:
         # Mask before anything could echo them (GitHub Actions log masking).
         print(f"::add-mask::{password}")
         print(f"::add-mask::{email}")
+        # Signup writes the account index and can take >30s when the
+        # server is busy (run27: every attempt timed out at 30s).
         status, body = _post_json(
             f"{base}/api/auth/signup",
-            {"name": "QA Bot", "email": email, "password": password})
+            {"name": "QA Bot", "email": email, "password": password},
+            timeout=60)
+        if status == 0:
+            # Timed out, but the account may still have been created:
+            # prove it with signin before discarding the credentials
+            # and starting over.
+            s0, _b0 = _post_json(f"{base}/api/auth/signin",
+                                 {"email": email, "password": password},
+                                 timeout=60)
+            if s0 == 200:
+                print("Signup timed out but signin works; using it.")
+                status = 200
         if status == 200:
             # Prove the credentials work before the emulator relies on
             # them. Signup can land while a concurrent catalog write
@@ -922,7 +935,8 @@ def create_account(base_url: str, run_tag: str, env_file: str | None) -> int:
             s2, b2 = 0, ""
             for verify in range(6):
                 s2, b2 = _post_json(f"{base}/api/auth/signin",
-                                    {"email": email, "password": password})
+                                    {"email": email, "password": password},
+                                    timeout=60)
                 if s2 == 200:
                     break
                 print(f"Signin verification attempt {verify + 1} failed "
