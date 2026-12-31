@@ -86,6 +86,15 @@ class MainActivity : ComponentActivity() {
     // so a run of not-yet-copied songs cannot cascade through the
     // whole queue. Reset by a user tap and by any song actually playing.
     private var consecutiveSkips = 0
+    // Shared start-stall state. The Handler watchdog, player tick and
+    // mini ticker all drive checkStartStall(), so one ticker dying or
+    // being starved cannot leave a fresh song buffering forever
+    // (run23: buffering, buffered 0s, skips 0 for the full verify).
+    private var stallGen = -1
+    private var stallId: String? = null
+    private var stallStartedAt = 0L
+    private var stallReopened = false
+    private var stallChecks = 0
     private var miniProgress: View? = null
     private var miniTicker: Runnable? = null
     private val backStack = mutableListOf<() -> Unit>()
@@ -359,7 +368,9 @@ class MainActivity : ComponentActivity() {
             Player.STATE_ENDED -> "ended"
             else -> "idle"
         }
-        return "Playback state: $st buffered ${c.bufferedPosition / 1000}s skips $consecutiveSkips queue $queueIndex/${queue.size} items ${c.mediaItemCount} pwr ${c.playWhenReady}"
+        val stallAge = if (stallId == null) -1 else
+            (System.currentTimeMillis() - stallStartedAt) / 1000
+        return "Playback state: $st buffered ${c.bufferedPosition / 1000}s skips $consecutiveSkips queue $queueIndex/${queue.size} items ${c.mediaItemCount} pwr ${c.playWhenReady} wd $stallGen/$playGen age ${stallAge}s checks $stallChecks up $userPaused"
     }
     private fun attachPlayerListener(player: Player) {
         player.addListener(object : Player.Listener {
@@ -377,7 +388,18 @@ class MainActivity : ComponentActivity() {
                         reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE ||
                         reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM))
                         userPaused = true
-                    if (playWhenReady) userPaused = false
+                    if (playWhenReady) {
+                        userPaused = false
+                        val c = controller
+                        val id = pendingSong?.id ?: c?.currentMediaItem?.mediaId
+                        if (stallId == null && id != null && c != null &&
+                            !c.isPlaying && c.currentPosition <= 2000 &&
+                            queueIndex in queue.indices && queue[queueIndex].id == id) {
+                            stallGen = playGen; stallId = id
+                            stallStartedAt = System.currentTimeMillis()
+                            stallReopened = false; stallChecks = 0
+                        }
+                    }
                 } catch (e: Throwable) {}
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -1864,6 +1886,9 @@ class MainActivity : ComponentActivity() {
             // queue window is added the moment the song is actually playing
             // (extendQueueAfterStart), still in time for gapless next.
             val gen = ++playGen
+            stallGen = gen; stallId = list[start].id
+            stallStartedAt = System.currentTimeMillis()
+            stallReopened = false; stallChecks = 0
             windowStart = start; windowEnd = start + 1; queueExtended = false
             c.setMediaItems(listOf(mediaItem(list[start])), 0, 0)
             c.shuffleModeEnabled = shuffleOn; c.repeatMode = repeatMode
@@ -1911,49 +1936,89 @@ class MainActivity : ComponentActivity() {
         // Achshav sat buffering, buffered 0s, position 0, pwr true
         // for the whole 20s verify with skips 0 -- the one-shot 6s
         // skip never landed, so a stalled fresh song ate the whole
-        // instant-start budget). Every 500ms until this song is
-        // actually playing: reopen the stream once at 2s if no
-        // bytes arrived, skip at 5s if still not playing. A main-
-        // thread hiccup only delays one tick; the next tick sees
-        // the elapsed time and still skips.
-        val startedAt = System.currentTimeMillis()
-        var reopened = false
+        // instant-start budget). Run23 still showed skips 0 with the
+        // repeating Handler alone, so the same shared check is also
+        // driven by tickPlayerLoop() (player open) and the mini
+        // ticker (player closed): whichever ticker is alive skips a
+        // song that has not started within 5s.
         val tick = object : Runnable {
             override fun run() {
-                try {
-                    if (gen != playGen) return
-                    val c = controller ?: return
-                    if (c.currentMediaItem?.mediaId != id) return
-                    if (c.isPlaying || c.currentPosition > 2000) return
-                    if (!c.playWhenReady) {
-                        // Paused before it ever started and the
-                        // listener did not ask for that: resume the
-                        // start instead of sitting ready/paused.
-                        if (!userPaused && System.currentTimeMillis() - startedAt < 8000) {
-                            c.volume = 1f; c.play()
-                            ui.postDelayed(this, 500)
-                        }
-                        return
-                    }
-                    val elapsed = System.currentTimeMillis() - startedAt
-                    when {
-                        elapsed >= 5000 -> skipUnplayable(
-                            "This song is taking too long. Skipping\u2026")
-                        elapsed >= 2000 && !reopened && c.bufferedPosition <= 1000 -> {
-                            reopened = true
-                            val item = c.currentMediaItem ?: return
-                            if (c.mediaItemCount == 1) {
-                                windowStart = queueIndex; windowEnd = queueIndex + 1; queueExtended = false
-                                c.setMediaItem(item, 0); c.prepare(); c.play()
-                            } else { c.seekTo(c.currentPosition); c.prepare(); c.play() }
-                            ui.postDelayed(this, 500)
-                        }
-                        elapsed < 8000 -> ui.postDelayed(this, 500)
-                    }
-                } catch (e: Throwable) {}
+                if (checkStartStall(gen, id)) ui.postDelayed(this, 500)
             }
         }
         ui.postDelayed(tick, 500)
+    }
+    // Returns true while this start still needs watching. All callers
+    // run on the main thread; attempting a skip clears stallId first
+    // (playQueue for the next song arms its own window), so redundant
+    // tickers can never double-skip or toast in a loop at queue end.
+    private fun checkStartStall(expectedGen: Int? = null,
+                                expectedId: String? = null): Boolean {
+        val id = stallId ?: return false
+        if (expectedGen != null && expectedGen != stallGen) return false
+        if (expectedId != null && expectedId != id) return false
+        if (stallGen != playGen) return false
+        val elapsed = System.currentTimeMillis() - stallStartedAt
+        try {
+            val c = controller ?: return elapsed < 8000
+            stallChecks++
+            val currentId = c.currentMediaItem?.mediaId
+            val isCurrent = currentId == id
+            val isPending = pendingSong?.id == id ||
+                queue.getOrNull(queueIndex)?.id == id
+            if (!isCurrent && !isPending) {
+                stallId = null
+                return false
+            }
+            if (isCurrent && (c.isPlaying || c.currentPosition > 2000)) {
+                stallId = null
+                return false
+            }
+            if (!c.playWhenReady) {
+                if (userPaused) {
+                    // Deliberate pause: never skip under the listener.
+                    // Resuming re-arms a fresh window (listener above).
+                    stallId = null
+                    return false
+                }
+                if (elapsed < 8000) {
+                    // Paused before it ever started and the listener
+                    // did not ask for that: resume the start instead
+                    // of sitting ready/paused (run21 Samples).
+                    c.volume = 1f; c.play()
+                    return true
+                }
+                stallId = null
+                return false
+            }
+            when {
+                elapsed >= 5000 ||
+                    (isCurrent && c.playbackState == Player.STATE_ENDED &&
+                        elapsed >= 1000) -> {
+                    stallId = null
+                    skipUnplayable("This song is taking too long. Skipping\u2026")
+                    return false
+                }
+                elapsed >= 2000 && !stallReopened && isCurrent &&
+                    c.bufferedPosition <= 1000 -> {
+                    stallReopened = true
+                    val item = c.currentMediaItem ?: return true
+                    if (c.mediaItemCount == 1) {
+                        windowStart = queueIndex; windowEnd = queueIndex + 1
+                        queueExtended = false
+                        c.setMediaItem(item, 0); c.prepare(); c.play()
+                    } else { c.seekTo(c.currentPosition); c.prepare(); c.play() }
+                    return true
+                }
+                elapsed < 8000 -> return true
+                else -> {
+                    stallId = null
+                    return false
+                }
+            }
+        } catch (e: Throwable) {
+            return elapsed < 8000
+        }
     }
     // Warm first-megabyte server cache for songs on screen / next in queue.
     private val warmedIds = HashSet<String>()
@@ -2113,7 +2178,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-                checkSleepAndClip(); recordStats()
+                checkStartStall(); checkSleepAndClip(); recordStats()
                 if (mini.visibility == View.VISIBLE) ui.postDelayed(this, 500)
             }
         }
@@ -2441,7 +2506,7 @@ class MainActivity : ComponentActivity() {
         }
         val durMs = if (c != null && c.duration > 0) c.duration else (currentSong()?.duration?.times(1000) ?: 0)
         (playerViews["dur"] as? TextView)?.text = if (durMs > 0) fmtMs(durMs) else "--:--"
-        checkSleepAndClip(); recordStats()
+        checkStartStall(); checkSleepAndClip(); recordStats()
         // Ready + buffered + paused with no deliberate pause is a
         // stuck start, not a choice: resume it (throttled by the
         // 500ms tick itself; a deliberate pause sets userPaused).

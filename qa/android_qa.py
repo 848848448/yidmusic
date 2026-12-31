@@ -2693,7 +2693,7 @@ class Driver:
         # Playback itself must still verify below.
         nodes = []
         for attempt, (fx, fy) in enumerate(
-                [(0.40, 0.50), (0.32, 0.35), (0.50, 0.50)]):
+                [(0.50, 0.50), (0.40, 0.35), (0.32, 0.60)]):
             fresh = sample_candidates(nodes, self.screen_h,
                                       package=self.package) \
                 if attempt else cards
@@ -2719,25 +2719,31 @@ class Driver:
             if opened or self.crash_dialog(nodes):
                 break
             nodes, _ = self.dump()
-            # Never tap card coordinates again while any player or
-            # mini is up: those coordinates now land on the player
+            # Only a full-screen player overlay blocks retapping card
+            # coordinates: those coordinates would land on the player
             # cover/controls and pause the very start being verified
             # (run21: ready, buffered 53s, position 23->23, pwr
-            # false). Slow dumps can miss the opened check while
-            # playback runs; the player being up is enough to stop
-            # tapping and let verify_playing judge/resume it.
-            if (has_player_overlay(nodes, package=self.package)
-                    or mini_title(nodes, self.screen_h,
-                                  package=self.package)
-                    or best_match(nodes, "Play", exact=True,
-                                  clickable_only=True,
-                                  package=self.package)
-                    or best_match(nodes, "Pause", exact=True,
-                                  clickable_only=True,
-                                  package=self.package)):
-                print("samples: player/mini already up; "
-                      "not retapping card coordinates")
-                break
+            # false). A leftover MINI player from the previous song
+            # must not block the retap -- run23's guard treated the
+            # old song's mini (and its Play/Pause button) as "player
+            # up", broke after one missed tap, and verified the old
+            # song at position None. Card taps sit above the mini.
+            if has_player_overlay(nodes, package=self.package):
+                title = player_title(nodes, package=self.package)
+                if sample_title.split(" by ")[0] in title:
+                    print("samples: player already up; "
+                          "not retapping card coordinates")
+                    break
+                # Tap landed on the old mini and reopened the previous
+                # song instead of the card: close it and tap the card
+                # again from a fresh dump.
+                print(f"samples: overlay shows old title {title!r}; "
+                      "closing and retapping card")
+                self.close_player_overlay()
+                nodes, _ = self.wait_for(
+                    lambda ns: sample_candidates(
+                        ns, self.screen_h, package=self.package) or None,
+                    timeout=5, label="sample cards after close")
         if self.crash_dialog(nodes):
             nodes, shot, hier = self.capture("samples-tapped", nodes=nodes)
             self.record("samples item", "fail",
@@ -2880,6 +2886,12 @@ class Driver:
         re-checks -- instead of a bottom-bar navigation + dump
         before every such step."""
         nodes, in_app = self.ensure_in_app(f"home entry {label}")
+        if in_app and has_player_overlay(nodes, package=self.package):
+            # The top bar exists in the hierarchy under the full-screen
+            # player, but tapping its coordinates lands on the player
+            # (run23 settings scan then saw none of the settings rows).
+            self.close_player_overlay()
+            nodes, in_app = self.ensure_in_app(f"home entry {label}")
         node = visible_match(nodes, label, self.screen_w, self.screen_h,
                              exact=True, clickable_only=True,
                              prefer_top=True, package=self.package) \
@@ -3131,11 +3143,45 @@ class Driver:
             self.record("additions: settings rows", "fail",
                         "Settings entry not found", shot, hier, t0)
             return
-        self.tap_node(settings, settle=0.4)
-        nodes, _ = self.wait_for(
-            lambda ns: len([n for n in in_package(ns, self.package)
-                            if n.label]) >= 5 or None,
-            timeout=6, label="settings content")
+        # Confirm Settings itself opened (its own rows), not merely
+        # "some page with labels": run23 scanned a page with none of
+        # the settings rows and failed every row as missing.
+        settings_markers = ("Account", "Background play", "Sign out",
+                            "Check for updates", "New albums")
+
+        def _settings_open(ns):
+            if has_player_overlay(ns, package=self.package):
+                return None
+            labels = {n.desc for n in in_package(ns, self.package)} | \
+                {n.text for n in in_package(ns, self.package)}
+            return True if any(m in labels for m in settings_markers) \
+                else None
+
+        nodes = []
+        opened = None
+        for attempt in range(2):
+            self.tap_node(settings, settle=0.4)
+            nodes, opened = self.wait_for(_settings_open, timeout=8,
+                                          label="settings content")
+            if opened:
+                break
+            print(f"settings did not open (attempt {attempt + 1}); "
+                  "closing any player and retrying")
+            self.close_player_overlay()
+            nodes, settings = self._home_entry("Settings")
+            if settings is None:
+                break
+        if not opened:
+            nodes, shot, hier = self.capture("settings-not-open",
+                                             nodes=nodes)
+            labels = sorted({n.label for n in in_package(
+                nodes, self.package) if n.label})[:25]
+            self.record("settings", "fail",
+                        "Settings page did not open; labels seen: "
+                        f"{labels}", shot, hier, t0)
+            self.record("additions: settings rows", "fail",
+                        "Settings page did not open", shot, hier, t0)
+            return
         wanted = ["New albums", "Followed singers", "Data saver",
                   "High quality", "Gapless playback", "Kids mode",
                   "Parent PIN to exit", "Android Auto", "Sleep timer"]
@@ -3166,7 +3212,9 @@ class Driver:
         self.record("additions: settings rows",
                     "pass" if not missing else "fail",
                     "all addition rows present" if not missing
-                    else f"missing rows: {missing}", shot, hier, t0)
+                    else f"missing rows: {missing} "
+                         f"(seen={sorted(seen)}, depths={depths}, "
+                         f"complete={complete})", shot, hier, t0)
         # Tap-through the shallowest 3 present pages (least scroll);
         # verify the rest from the scan. Absent from an incomplete
         # scan still gets a full tap-search -- never assumed.

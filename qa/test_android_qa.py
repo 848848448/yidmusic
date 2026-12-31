@@ -1359,6 +1359,81 @@ class TestRun21Failures(unittest.TestCase):
         self.assertIn("23s -> 25s", detail)
 
 
+class TestRun23Failures(unittest.TestCase):
+    def test_samples_retaps_card_past_old_mini(self):
+        # Run23: first card tap missed, old song's mini + Pause button
+        # were up, and the guard broke instead of retapping the card.
+        d = make_driver()
+        card = node(desc="Sample video: Ari Gold by Singer", package=PKG,
+                    clickable=True, bounds=(0, 300, 1080, 2000))
+        old_mini = [card,
+                    node(desc="Now playing: Old Song by Singer",
+                         package=PKG, bounds=(0, 2050, 800, 2200)),
+                    app_node("Pause", (850, 2050, 1000, 2200))]
+        opened = [node(desc="Player: Ari Gold by Singer", package=PKG,
+                       bounds=(0, 0, 1080, 2400)),
+                  app_node("Close player", (40, 80, 160, 200)),
+                  app_node("Pause", (470, 1900, 610, 2040))]
+        waits = iter([([card], [card]), (old_mini, None),
+                      (opened, True)])
+        d.tap_bottom_bar = lambda label, evidence=True, force=False: True
+        d.wait_for = lambda pred, timeout=30, interval=0.1, label="": \
+            next(waits)
+        d.dump = lambda label=None: (old_mini, "")
+        taps = []
+        d.tap = lambda x, y, settle=0.3: taps.append((x, y)) or True
+        d.tap_node = lambda n, settle=0.3, allow_foreign=False: True
+        d.verify_playing = lambda label, timeout=30, seed_nodes=None: \
+            (True, "position advanced 0s -> 2s", opened)
+        qa.Driver.exercise_samples(d)
+        self.assertEqual(len(taps), 2)
+        self.assertEqual(d.records[0][0], "samples item")
+        self.assertEqual(d.records[0][1], "pass")
+
+    def test_settings_retries_when_page_did_not_open(self):
+        # Run23: settings scan ran on a page with none of the rows.
+        # The step must confirm Settings opened and retry the entry.
+        d = make_driver()
+        wrong = [app_node("Home", (0, 2200, 270, 2400))]
+        settings_page = [app_node("Check for updates", (0, 400, 1080, 550)),
+                         app_node("Send feedback", (0, 900, 1080, 1050)),
+                         node(desc="Write your feedback", package=PKG,
+                              bounds=(0, 600, 1080, 800)),
+                         app_node("Exit car mode", (0, 1500, 1080, 1650))]
+        entries = []
+        d._home_entry = lambda label: (entries.append(label) or
+                                       (wrong, app_node(
+                                           "Settings",
+                                           (950, 80, 1080, 210))))
+        d.tap_node = lambda n, settle=0.3, allow_foreign=False: True
+        d.close_player_overlay = lambda: None
+        waits = iter([(wrong, None), (settings_page, True),
+                      (settings_page, True), (settings_page, True)])
+        d.wait_for = lambda pred, timeout=30, interval=0.1, label="": \
+            next(waits, (settings_page, True))
+        page_labels = ["Equalizer", "Smart downloads", "Family profiles",
+                       "Premium", "Your year in music", "Top Charts",
+                       "Mood mixes", "Wedding planner"]
+        depths = {label: i for i, label in enumerate(page_labels)}
+        depths["Open car mode"] = 8
+        depths["Send feedback"] = 9
+        d._scan_page = lambda collect, wanted, max_depth=40: \
+            (set(wanted), depths, True, settings_page)
+        d._tap_label = lambda label, marker, name, **kw: \
+            d.records.append((name, "pass", "tapped")) or True
+        d.find_visible_scrolling = lambda label, **kw: \
+            (settings_page, app_node(label, (0, 900, 1080, 1050)))
+        d.ensure_in_app = lambda context="", timeout=45: \
+            (settings_page, True)
+        d.hide_keyboard = lambda: None
+        d.back = lambda settle=0.4, verify=True: True
+        qa.Driver.exercise_settings_additions(d)
+        self.assertEqual(entries, ["Settings", "Settings"])
+        rows = [r for r in d.records
+                if r[0] == "additions: settings rows"]
+        self.assertEqual(rows[0][1], "pass")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 
