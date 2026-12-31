@@ -550,7 +550,13 @@ class MainActivity : ComponentActivity() {
             toast("This song could not play.")
             refreshMini(); refreshPlayer(); return
         }
-        val nextIndex = queueIndex + 1
+        var nextIndex = queueIndex + 1
+        // Never land a skip on a preview/sample clip: it ends or
+        // stalls before verification and reads as a dead mix head
+        // (QA41 Daily Mix title "Kol Dodi - Preview").
+        while (nextIndex in queue.indices && nextIndex <= queueIndex + 5 &&
+            queue[nextIndex].isPreviewLike) nextIndex++
+        if (nextIndex !in queue.indices) nextIndex = queueIndex + 1
         if (nextIndex in queue.indices) {
             consecutiveSkips++
             if (consecutiveSkips == 1) toast(message)
@@ -906,7 +912,7 @@ class MainActivity : ComponentActivity() {
             // must resync instead of doing nothing forever (QA final:
             // Explore stayed selected, Home taps dead). Tapping the
             // current tab also returns to its root, like YTM.
-            l.safeClick { Log.i("YidMusic", "tab tap $key from $tab"); showTab(key) }
+            l.safeClick { Log.i("YidMusic", "tab tap $key from $tab"); tab = key; buildBottomBar(); showTab(key) }
             bottomBar.addView(l, LinearLayout.LayoutParams(0, -1, 1f))
         }
     }
@@ -1226,6 +1232,12 @@ class MainActivity : ComponentActivity() {
             if (closePlayerFirst && playerOverlay != null) closePlayer()
             Log.i("YidMusic", "tab $t pageGen=$pageGen")
             when (t) { "home" -> if (kidsMode) showKidsHome() else showHome(); "samples" -> showSamples(); "explore" -> showExplore(); else -> showLibrary() }
+            // Resync selected state after the page build: a rebuild
+            // or mini-player refresh during the build must not leave
+            // the previous tab showing selected (QA41: Home taps,
+            // Explore stayed selected for 115s).
+            buildBottomBar()
+            ui.postDelayed({ if (tab == t) buildBottomBar() }, 350)
         } catch (e: Throwable) { toast("Something went wrong. Try again.") }
     }
     private fun showHome(): Unit = page { l ->
@@ -2206,6 +2218,7 @@ class MainActivity : ComponentActivity() {
                     return true
                 }
                 stallId = null
+                skipUnplayable("This song is taking too long. Skipping\u2026")
                 return false
             }
             when {
@@ -2227,7 +2240,7 @@ class MainActivity : ComponentActivity() {
                     return true
                 }
                 isCurrent && c.isPlaying && pos <= 500 &&
-                    elapsed >= 7000 && frozenFor >= 2000 -> {
+                    elapsed >= 6000 && frozenFor >= 2000 -> {
                     stallId = null
                     skipUnplayable("This song is taking too long. Skipping\u2026")
                     return false
@@ -2237,8 +2250,7 @@ class MainActivity : ComponentActivity() {
                 // 500ms and still increasing is a late start, not a
                 // stall -- the frozen checks below guard it instead
                 // of this blunt deadline killing it at 5s.
-                elapsed >= 5000 && pos <= 500 && !c.isPlaying &&
-                    c.bufferedPosition <= 2000 -> {
+                elapsed >= 4000 && pos <= 500 && !c.isPlaying -> {
                     stallId = null
                     skipUnplayable("This song is taking too long. Skipping\u2026")
                     return false
@@ -2251,7 +2263,7 @@ class MainActivity : ComponentActivity() {
                 // Reopen only a truly byte-less start, and not at 2s:
                 // reopening a slow-but-progressing load discards it
                 // and doubles the wait.
-                elapsed >= 3500 && !stallReopened && isCurrent &&
+                elapsed >= 2500 && !stallReopened && isCurrent &&
                     c.playbackState == Player.STATE_BUFFERING &&
                     c.bufferedPosition == 0L -> {
                     reopenStalledStart(c)
@@ -3385,7 +3397,7 @@ class MainActivity : ComponentActivity() {
         exec.execute {
             val ids = api.radioIds(seed.id, history.take(50)) ?: return@execute
             val songs = kidsFilter(ids.mapNotNull { Catalog.byId[it] })
-                .filter { it.id != seed.id && sameKind(seed, it) }
+                .filter { it.id != seed.id && sameKind(seed, it) && (seed.isVideo || seed.wedding || fullSong(it)) }
             if (songs.size >= 10 && radioSeed?.id == seed.id) ui.post {
                 val cur = currentSong()
                 if (cur?.id == seed.id) { queue = listOf(seed) + songs; windowEnd = minOf(queue.size, windowEnd) }
@@ -3500,7 +3512,7 @@ class MainActivity : ComponentActivity() {
         card.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         card.safeClick {
             if (onTap != null) onTap()
-            else if (songs.isNotEmpty()) { playQueue(songs, 0); openPlayer() }
+            else if (songs.isNotEmpty()) { val full = songs.filter { fullSong(it) }; playQueue(full.ifEmpty { songs }, 0); openPlayer() }
             else toast("No songs here yet.") }
         l.addView(card)
     }
@@ -3557,7 +3569,7 @@ class MainActivity : ComponentActivity() {
             val hs = HorizontalScrollView(this); hs.isHorizontalScrollBarEnabled = false
             hs.overScrollMode = View.OVER_SCROLL_NEVER
             if (mixes != null && mixes.size >= 2) {
-                mixCard(row, "Daily Mix", "Made for you • Updated every day", mixes[0].second, "Daily Mix")
+                warmSongs(mixes[0].second.take(3)); mixCard(row, "Daily Mix", "Made for you • Updated every day", mixes[0].second, "Daily Mix")
                 mixCard(row, "Top Charts", "Most played and loved", mixes[1].second, "Top Charts")
                 moods.forEachIndexed { i, m -> mixCard(row, m.second, "Mood mix • Updated every day", mixes[i + 2].second, "Mood mix: ${m.second}") }
             } else {
@@ -3639,7 +3651,7 @@ class MainActivity : ComponentActivity() {
             all.setPadding(dp(DS.PAGE), dp(8), dp(DS.PAGE), dp(8)); all.contentDescription = "Play ${m.second} mix"
             all.safeClick {
                 exec.execute { val ids = api.mixIds(m.first)
-                    val remote = ids?.mapNotNull { Catalog.byId[it] }.orEmpty()
+                    val remote = ids?.mapNotNull { Catalog.byId[it] }?.filter { fullSong(it) }.orEmpty()
                     ui.post { playQueue(if (remote.size >= 10) remote else songs, 0); openPlayer() } }
             }; l.addView(all)
         }
