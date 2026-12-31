@@ -1944,6 +1944,13 @@ class Driver:
         # Foreground first: on the launcher this label is an app icon
         # (Home/Search) and tapping it cascades outside the app.
         nodes, in_app = self.ensure_in_app(f"bottom bar {label}")
+        if in_app and any(n.desc == "Search songs, albums, artists"
+                          for n in in_package(nodes, self.package)):
+            # Search overlay left up covers the bar (its Back may
+            # have only closed the keyboard): close it, then re-dump.
+            print(f"bottom bar {label}: closing search overlay first")
+            self.back(settle=0.4, verify=False)
+            nodes, in_app = self.ensure_in_app(f"bottom bar {label}")
         if not in_app:
             nodes, shot, hier = self.capture(f"tab-{label.lower()}-outside",
                                              nodes=nodes)
@@ -2641,7 +2648,8 @@ class Driver:
             self.record("play a song", "fail",
                         f"tapped {tried!r} (each retried once, plus a "
                         f"Back+Home recovery retry) but no player/mini "
-                        f"appeared; labels seen: {labels}",
+                        f"appeared; {self.state_diag(nodes)} "
+                        f"labels seen: {labels}",
                         shot, hier, t0)
             return
         ok, detail, nodes = self.verify_playing("song", timeout=20,
@@ -3267,7 +3275,8 @@ class Driver:
             labels = sorted({n.label for n in in_package(
                 nodes, self.package) if n.label})[:25]
             self.record("settings", "fail",
-                        "Settings page did not open; labels seen: "
+                        "Settings page did not open; "
+                        f"{self.state_diag(nodes)} labels seen: "
                         f"{labels}", shot, hier, t0)
             self.record("additions: settings rows", "fail",
                         "Settings page did not open", shot, hier, t0)
@@ -3503,7 +3512,35 @@ class Driver:
                         f"no FATAL EXCEPTION / AndroidRuntime crash for "
                         f"{self.package}", t0=t0)
 
+    def state_diag(self, nodes) -> str:
+        """Compact screen-state for failure details: which overlay /
+        player / search markers are present, selected tab, node
+        count. Distinguishes a covering overlay from a wedged page
+        without needing the artifact hierarchy."""
+        labels = [n.label for n in in_package(nodes, self.package)]
+        marks = []
+        for m in ("Close player", "Pause", "Play", "Next song",
+                  "Search songs, albums, artists", "Clear search",
+                  "Mark all as read", "Account", "Sign out"):
+            if m in labels:
+                marks.append(m)
+        for pre in ("Player: ", "Now playing: ", "Playback state: "):
+            hit = next((x for x in labels if x.startswith(pre)), "")
+            if hit:
+                marks.append(hit[:90])
+        selected = sorted({n.label for n in in_package(nodes, self.package)
+                           if n.label in BOTTOM_BAR
+                           and (n.selected or n.checked)})
+        return f"state={marks} selected={selected} nodes={len(nodes)}"
+
     def write_report(self):
+        # One summary annotation with every step: per-step notices
+        # alone hit the annotations cap before the later phases.
+        summary = "; ".join(
+            f"{s.name}={s.status}({s.seconds:.0f}s)"
+            for s in self.report.steps)
+        print("::notice title=QA SUMMARY::" +
+              summary.replace("%", "%25")[:950])
         data = asdict(self.report)
         data["hard_failures"] = [s.name for s in self.report.hard_failures]
         total = round(time.time() - getattr(self, "_run_t0", time.time()), 1)

@@ -1142,7 +1142,8 @@ class TestSongTapRobustness(unittest.TestCase):
         self.assertEqual((name, status), ("play a song", "fail"))
         self.assertIn("Song: A by Singer", detail)
         self.assertIn("Song: C by Singer", detail)
-        self.assertNotIn("'Song: D by Singer'", detail.split("; labels")[0])
+        self.assertNotIn("'Song: D by Singer'",
+                         detail.split("labels seen")[0])
 
     def test_ensure_visible_scrolls_partial_row_into_view(self):
         partial = self.song("A", (0, 2000, 1080, 2240))

@@ -97,6 +97,7 @@ class MainActivity : ComponentActivity() {
     private var stallChecks = 0
     private var miniProgress: View? = null
     private var miniTicker: Runnable? = null
+    private var lastMiniKey: String? = null
     private val backStack = mutableListOf<() -> Unit>()
     private var currentPage: (() -> Unit)? = null
     private var pageGen = 0
@@ -458,7 +459,7 @@ class MainActivity : ComponentActivity() {
             // the title never moving. playQueue also reopens the
             // player title via pendingSong/refreshPlayer below.
             playQueue(queue, nextIndex, keepSkips = true)
-            if (playerOverlay != null) openPlayer(false) else refreshMini()
+            if (playerOverlay != null) refreshPlayer() else refreshMini()
         } else {
             toast("This song could not play.")
             refreshMini(); refreshPlayer()
@@ -962,8 +963,8 @@ class MainActivity : ComponentActivity() {
             l.layoutParams = LinearLayout.LayoutParams(dp(wide), -2).apply { rightMargin = dp(DS.GAP) }
             l.addView(img(s.coverUrl, wide, wide * 9 / 16, DS.R_CARD, s.title, Icon.VIDEO))
         } else l.addView(img(s.coverUrl, w, w, DS.R_CARD, s.title))
-        cardTexts(l, cleanTitle(s.title), "${if (s.isVideo) "Video" else "Song"} • ${s.artist}")
-        l.contentDescription = "${if (s.isVideo) "Video" else "Song"}: ${cleanTitle(s.title)} by ${s.artist}"
+        cardTexts(l, cleanTitle(s.title), "${kindOf(s)} • ${s.artist}")
+        l.contentDescription = "${kindOf(s)}: ${cleanTitle(s.title)} by ${s.artist}"
         l.safeClick { playAndOpen(Catalog.singles(), s) }; return l
     }
     private fun songRow(s: Song, list: List<Song>, sub: String? = null, inset: Int = DS.PAGE): LinearLayout {
@@ -980,10 +981,10 @@ class MainActivity : ComponentActivity() {
         texts.setPadding(dp(12), 0, dp(4), 0)
         texts.addView(tv(cleanTitle(s.title), DS.T_TITLE, Color.WHITE, playing).apply {
             contentDescription = (if (playing) "Now playing: " else
-                "${if (s.isVideo) "Video" else "Song"}: ") +
+                "${kindOf(s)}: ") +
                 "${cleanTitle(s.title)} by ${s.artist}"
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES })
-        texts.addView(tv(sub ?: "${if (s.isVideo) "Video" else "Song"} • ${s.artist}", DS.T_SUB, MUT)
+        texts.addView(tv(sub ?: "${kindOf(s)} • ${s.artist}", DS.T_SUB, MUT)
             .apply { setPadding(0, dp(3), 0, 0) })
         row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         if (playing) row.addView(IconView(this, Icon.RADIO, RED, 20).apply {
@@ -994,7 +995,7 @@ class MainActivity : ComponentActivity() {
         row.addView(iconBtn(Icon.MORE_VERT, 22, desc = "More options for ${cleanTitle(s.title)}") { songMenu(s, list) })
         row.foreground = ripple()
         row.contentDescription = (if (playing) "Now playing: " else
-            "${if (s.isVideo) "Video" else "Song"}: ") + "${cleanTitle(s.title)} by ${s.artist}"
+            "${kindOf(s)}: ") + "${cleanTitle(s.title)} by ${s.artist}"
         row.isSelected = playing
         row.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         row.safeClick { playAndOpen(list, s) }
@@ -1102,16 +1103,17 @@ class MainActivity : ComponentActivity() {
         section(l, "New releases", "${albums.size} albums • newest first") { showAlbums() }
         shelf(l, albums.take(12).map { albumCard(it) })
         madeForYou(l)
-        val newSongs = visibleSongSingles().sortedByDescending { it.added }.take(10)
+        val newSongs = visiblePureSingles().byNew({ it.newTs }, { it.isNewTagged }).take(10)
         if (newSongs.isNotEmpty()) {
             section(l, "New music", "Just added")
             newSongs.take(5).forEach { l.addView(songRow(it, newSongs)) }
         }
         section(l, "Quick picks", "Start radio based on a song")
-        singles.take(6).forEach { l.addView(songRow(it, singles)) }
+        val quick = visiblePureSingles()
+        quick.take(6).forEach { l.addView(songRow(it, quick)) }
         val hist = history.mapNotNull { Catalog.byId[it] }.filter { !it.wedding }
         section(l, "Listen again", user?.name)
-        shelf(l, (hist.ifEmpty { singles }).take(12).map { songCard(it) })
+        shelf(l, (hist.ifEmpty { visiblePureSingles() }).take(12).map { songCard(it) })
         section(l, "Weddings", "${weddings.size} weddings • each wedding separate") { showWeddings() }
         shelf(l, weddings.take(10).map { weddingCard(it) })
         section(l, "Artists", "${artists.size} artists") { showArtists() }
@@ -1142,14 +1144,14 @@ class MainActivity : ComponentActivity() {
     private fun showSamples() {
         try { showSamplesInner() } catch (e: Throwable) {
             // Never throw the listener out of the app: fall back to a list.
-            val videos = Catalog.singles().filter { it.isVideo }
+            val videos = visibleSamples().byNew({ it.newTs }, { it.isNewTagged })
             showSongList("Samples", videos, push = false)
         }
     }
     private fun showSamplesInner() {
         pageGen++; currentPage = { showSamples() }
         content.removeAllViews()
-        val videos = Catalog.singles().filter { it.isVideo }
+        val videos = visibleSamples().byNew({ it.newTs }, { it.isNewTagged })
         if (videos.isEmpty()) {
             content.addView(emptyState(Icon.SAMPLES, "No samples yet", "Music videos will appear here."),
                 FrameLayout.LayoutParams(-1, -1)); return
@@ -1225,22 +1227,23 @@ class MainActivity : ComponentActivity() {
         }
         when (exploreChip) {
             "Charts" -> {
-                val songs = Catalog.songSingles()
+                val songs = topChartSongs()
                 section(l, "Top songs", "${songs.size} songs")
                 songs.take(20).forEach { l.addView(songRow(it, songs)) }
                 val artists = Catalog.artists()
                 section(l, "Top artists", "${artists.size} artists") { showArtists() }
                 shelf(l, artists.take(16).map { artistCard(it) })
                 section(l, "Top music videos")
-                shelf(l, Catalog.singles().filter { it.isVideo }.take(14).map { songCard(it) })
+                shelf(l, visibleMusicVideos().take(14).map { songCard(it) })
             }
             else -> {
                 val albums = Catalog.albums(); val singles = Catalog.singles()
                 section(l, "Albums", "${albums.size} albums") { showAlbums() }
                 shelf(l, albums.take(12).map { albumCard(it) })
                 madeForYou(l)
-                section(l, "New releases", "By date, newest first")
-                singles.take(20).forEach { l.addView(songRow(it, singles)) }
+                section(l, "New releases", "New singles, newest first")
+                val newSingles = visiblePureSingles().byNew({ it.newTs }, { it.isNewTagged })
+                newSingles.take(20).forEach { l.addView(songRow(it, newSingles)) }
             }
         }
     }
@@ -1387,7 +1390,7 @@ class MainActivity : ComponentActivity() {
         section(l, "Songs", "By date, newest first")
         if (songs.isEmpty()) l.addView(tv("No songs yet.", DS.T_SUB, MUT).apply { setPadding(dp(DS.PAGE), 0, 0, 0) })
         songs.take(60).forEach { l.addView(songRow(it, songs)) }
-        val vids = a.list.filter { !it.wedding && it.isVideo }
+        val vids = a.list.filter { !it.wedding && it.isMusicVideo }
         if (vids.isNotEmpty()) { section(l, "Music videos"); shelf(l, vids.take(12).map { songCard(it) }) }
         val albums = Catalog.albums().filter { it.artist == a.name }
         if (albums.isNotEmpty()) { section(l, "Albums", "${albums.size} albums"); shelf(l, albums.map { albumCard(it) }) }
@@ -1582,7 +1585,7 @@ class MainActivity : ComponentActivity() {
             val gen = ++searchGen
             results.addView(emptyState(Icon.SEARCH, "Searching…", ""))
             exec.execute {
-              val songs = visibleSingles().filter { matches(q, it.title, it.artist, it.album) }
+              val songs = kidsFilter(Catalog.playable()).filter { matches(q, it.title, it.artist, it.album, it.cls, it.tags.joinToString(" ")) }
               val albums = Catalog.albums().filter { matches(q, it.name, it.artist) }
               val artists = Catalog.artists().filter { matches(q, it.name) }
               val weds = Catalog.weddings().filter { matches(q, it.name, it.artist) }
@@ -2106,7 +2109,16 @@ class MainActivity : ComponentActivity() {
         // a player: clear it so it cannot hide the mini player.
         if (playerOverlay != null && playerOverlay?.parent == null) playerOverlay = null
         val s = currentSong()
-        if (s == null || playerOverlay != null) { mini.visibility = View.GONE; return }
+        if (s == null || playerOverlay != null) {
+            mini.visibility = View.GONE; lastMiniKey = null; return }
+        // Listener callbacks call this several times per start/skip;
+        // rebuilding the mini (and reloading its cover) each time
+        // floods the main thread. Same song + same play state = no-op.
+        val key = s.id + "|" + wantsPlay()
+        if (key == lastMiniKey && mini.visibility == View.VISIBLE &&
+            mini.childCount > 0) {
+            mini.translationY = 0f; mini.alpha = 1f; return }
+        lastMiniKey = key
         mini.visibility = View.VISIBLE; mini.removeAllViews(); mini.translationY = 0f; mini.alpha = 1f
         mini.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         mini.contentDescription = "Now playing: ${cleanTitle(s.title)} by ${s.artist}" +
@@ -2515,7 +2527,9 @@ class MainActivity : ComponentActivity() {
                 titleView.contentDescription = desc
         }
         val durMs = if (c != null && c.duration > 0) c.duration else (currentSong()?.duration?.times(1000) ?: 0)
-        (playerViews["dur"] as? TextView)?.text = if (durMs > 0) fmtMs(durMs) else "--:--"
+        (playerViews["dur"] as? TextView)?.let {
+            val t = if (durMs > 0) fmtMs(durMs) else "--:--"
+            if (it.text != t) it.text = t }
         checkStartStall(); checkSleepAndClip(); recordStats()
         // Ready + buffered + paused with no deliberate pause is a
         // stuck start, not a choice: resume it (throttled by the
@@ -2535,9 +2549,17 @@ class MainActivity : ComponentActivity() {
             if (wantsPlay()) "Pause" else "Play"
         playerOverlay?.contentDescription =
             "Player: ${cleanTitle(s.title)} by ${s.artist}"
-        if ((playerViews["title"] as? TextView)?.text != cleanTitle(s.title)) openPlayer(false)
-        else (playerViews["title"] as? TextView)?.contentDescription =
-            "Player: ${cleanTitle(s.title)} by ${s.artist}"
+        // Update title/artist in place on a skip/transition instead
+        // of rebuilding the whole player (20 up-next rows + covers)
+        // on the main thread every time a song changes or fails.
+        (playerViews["title"] as? TextView)?.let {
+            if (it.text != cleanTitle(s.title)) it.text = cleanTitle(s.title)
+            it.contentDescription =
+                "Player: ${cleanTitle(s.title)} by ${s.artist}" }
+        (playerViews["artist"] as? TextView)?.let {
+            val sub = s.artist + (s.album?.takeIf { a -> a != "null" }
+                ?.let { a -> " • $a" } ?: "")
+            if (it.text != sub) it.text = sub }
     }
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
@@ -2638,10 +2660,25 @@ class MainActivity : ComponentActivity() {
     private fun kidsFilter(list: List<Song>): List<Song> =
         if (!kidsMode) list else list.filter { isKidsSong(it) }
     private fun isKidsSong(s: Song): Boolean {
+        if (playlists.any { it.name.contains("kid", true) && it.ids.contains(s.id) }) return true
+        // Server classification decides: cls/tag kids is in, a song the
+        // server classified as anything else is out even if its title
+        // mentions kids. Title words are fallback for unclassified only.
+        if (s.isKidsClassified) return true
+        if (s.classified) return false
         val t = (s.title + " " + s.artist + " " + (s.album ?: "")).lowercase()
-        return listOf("kids", "kinder", "children", "ילדים", "קינדער", "kindergarten", "sing along")
-            .any { t.contains(it) } || playlists.any { it.name.contains("kid", true) && it.ids.contains(s.id) }
+        return listOf("kids", "kinder", "children", "\u05d9\u05dc\u05d3\u05d9\u05dd", "\u05e7\u05d9\u05e0\u05d3\u05e2\u05e8", "kindergarten", "sing along")
+            .any { t.contains(it) }
     }
+    private fun visiblePureSingles() = kidsFilter(Catalog.pureSingles())
+    private fun visibleSamples() = kidsFilter(Catalog.samples())
+    private fun visibleMusicVideos() = kidsFilter(Catalog.musicVideos())
+    // Newest first by when it arrived (server-tagged new first), never
+    // by release date alone.
+    private fun <T> List<T>.byNew(ts: (T) -> Long, tagged: (T) -> Boolean = { false }): List<T> =
+        sortedWith(compareByDescending<T> { if (tagged(it)) 1 else 0 }.thenByDescending { ts(it) })
+    private fun kindOf(s: Song): String =
+        if (!s.wedding && !s.isVideo && Catalog.isAlbumTrack(s)) "Album song" else s.kindLabel
     private fun visibleSingles() = kidsFilter(Catalog.singles())
     private fun visibleSongSingles() = kidsFilter(Catalog.songSingles())
 
@@ -2959,17 +2996,33 @@ class MainActivity : ComponentActivity() {
     }
 
     // ---- Radio / mixes / daily / charts (server first, local scoring) ----
+    // Every mix/radio is kind-pure: a wedding seed stays in weddings, a
+    // sample seed in samples, a video seed in music videos, a song seed
+    // in songs. Server-returned ids are filtered the same way, so a
+    // wrong-kind id from the server can never pollute the queue.
+    private fun sameKind(seed: Song, s: Song): Boolean = when {
+        seed.wedding -> s.wedding
+        seed.isSampleClassified -> s.isSample
+        seed.isVideo -> !s.wedding && s.isMusicVideo
+        else -> !s.wedding && !s.isVideo
+    }
     private fun radioQueue(seed: Song, limit: Int = 50): List<Song> {
-        val pool = visibleSingles().filter { it.id != seed.id && !disliked.contains(it.id) }
+        val pool = kidsFilter(Catalog.playable()).filter {
+            it.id != seed.id && !disliked.contains(it.id) && sameKind(seed, it) }
         val rnd = java.util.Random((seed.id + java.time.LocalDate.now().toString()).hashCode().toLong())
         val scored = pool.map { s ->
             var score = rnd.nextInt(20)
             if (s.artists.any { seed.artists.contains(it) }) score += 50
-            if (s.album != null && s.album == seed.album) score -= 40
-            if (seed.wedding && s.wedding) score += 20 else if (s.wedding) score -= 30
+            if (!s.album.isNullOrBlank() && s.album == seed.album) score -= 40
+            // Server tags/tempo: shared mood tags and close bpm are the
+            // strongest "sounds alike" signal the catalog carries.
+            score += minOf(36, s.tags.count { seed.tags.contains(it) } * 12)
+            val b1 = seed.effBpm; val b2 = s.effBpm
+            if (b1 != null && b2 != null) score += when {
+                abs(b1 - b2) <= 10 -> 20; abs(b1 - b2) <= 20 -> 10; abs(b1 - b2) > 40 -> -20; else -> 0 }
+            else if (seed.tempoBand != null && seed.tempoBand == s.tempoBand) score += 10
             val y1 = Catalog.year(seed)?.toIntOrNull(); val y2 = Catalog.year(s)?.toIntOrNull()
             if (y1 != null && y2 != null && abs(y1 - y2) <= 3) score += 10
-            if (s.isVideo == seed.isVideo) score += 10
             if (liked.contains(s.id)) score += 15
             if (history.take(50).contains(s.id)) score -= 60
             s to score
@@ -2988,7 +3041,8 @@ class MainActivity : ComponentActivity() {
         playQueue(radioQueue(seed), 0); openPlayer()
         exec.execute {
             val ids = api.radioIds(seed.id, history.take(50)) ?: return@execute
-            val songs = ids.mapNotNull { Catalog.byId[it] }.filter { it.id != seed.id }
+            val songs = kidsFilter(ids.mapNotNull { Catalog.byId[it] })
+                .filter { it.id != seed.id && sameKind(seed, it) }
             if (songs.size >= 10 && radioSeed?.id == seed.id) ui.post {
                 val cur = currentSong()
                 if (cur?.id == seed.id) { queue = listOf(seed) + songs; windowEnd = minOf(queue.size, windowEnd) }
@@ -3009,27 +3063,55 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val moods = listOf(
-        Triple("relax", "Relax", listOf("relax", "calm", "nigun", "ניגון", "slow", "shabbos", "שבת")),
-        Triple("workout", "Workout", listOf("workout", "dance", "ריקוד", "freilich", "פרייליך", "energy")),
-        Triple("wedding", "Wedding", listOf("wedding", "חתונה", "dance", "chuppah", "חופה")),
-        Triple("late-night", "Late Night", listOf("night", "לילה", "nigun", "ניגון", "kumzitz", "קומזיץ")),
-        Triple("happy", "Happy", listOf("happy", "simcha", "שמחה", "freilich", "פרייליך")),
+        Triple("relax", "Relax", listOf("relax", "calm", "nigun", "slow", "shabbos", "kumzitz", "ballad")),
+        Triple("workout", "Workout", listOf("workout", "dance", "freilich", "energy", "fast", "upbeat")),
+        Triple("wedding", "Wedding", listOf("wedding", "chuppah", "chasunah")),
+        Triple("late-night", "Late Night", listOf("late-night", "night", "nigun", "kumzitz", "calm", "slow")),
+        Triple("happy", "Happy", listOf("happy", "simcha", "freilich", "upbeat", "dance")),
         Triple("focus", "Focus", listOf("focus", "instrumental", "piano", "violin", "calm")))
-    private fun moodSongs(id: String): List<Song> {
-        val mood = moods.firstOrNull { it.first == id } ?: return emptyList()
-        val seed = (id + java.time.LocalDate.now().toString()).hashCode().toLong()
-        val matched = visibleSingles().filter { s ->
-            val t = (s.title + " " + s.artist + " " + (s.album ?: "")).lowercase()
-            mood.third.any { t.contains(it) } || (id == "wedding" && s.wedding)
+    // Title words are fallback only, for songs with no server fields.
+    private val moodTitleWords = mapOf(
+        "relax" to listOf("relax", "calm", "nigun", "\u05e0\u05d9\u05d2\u05d5\u05df", "slow", "shabbos", "\u05e9\u05d1\u05ea"),
+        "workout" to listOf("workout", "dance", "\u05e8\u05d9\u05e7\u05d5\u05d3", "freilich", "\u05e4\u05e8\u05d9\u05d9\u05dc\u05d9\u05da", "energy"),
+        "late-night" to listOf("night", "\u05dc\u05d9\u05dc\u05d4", "nigun", "\u05e0\u05d9\u05d2\u05d5\u05df", "kumzitz", "\u05e7\u05d5\u05de\u05e6\u05d9\u05e5"),
+        "happy" to listOf("happy", "simcha", "\u05e9\u05de\u05d7\u05d4", "freilich", "\u05e4\u05e8\u05d9\u05d9\u05dc\u05d9\u05da"),
+        "focus" to listOf("focus", "instrumental", "piano", "violin", "calm"))
+    private fun moodMatches(id: String, s: Song): Boolean {
+        // Wedding mix = wedding tracks only. Every other mood = songs
+        // only: no wedding tracks, no videos, no samples, ever.
+        if (id == "wedding") return s.wedding
+        if (s.wedding || s.isVideo) return false
+        val aliases = moods.firstOrNull { it.first == id }?.third ?: return false
+        if (aliases.any { s.hasTag(it) || s.hasCls(it) }) return true
+        // Classified with a different mood: the server already said
+        // what this is, tempo/title words do not override it.
+        val allMoodTags = moods.flatMap { it.third }.toSet()
+        if (s.tags.any { allMoodTags.contains(it) }) return false
+        // No mood tag: server tempo/bpm places it, purely by speed.
+        val bpm = s.effBpm
+        when (id) {
+            "relax", "late-night" -> if (s.tempoBand == "slow") return true
+            "workout" -> if (s.tempoBand == "fast") return true
+            "happy" -> if (s.tempoBand == "fast" || (bpm != null && bpm >= 105)) return true
+            "focus" -> if (s.tempoBand == "slow" || (bpm != null && bpm <= 100)) return true
         }
-        val pool = if (matched.size >= 12) matched else visibleSingles()
-        return pool.shuffled(java.util.Random(seed)).take(50)
+        if (s.classified || bpm != null || s.tempo != null) return false
+        val t = (s.title + " " + s.artist + " " + (s.album ?: "")).lowercase()
+        return (moodTitleWords[id] ?: emptyList()).any { t.contains(it) }
+    }
+    private fun moodSongs(id: String): List<Song> {
+        if (moods.none { it.first == id }) return emptyList()
+        val seed = (id + java.time.LocalDate.now().toString()).hashCode().toLong()
+        val base = if (id == "wedding") kidsFilter(Catalog.playable()) else visibleSongSingles()
+        // Pure or small: never padded with the whole catalog.
+        return base.filter { moodMatches(id, it) && !disliked.contains(it.id) }
+            .shuffled(java.util.Random(seed)).take(50)
     }
     private fun dailyMix(): List<Song> {
         val seed = (java.time.LocalDate.now().toString() + (user?.email ?: "")).hashCode().toLong()
-        val loved = visibleSingles().filter { liked.contains(it.id) || followed.contains(it.artist) ||
-            history.take(80).contains(it.id) }
-        val fresh = visibleSongSingles().take(120)
+        val loved = visibleSongSingles().filter { !disliked.contains(it.id) && (liked.contains(it.id) || followed.contains(it.artist) ||
+            history.take(80).contains(it.id)) }
+        val fresh = visibleSongSingles().filter { !disliked.contains(it.id) }.byNew({ it.newTs }, { it.isNewTagged }).take(120)
         return (loved.shuffled(java.util.Random(seed)).take(25) +
             fresh.shuffled(java.util.Random(seed + 1)).take(25)).distinctBy { it.id }
     }
@@ -3048,7 +3130,7 @@ class MainActivity : ComponentActivity() {
         val played = visibleSongSingles().filter { (counts[it.id] ?: 0) > 0 }
             .sortedByDescending { counts[it.id] }
         val loved = visibleSongSingles().filter { liked.contains(it.id) }
-        val fresh = visibleSongSingles()
+        val fresh = visibleSongSingles().byNew({ it.newTs }, { it.isNewTagged })
         return (played + loved + fresh).distinctBy { it.id }.take(50)
     }
     private fun mixCard(l: LinearLayout, title: String, sub: String, songs: List<Song>, desc: String) {
@@ -3115,14 +3197,14 @@ class MainActivity : ComponentActivity() {
                 out.add(Notif("album:" + a.key, "New album: ${a.name}", a.artist, a.recent, a.list.firstOrNull(), a, a.artist)) }
         }
         if (prefBool("notifFollowed", true) && followed.isNotEmpty()) {
-            visibleSingles().filter { followed.contains(it.artist) && it.added > cutoff }
+            visibleSingles().filter { followed.contains(it.artist) && it.newTs > cutoff }
                 .groupBy { it.artist }.forEach { (artist, songs) ->
-                    val newest = songs.maxByOrNull { it.added }!!
-                    out.add(Notif("singer:$artist:" + newest.added / 86400000, "New from $artist",
-                        "${songs.size} new songs", newest.added, newest, null, artist)) }
+                    val newest = songs.maxByOrNull { it.newTs }!!
+                    out.add(Notif("singer:$artist:" + newest.newTs / 86400000, "New from $artist",
+                        "${songs.size} new songs", newest.newTs, newest, null, artist)) }
         }
         Catalog.weddings().take(5).forEach { w ->
-            val at = w.list.maxOfOrNull { it.added } ?: 0L
+            val at = w.recent
             if (at > cutoff) out.add(Notif("wedding:" + w.key, "New wedding", w.name, at, w.list.firstOrNull(), null, w.artist))
         }
         return out.sortedByDescending { it.at }.take(50)
@@ -3170,7 +3252,7 @@ class MainActivity : ComponentActivity() {
                     row.safeClick {
                         when {
                             n.album != null -> showAlbum(n.album)
-                            n.song != null -> { playSong(visibleSingles(), n.song); openPlayer() }
+                            n.song != null -> { playSong(kidsFilter(Catalog.playable()).filter { sameKind(n.song, it) }, n.song); openPlayer() }
                         }
                     }
                     l.addView(row)
@@ -4073,7 +4155,7 @@ class MainActivity : ComponentActivity() {
                     when {
                         pl != null -> importPlaylistDialog()
                         songId != null -> Catalog.byId[songId]?.let { s ->
-                            playSong(visibleSingles(), s)
+                            playSong(kidsFilter(Catalog.playable()).filter { sameKind(s, it) }, s)
                             val t = uri.getQueryParameter("t")?.toIntOrNull()
                             val e = uri.getQueryParameter("e")?.toIntOrNull()
                             if (t != null) ui.postDelayed({
