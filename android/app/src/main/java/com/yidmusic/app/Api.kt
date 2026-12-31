@@ -41,13 +41,65 @@ fun JSONObject.str(k: String): String? =
 fun JSONObject.strOr(k: String, fallback: String): String = str(k) ?: fallback
 
 data class User(val name: String, val email: String, val role: String?, val photo: String?)
+// Classification: the server sends cls/tags/bpm/tempo per song and those
+// fields are authoritative for what kind a song is. The old fields
+// (kind / w / album name) are only a fallback for songs the server has
+// not classified yet, so a stale w=1 or album name can never put a
+// classified single/video/sample in the wrong place.
 data class Song(
     val id: String, val title: String, val artist: String, val artists: List<String>,
     val kind: String, val date: String?, val added: Long, val album: String?,
-    val wedding: Boolean, val grp: String?, val cover: String, val artistImg: String?,
-    val artistImgFor: String?, val duration: Long?, val text: String
+    val weddingFlag: Boolean, val grp: String?, val cover: String, val artistImg: String?,
+    val artistImgFor: String?, val duration: Long?, val text: String,
+    val cls: String? = null, val tags: List<String> = emptyList(),
+    val bpm: Int? = null, val tempo: String? = null
 ) {
-    val isVideo get() = kind == "video"
+    val clsTokens: Set<String> by lazy {
+        (cls ?: "").lowercase().split(Regex("[^a-z0-9\u0590-\u05ff]+")).filter { it.isNotBlank() }.toSet()
+    }
+    val classified get() = clsTokens.isNotEmpty() || tags.isNotEmpty()
+    fun hasCls(vararg v: String) = v.any { clsTokens.contains(it) }
+    fun hasTag(vararg v: String) = v.any { tags.contains(it) }
+    val isSampleClassified get() = hasCls("sample", "samples") || hasTag("sample", "samples")
+    // Media type: kind=video is a fact about the file, cls can add to it
+    // (a sample is a video) but a generic cls never un-videos a video.
+    val isVideo get() = kind.equals("video", true) || hasCls("video", "clip") || isSampleClassified
+    // A specific non-wedding class beats a stale w=1; a generic cls
+    // ("song") or no cls at all falls back to the old w flag.
+    val wedding: Boolean get() = when {
+        hasCls("wedding", "weddings", "chasunah", "\u05d7\u05ea\u05d5\u05e0\u05d4") -> true
+        clsTokens.any { it in setOf("single", "singles", "album", "albums", "video",
+            "sample", "samples", "kids", "kid", "children") } -> false
+        else -> weddingFlag
+    }
+    // Samples are their own kind, not "every video": once the server
+    // classifies, only cls/tag=sample belongs in Samples. Before that,
+    // fallback keeps the old behaviour (non-wedding videos are samples).
+    val isSample get() = isSampleClassified || (!classified && isVideo && !wedding)
+    val isMusicVideo get() = isVideo && !isSampleClassified
+    val isKidsClassified get() = hasCls("kids", "kid", "children", "child", "kinder") ||
+        hasTag("kids", "kid", "children", "child", "kinder", "sing-along")
+    val isNewTagged get() = hasCls("new") || hasTag("new", "new-release", "just-added")
+    val effBpm: Int? get() = bpm ?: tempo?.let { Regex("\\d+").find(it)?.value?.toIntOrNull() }
+        ?.takeIf { it in 30..260 }
+    // "slow" / "mid" / "fast" from the server tempo word, else from bpm.
+    val tempoBand: String? get() = when (tempo?.lowercase()) {
+        "slow", "calm", "relax", "relaxed", "ballad" -> "slow"
+        "fast", "upbeat", "dance", "energetic", "freilich" -> "fast"
+        "mid", "medium", "moderate" -> "mid"
+        else -> effBpm?.let { if (it <= 90) "slow" else if (it >= 120) "fast" else "mid" }
+    }
+    // When it became new here (added), not the release date: a 2019 song
+    // added today is new, a song released today but added long ago is not.
+    val newTs: Long get() = if (added > 0) added else ts
+    val kindLabel: String get() = when {
+        wedding -> "Wedding track"
+        isSampleClassified -> "Sample"
+        isVideo -> "Video"
+        hasCls("album", "albums") -> "Album song"
+        hasCls("single", "singles") -> "Single"
+        else -> "Song"
+    }
     val streamUrl get() = "$BASE/api/stream/${android.net.Uri.encode(id)}"
     val coverUrl get() = ownUrl(cover).ifBlank { ownUrl(artistImg ?: "") }
     val ts: Long get() = try {
@@ -55,8 +107,8 @@ data class Song(
     } catch (e: Exception) { added }
 }
 data class Album(val key: String, val name: String, val artist: String, val year: String?, val real: Boolean, val list: List<Song>, val recent: Long)
-data class Wedding(val key: String, val name: String, val artist: String, val day: String, val list: List<Song>)
-data class Artist(val name: String, val list: List<Song>, val songs: Int, val videos: Int, val weddings: Int, val cover: String?)
+data class Wedding(val key: String, val name: String, val artist: String, val day: String, val list: List<Song>, val recent: Long = 0)
+data class Artist(val name: String, val list: List<Song>, val songs: Int, val videos: Int, val weddings: Int, val cover: String?, val samples: Int = 0)
 
 object Catalog {
     // Derived lists are computed once per catalog load and reused by every
@@ -64,7 +116,8 @@ object Catalog {
     // scrolling and search stutter).
     var songs: List<Song> = emptyList()
         set(v) { field = v; byIdCache = null; playableCache = null; videosCache = null; singlesCache = null
-            songSinglesCache = null; albumsCache = null; weddingsCache = null; artistsCache = null }
+            songSinglesCache = null; albumsCache = null; weddingsCache = null; artistsCache = null
+            pureSinglesCache = null; samplesCache = null; musicVideosCache = null; albumTrackIdsCache = null }
     private var byIdCache: Map<String, Song>? = null
     private var playableCache: List<Song>? = null
     private var singlesCache: List<Song>? = null
@@ -72,69 +125,118 @@ object Catalog {
     private var albumsCache: List<Album>? = null
     private var weddingsCache: List<Wedding>? = null
     private var artistsCache: List<Artist>? = null
+    private var pureSinglesCache: List<Song>? = null
+    private var samplesCache: List<Song>? = null
+    private var musicVideosCache: List<Song>? = null
+    private var albumTrackIdsCache: Set<String>? = null
     val byId: Map<String, Song> get() = byIdCache ?: songs.associateBy { it.id }.also { byIdCache = it }
     // Warm every derived list on the loading thread, so the first
     // Home/Samples/Library/Settings build on the main thread never
     // pays the grouping/sorting cost while a tap is waiting.
     fun precompute() {
-        try { byId; playable(); videos(); singles(); songSingles()
+        try { byId; playable(); videos(); singles(); songSingles(); pureSingles(); samples()
             albums(); weddings(); artists() } catch (e: Throwable) {}
     }
     fun realArtist(s: Song) = s.artist.isNotBlank() && s.artist != "YidMusic" && s.artist != "Unknown artist"
     private val promo = Regex("discount|% off|\\bsale\\b|promo|tickets|festival|\\bnews\\b|election|protest|police|gaza|trump|mayor|food for thought|chanukah discount", RegexOption.IGNORE_CASE)
-    fun playable(): List<Song> = playableCache ?: songs.filter { !(it.isVideo && !realArtist(it)) && !(it.isVideo && promo.containsMatchIn(it.title)) }.also { playableCache = it }
+    fun playable(): List<Song> = playableCache ?: songs.filter { it.classified || !(it.isVideo && !realArtist(it)) && !(it.isVideo && promo.containsMatchIn(it.title)) }.also { playableCache = it }
     private var videosCache: List<Song>? = null
-    fun videos(): List<Song> = videosCache ?: songs.filter { it.isVideo }.also { videosCache = it }
+    fun videos(): List<Song> = videosCache ?: musicVideos().also { videosCache = it }
     fun singles(): List<Song> = singlesCache ?: playable().filter { !it.wedding }.also { singlesCache = it }
     fun songSingles(): List<Song> = songSinglesCache ?: playable().filter { !it.wedding && !it.isVideo }.also { songSinglesCache = it }
+    // True singles only: no album tracks, no wedding tracks, no videos/samples.
+    fun pureSingles(): List<Song> = pureSinglesCache ?: songSingles().filter { !isAlbumTrack(it) }.also { pureSinglesCache = it }
+    fun samples(): List<Song> = samplesCache ?: playable().filter { it.isSample }.also { samplesCache = it }
+    fun musicVideos(): List<Song> = musicVideosCache ?: playable().filter { !it.wedding && it.isMusicVideo }.also { musicVideosCache = it }
+    // Album track: cls=album decides. Fallback (unclassified): an album
+    // name shared by 2+ songs of the same singer. A lone song carrying
+    // an album name is a single, not a one-song album, and cls=single
+    // beats a stale album name.
+    fun isAlbumTrack(s: Song): Boolean {
+        if (s.wedding || s.isVideo) return false
+        if (s.hasCls("album", "albums")) return true
+        if (s.hasCls("single", "singles", "video", "sample", "samples", "kids", "children")) return false
+        return albumTrackIds().contains(s.id)
+    }
+    private fun albumKey(s: Song) = s.artist.trim().lowercase() + "|" + (s.album ?: "").trim().lowercase()
+    private fun albumTrackIds(): Set<String> { albumTrackIdsCache?.let { return it }
+        val groups = songSingles().filter { !it.album.isNullOrBlank() && realArtist(it) &&
+            !it.hasCls("single", "singles", "album", "albums") }.groupBy { albumKey(it) }
+        return groups.values.filter { it.size >= 2 }.flatMap { g -> g.map { it.id } }.toSet()
+            .also { albumTrackIdsCache = it }
+    }
     fun year(s: Song) = s.date?.take(4)?.takeIf { it.all { c -> c.isDigit() } }
+    // Real albums only, by classification: cls=album tracks, or (fallback)
+    // 2+ songs sharing an album name. An artist+year grouping is NOT an
+    // album and a lone album-named song is a single; neither is ever
+    // counted or shown as an album. Case/space variants of one album
+    // name are one album.
     fun albums(): List<Album> { albumsCache?.let { return it }
-        val m = LinkedHashMap<String, MutableList<Song>>(); val meta = HashMap<String, Triple<String, String, Boolean>>()
+        val m = LinkedHashMap<String, MutableList<Song>>()
         for (s in songSingles()) {
-            if (!realArtist(s)) continue
-            val real = !s.album.isNullOrBlank()
-            val k = if (real) "${s.artist}|album|${s.album}" else "${s.artist}|${year(s) ?: ""}"
+            if (!realArtist(s) || !isAlbumTrack(s)) continue
+            val k = if (!s.album.isNullOrBlank()) albumKey(s)
+                else s.artist.trim().lowercase() + "|album|" + (s.grp ?: (s.date ?: "").take(10))
             m.getOrPut(k) { mutableListOf() }.add(s)
-            meta[k] = Triple(if (real) s.album!! else s.artist + (year(s)?.let { " • $it" } ?: ""), s.artist, real)
         }
         return m.entries.map { (k, list) ->
-            val (name, artist, real) = meta[k]!!
-            Album(k, name, artist, year(list.first()), real, list.sortedBy { trackNo(it) }, list.maxOf { maxOf(it.added, it.ts) })
-        }.filter { it.real || it.list.size >= 3 }.sortedWith(compareByDescending<Album> { it.recent }.thenByDescending { it.list.size })
+            val first = list.first()
+            val years = list.mapNotNull { year(it) }
+            Album(if (!first.album.isNullOrBlank()) "${first.artist}|album|${first.album}" else k,
+                first.album?.trim()?.ifBlank { null } ?: "Album", first.artist,
+                years.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: years.minOrNull(),
+                true, list.sortedWith(compareBy<Song> { trackNo(it) }.thenBy { it.ts }),
+                list.maxOf { it.newTs })
+        }.sortedWith(compareByDescending<Album> { it.recent }.thenByDescending { it.list.size })
             .also { albumsCache = it }
     }
     private val trackNoRe = Regex("^(\\d+)\\b")
     fun trackNo(s: Song) = trackNoRe.find(s.title)?.groupValues?.get(1)?.toIntOrNull() ?: 999
     fun weddings(): List<Wedding> { weddingsCache?.let { return it }
         val m = LinkedHashMap<String, MutableList<Song>>()
-        for (s in songs.filter { it.wedding }) {
+        for (s in playable().filter { it.wedding }) {
             val day = (s.date ?: "").take(10)
-            val k = if (s.grp != null) "zip|${s.grp}" else "${s.artist}|$day"
+            // One wedding = one group: server group id first, then a
+            // shared wedding album name, then singer+day fallback.
+            val k = when {
+                s.grp != null -> "zip|${s.grp}"
+                !s.album.isNullOrBlank() -> "walbum|" + s.artist.trim().lowercase() + "|" + s.album.trim().lowercase()
+                else -> "${s.artist}|$day"
+            }
             m.getOrPut(k) { mutableListOf() }.add(s)
         }
         return m.entries.map { (k, list) ->
             val first = list.first(); val day = (first.date ?: "").take(10)
             val cap = first.text.lineSequence().firstOrNull()?.take(70) ?: ""
-            val base = if (cap.contains("wedding", true) || cap.contains("חתונה")) cap else "${first.artist} Wedding"
-            Wedding(k, base.replace(Regex("\\s*[•|–-]\\s*\\d{4}-\\d{2}-\\d{2}.*$"), "").trim().ifBlank { "${first.artist} Wedding" },
-                first.artist, day, list.sortedBy { trackNo(it) })
-        }.sortedByDescending { it.day }.also { weddingsCache = it }
+            val base = first.album?.trim()?.ifBlank { null }
+                ?: if (cap.contains("wedding", true) || cap.contains("\u05d7\u05ea\u05d5\u05e0\u05d4")) cap
+                else "${first.artist} Wedding"
+            Wedding(if (first.grp != null) "zip|${first.grp}" else "${first.artist}|$day", base.replace(Regex("\\s*[\u2022|\u2013-]\\s*\\d{4}-\\d{2}-\\d{2}.*$"), "").trim().ifBlank { "${first.artist} Wedding" },
+                first.artist, day, list.sortedWith(compareBy<Song> { trackNo(it) }.thenBy { it.ts }),
+                list.maxOf { it.newTs })
+        }.sortedWith(compareByDescending<Wedding> { it.day }.thenByDescending { it.recent })
+            .also { weddingsCache = it }
     }
     fun artists(): List<Artist> { artistsCache?.let { return it }
         val m = LinkedHashMap<String, MutableList<Song>>()
-        for (s in songs) for (a in s.artists) {
+        // Count only what is actually visible/playable, by kind, so the
+        // numbers on an artist card match the lists on the artist page:
+        // songs = single+album songs, videos = music videos (samples
+        // counted apart), weddings = whole weddings.
+        for (s in playable()) for (a in s.artists) {
             if (a == "YidMusic" || a == "Unknown artist" || a.isBlank()) continue
             m.getOrPut(a) { mutableListOf() }.add(s)
         }
-        val wedKeys = weddings().associate { it.key to it }
+        val weds = weddings()
         return m.entries.map { (name, list) ->
             val sorted = list.sortedByDescending { it.ts }
             Artist(name, sorted,
                 list.count { !it.wedding && !it.isVideo },
-                list.count { !it.wedding && it.isVideo && !promo.containsMatchIn(it.title) },
-                list.filter { it.wedding }.map { if (it.grp != null) "zip|${it.grp}" else "${it.artist}|${(it.date ?: "").take(10)}" }.toSet().size,
+                list.count { !it.wedding && it.isMusicVideo },
+                weds.count { w -> w.list.any { it.artists.contains(name) } },
                 (list.firstOrNull { it.artistImg != null && it.artistImgFor == name }?.artistImg?.let { ownUrl(it) }?.ifBlank { null })
-                    ?: sorted.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl)
+                    ?: sorted.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl,
+                list.count { it.isSampleClassified })
         }.sortedWith(compareByDescending<Artist> { it.songs }.thenByDescending { it.list.size })
             .also { artistsCache = it }
     }
@@ -208,11 +310,34 @@ class Api(ctx: Context) {
             val artist = o.strOr("artist", "Unknown artist")
             val artists = o.optJSONArray("artists")?.let { a -> (0 until a.length()).mapNotNull { a.optString(it).trim().takeIf { v -> v.isNotEmpty() && v != "null" } } }
                 ?.ifEmpty { listOf(artist) } ?: listOf(artist)
+            // Server classification (cls/tags/bpm/tempo). Tolerant on
+            // shape: cls may be a string or a list, tags a list or a
+            // comma string, bpm/tempo numbers or words. Absent = null/
+            // empty and every kind falls back to the old fields.
+            fun normTag(v: String) = v.trim().lowercase().replace('_', '-').replace(' ', '-')
+                .replace(Regex("-+"), "-").trim('-')
+            val clsRaw = o.str("cls") ?: o.str("class") ?: o.str("classification") ?: o.str("category")
+                ?: o.optJSONArray("cls")?.let { a -> (0 until a.length()).mapNotNull {
+                    a.optString(it).trim().takeIf { v -> v.isNotEmpty() && v != "null" } }.joinToString(" ") }
+            val tagsRaw = o.optJSONArray("tags")?.let { a -> (0 until a.length()).mapNotNull {
+                    a.optString(it).trim().takeIf { v -> v.isNotEmpty() && v != "null" } } }
+                ?: (o.str("tags") ?: o.str("tag"))?.split(',', ';', '|')?.map { it.trim() }
+                ?: emptyList()
+            val tempoRaw = o.str("tempo")
+            val bpmRaw = (if (o.isNull("bpm")) null else o.optDouble("bpm").takeIf { it > 0 }?.toInt())
+                ?: o.str("bpm")?.let { Regex("\\d+").find(it)?.value?.toIntOrNull() }
+                ?: tempoRaw?.let { Regex("^\\d+$").find(it.trim())?.value?.toIntOrNull() }
+            val addedRaw = o.optLong("added")
             out.add(Song(o.strOr("id", ""), o.strOr("title", "Song"), artist, artists,
-                o.strOr("kind", "song"), o.str("date"), o.optLong("added"),
+                o.strOr("kind", "song"), o.str("date"),
+                if (addedRaw in 1..9_999_999_999L) addedRaw * 1000 else addedRaw,
                 o.str("album"), o.optInt("w") == 1, o.str("grp"),
                 o.strOr("cover", ""), o.str("artist_img"), o.str("artist_img_for"),
-                if (o.isNull("duration")) null else o.optLong("duration").takeIf { it > 0 }, o.strOr("text", "")))
+                if (o.isNull("duration")) null else o.optLong("duration").takeIf { it > 0 }, o.strOr("text", ""),
+                clsRaw?.trim()?.lowercase()?.ifBlank { null },
+                tagsRaw.map { normTag(it) }.filter { it.isNotBlank() }.distinct(),
+                bpmRaw?.takeIf { it in 30..260 },
+                tempoRaw?.trim()?.lowercase()?.ifBlank { null }))
         }
         return out.sortedByDescending { it.ts }
     }
