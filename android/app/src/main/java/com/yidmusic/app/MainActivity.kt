@@ -2493,10 +2493,29 @@ class MainActivity : ComponentActivity() {
         matchingVideoCache[s.id] = found
         return found
     }
+    // The full-screen player is modal: everything under it must leave
+    // the accessibility tree while it is up. QA run37 dumps showed the
+    // Home page + mini player (with the NEXT song's title) instead of
+    // the player, so Pause/Next taps landed on occluded mini controls
+    // at the bottom of the screen and Daily Mix verification read the
+    // stale mini title ("Kol Dodi - Preview") while the mix was in
+    // fact playing in the overlay. Hiding the underlay also shrinks
+    // every hierarchy dump during playback.
+    private fun setUnderlayA11y(hidden: Boolean) {
+        if (!::root.isInitialized) return
+        for (i in 0 until root.childCount) {
+            val child = root.getChildAt(i)
+            if (child === playerOverlay) continue
+            child.importantForAccessibility = if (hidden)
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        }
+    }
     private fun openPlayer(animate: Boolean = true) {
         val s = currentSong() ?: return
         hideKeyboard()
         playerOverlay?.let { root.removeView(it) }
+        setUnderlayA11y(false)
         val overlay = FrameLayout(this); overlay.setBackgroundColor(BG); playerOverlay = overlay
         overlay.contentDescription = "Player: ${cleanTitle(s.title)} by ${s.artist}"
         overlay.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
@@ -2507,6 +2526,7 @@ class MainActivity : ComponentActivity() {
         // the mini because playerOverlay was non-null. The catch at
         // the end now falls back to the mini player instead.
         root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+        setUnderlayA11y(true)
         try {
         val scroll = ScrollView(this); scroll.overScrollMode = View.OVER_SCROLL_NEVER
         val l = LinearLayout(this); l.orientation = LinearLayout.VERTICAL
@@ -2586,6 +2606,7 @@ class MainActivity : ComponentActivity() {
                             if (playerOverlay === overlay) playerOverlay = null
                             overlay.animate().cancel()
                             root.removeView(overlay)
+                            setUnderlayA11y(false)
                             hideKeyboard(); refreshMini() }
                         dx < -dp(64) && abs(dx) > abs(dy) -> {
                             art.animate().translationX(-dp(60).toFloat()).alpha(0.3f).setDuration(140)
@@ -2766,6 +2787,7 @@ class MainActivity : ComponentActivity() {
             } catch (x: Throwable) {}
             if (playerOverlay === overlay) playerOverlay = null
             root.removeView(overlay)
+            setUnderlayA11y(false)
             // Fallback must still show the song: keep it pending so the
             // mini player (with its title) is guaranteed to appear.
             if (pendingSong == null) pendingSong = s
@@ -2783,6 +2805,7 @@ class MainActivity : ComponentActivity() {
         // and never selected (QA run12 Samples/Library).
         o.animate().cancel()
         root.removeView(o)
+        setUnderlayA11y(false)
         hideKeyboard()
         refreshMini()
     }

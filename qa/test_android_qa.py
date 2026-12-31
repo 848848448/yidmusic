@@ -1651,6 +1651,18 @@ class TestVisiblePlayerControls(unittest.TestCase):
         self.assertIsNotNone(node_)
         self.assertEqual(node_.bounds, (470, 1900, 610, 2040))
 
+    def test_visible_control_prefers_player_over_mini_pause(self):
+        # Run37: dump exposed BOTH the player's Pause (large, centre)
+        # and the occluded mini Pause (bottom strip). Tapping the
+        # mini coordinates never paused.
+        nodes = [app_node("Player: A by B", (0, 0, 1080, 2400)),
+                 app_node("Pause", (818, 2021, 944, 2147)),
+                 app_node("Pause", (445, 1830, 634, 2019))]
+        got = qa.visible_control(nodes, "Pause", 1080, 2400,
+                                 package=PKG)
+        self.assertIsNotNone(got)
+        self.assertEqual(got.bounds, (445, 1830, 634, 2019))
+
     def test_card_tap_point_clamps_above_mini(self):
         # Daily Mix card half under the mini player: centre y is
         # under the mini, tap must land in the visible part.

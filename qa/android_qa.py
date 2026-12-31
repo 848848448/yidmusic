@@ -825,7 +825,23 @@ def visible_control(nodes, label, screen_w: int = 0,
     controls off a short screen): its centre can sit past the
     screen bottom, so the tap lands on whatever is under that
     point -- or nowhere -- and Pause/Next silently do nothing
-    while the hierarchy still shows the label."""
+    while the hierarchy still shows the label.
+
+    With the full-screen player up, the mini player's identical
+    Pause/Next labels can also appear in the dump (QA run37: the
+    underlay was exposed, Pause taps landed on the occluded mini
+    strip at the screen bottom and never paused). The real player
+    control is the large one above the mini strip; prefer it."""
+    pool = [n for n in find_nodes(nodes, label, exact=True,
+                                  clickable_only=True, package=package)
+            if node_on_screen(n, screen_w, screen_h, 0.98)]
+    if not pool:
+        return None
+    if has_player_overlay(nodes, package=package):
+        above_mini = [n for n in pool if not screen_h
+                      or (n.center and n.center[1] < screen_h * 0.88)]
+        if above_mini:
+            return sorted(above_mini, key=lambda n: -n.area)[0]
     return visible_match(nodes, label, screen_w, screen_h, exact=True,
                          clickable_only=True, max_y_frac=0.98,
                          package=package)
@@ -2349,7 +2365,7 @@ class Driver:
                 if proof:
                     return True, proof, nodes
             if saw_pause and (pos is None or pos >= 2) \
-                    and time.time() - t0 > 6 and not audio_checked:
+                    and time.time() - t0 > 2.5 and not audio_checked:
                 audio_checked = True
                 if self.audio_active():
                     return True, (f"position {pos}s, Pause shown, "
@@ -2871,9 +2887,9 @@ class Driver:
             return
         self.tap_node(pause, settle=0.4)
         nodes, found = self.wait_for(
-            lambda ns: best_match(ns, "Play", exact=True,
-                                  clickable_only=True,
-                                  package=self.package),
+            lambda ns: visible_control(ns, "Play", self.screen_w,
+                                       self.screen_h,
+                                       package=self.package),
             timeout=6, label="Play after pause")
         retapped = False
         if not found:
@@ -2888,9 +2904,9 @@ class Driver:
                       "tapping Pause once more")
                 self.tap_node(pause2, settle=0.4)
                 nodes, found = self.wait_for(
-                    lambda ns: best_match(ns, "Play", exact=True,
-                                          clickable_only=True,
-                                          package=self.package),
+                    lambda ns: visible_control(ns, "Play", self.screen_w,
+                                               self.screen_h,
+                                               package=self.package),
                     timeout=6, label="Play after second pause")
         nodes, shot, hier = self.capture("song-paused", nodes=nodes)
         self.record("pause song", "pass" if found else "fail",
@@ -3403,6 +3419,13 @@ class Driver:
             # there opens/keeps the previous song instead of the
             # mix (run21: title stayed the Samples video, position
             # None). If no player opens, re-find and tap once more.
+            # A changed mini title also proves the tap opened the
+            # mix: run37's first tap DID start the mix, but the
+            # overlay was missing from dumps, so QA retapped the
+            # card coordinates through the player and then verified
+            # against the stale mini title.
+            before_mini = mini_title(nodes, self.screen_h,
+                                     package=self.package)
             for attempt in range(2):
                 point = card_tap_point(node, nodes, self.screen_w,
                                        self.screen_h,
@@ -3420,7 +3443,10 @@ class Driver:
                 self.tap(point[0], point[1], settle=0.4)
                 nodes, opened = self.wait_for(
                     lambda ns: has_player_overlay(
-                        ns, package=self.package) or None,
+                        ns, package=self.package)
+                    or (mini_title(ns, self.screen_h,
+                                   package=self.package)
+                        not in ("", before_mini)) or None,
                     timeout=5, label="player after daily mix tap")
                 if opened:
                     break
