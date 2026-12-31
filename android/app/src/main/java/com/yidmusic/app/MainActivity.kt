@@ -218,7 +218,7 @@ class MainActivity : ComponentActivity() {
             // Cap in-flight covers: a page with 60 covers must not
             // queue 60 downloads/decodes that flood the main thread
             // with bitmap uploads and starve taps/dumps (run33).
-            if (imgInFlight.size >= 24) return
+            if (imgInFlight.size >= 10) return
             imgInFlight[key] = mutableListOf(java.lang.ref.WeakReference(iv))
         }
         imgExec.execute {
@@ -411,6 +411,26 @@ class MainActivity : ComponentActivity() {
     // tick/refresh sync must not flip its Pause back to Play.
     private fun playerWantsPlay(): Boolean =
         wantsPlay() || (!userPaused && pendingSong != null)
+    // Deliberate pause/play, synchronously: userPaused is set BEFORE
+    // the player is told, and the controls relabel in the same frame.
+    // It used to be set only from the playWhenReady listener (reason
+    // permitting), while tickPlayerLoop auto-resumed any ready player
+    // with userPaused still false -- so a tapped Pause could be undone
+    // within 500ms and Play never appeared (QA run 53019185087), and
+    // sleep/clip pauses were undone the same way.
+    private fun pausePlayback() {
+        userPaused = true
+        try { controller?.pause() } catch (e: Throwable) {}
+        refreshPlayer(); ui.post { refreshMini() }
+    }
+    private fun resumePlayback() {
+        userPaused = false
+        try { controller?.volume = 1f; controller?.play() } catch (e: Throwable) {}
+        refreshPlayer(); ui.post { refreshMini() }
+    }
+    private fun togglePlayback() {
+        if (playerWantsPlay()) pausePlayback() else resumePlayback()
+    }
     private fun playbackStateLabel(): String {
         val c = controller ?: return "Playback state: no player"
         val st = when (c.playbackState) {
@@ -419,9 +439,11 @@ class MainActivity : ComponentActivity() {
             Player.STATE_ENDED -> "ended"
             else -> "idle"
         }
-        val stallAge = if (stallId == null) -1 else
-            (System.currentTimeMillis() - stallStartedAt) / 1000
-        return "Playback state: $st buffered ${c.bufferedPosition / 1000}s skips $consecutiveSkips queue $queueIndex/${queue.size} items ${c.mediaItemCount} pwr ${c.playWhenReady} wd $stallGen/$playGen age ${stallAge}s checks $stallChecks up $userPaused"
+        // Stable text: no tick counters/ages. This description used to
+        // change on every 500ms tick, flooding accessibility events and
+        // keeping the hierarchy permanently non-idle, so every dump
+        // (and the measured tap-to-playing time) paid for it.
+        return "Playback state: $st buffered ${c.bufferedPosition / 1000}s skips $consecutiveSkips queue $queueIndex/${queue.size} items ${c.mediaItemCount} pwr ${c.playWhenReady} up $userPaused"
     }
     private fun attachPlayerListener(player: Player) {
         player.addListener(object : Player.Listener {
@@ -435,9 +457,7 @@ class MainActivity : ComponentActivity() {
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 try {
-                    if (!playWhenReady && (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST ||
-                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE ||
-                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM))
+                    if (!playWhenReady && reason != Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM)
                         userPaused = true
                     if (playWhenReady) {
                         userPaused = false
@@ -451,6 +471,26 @@ class MainActivity : ComponentActivity() {
                             stallReopened = false; stallChecks = 0
                             stallLastPos = -1L
                             stallPosChangedAt = stallStartedAt
+                        }
+                    }
+                } catch (e: Throwable) {}
+            }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                try {
+                    when (playbackState) {
+                        // Ready: hand over the rest of the queue window
+                        // now, not only after the position crosses 2s.
+                        // A short preview/clip could end before that
+                        // and sit ended with no next item in the player
+                        // (QA daily mix: title stuck, never verified).
+                        Player.STATE_READY -> extendQueueAfterStart()
+                        Player.STATE_ENDED -> ui.post {
+                            val next = queueIndex + 1
+                            if (!userPaused && next in queue.indices &&
+                                controller?.playbackState == Player.STATE_ENDED &&
+                                controller?.hasNextMediaItem() != true)
+                                playQueue(queue, next, keepSkips = true)
+                            else { refreshMini(); refreshPlayer() }
                         }
                     }
                 } catch (e: Throwable) {}
@@ -813,6 +853,7 @@ class MainActivity : ComponentActivity() {
                 if (cached.isNullOrEmpty()) ui.post { showError("Could not load songs", "Check your connection and try again.") { enterApp() } }
             }
         }.start()
+        api.preconnectStream()
         presenceTimer?.let { ui.removeCallbacks(it) }
         presenceTimer = object : Runnable { override fun run() { exec.execute { api.presence() }; ui.postDelayed(this, 30000) } }
         ui.post(presenceTimer!!)
@@ -840,6 +881,7 @@ class MainActivity : ComponentActivity() {
             if (active) pill.background = bg(DS.SURFACE2, 16)
             pill.layoutParams = LinearLayout.LayoutParams(dp(56), dp(32))
             pill.isSelected = active; pill.contentDescription = label
+            pill.isClickable = false; pill.isFocusable = false
             pill.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             pill.addView(IconView(this, icon, if (active) Color.WHITE else MUT, 23),
                 FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
@@ -848,11 +890,17 @@ class MainActivity : ComponentActivity() {
             // node a reader picks for this tab, it must say selected.
             l.addView(tv(label, DS.T_NAV, if (active) Color.WHITE else MUT, active)
                 .apply { gravity = Gravity.CENTER; setPadding(0, dp(3), 0, 0); isSelected = active
-                    contentDescription = label
+                    contentDescription = label; isClickable = false; isFocusable = false
                     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES })
             l.foreground = ripple(true); l.contentDescription = label; l.isSelected = active
             l.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-            l.safeClick { Log.i("YidMusic", "tab tap $key from $tab"); if (tab != key || backStack.isNotEmpty()) showTab(key) }
+            l.descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            // Always switch, even to the current tab: if the bar and
+            // the internal tab ever disagree, tapping the shown tab
+            // must resync instead of doing nothing forever (QA final:
+            // Explore stayed selected, Home taps dead). Tapping the
+            // current tab also returns to its root, like YTM.
+            l.safeClick { Log.i("YidMusic", "tab tap $key from $tab"); showTab(key) }
             bottomBar.addView(l, LinearLayout.LayoutParams(0, -1, 1f))
         }
     }
@@ -1163,9 +1211,13 @@ class MainActivity : ComponentActivity() {
             // background catalog refresh rebuilding the same tab is
             // not a tab switch and must not close a player the
             // listener just opened.
+            // Flip the tab and its selected state FIRST: if closing
+            // the player or building the page then fails, the bar
+            // still shows where the listener tapped instead of
+            // staying stuck on the previous tab.
+            tab = t; backStack.clear(); buildBottomBar()
             closeOverlays(); hideKeyboard()
             if (closePlayerFirst && playerOverlay != null) closePlayer()
-            tab = t; backStack.clear(); buildBottomBar()
             Log.i("YidMusic", "tab $t pageGen=$pageGen")
             when (t) { "home" -> if (kidsMode) showKidsHome() else showHome(); "samples" -> showSamples(); "explore" -> showExplore(); else -> showLibrary() }
         } catch (e: Throwable) { toast("Something went wrong. Try again.") }
@@ -1195,17 +1247,17 @@ class MainActivity : ComponentActivity() {
         // generation guard drops chunks for a page already replaced.
         val gen = pageGen
         val hist = history.mapNotNull { Catalog.byId[it] }.filter { !it.wedding }
-        ui.post { if (gen == pageGen && l.isAttachedToWindow) {
+        ui.postDelayed({ if (gen == pageGen && l.isAttachedToWindow) {
             madeForYou(l)
             section(l, "Listen again", user?.name)
             shelf(l, (hist.ifEmpty { pure }).take(8).map { songCard(it) })
-        } }
-        ui.post { if (gen == pageGen && l.isAttachedToWindow) {
+        } }, 400)
+        ui.postDelayed({ if (gen == pageGen && l.isAttachedToWindow) {
             section(l, "Weddings", "${weddings.size} weddings • each wedding separate") { showWeddings() }
             shelf(l, weddings.take(6).map { weddingCard(it) })
             section(l, "Artists", "${artists.size} artists") { showArtists() }
             shelf(l, artists.take(8).map { artistCard(it) })
-        } }
+        } }, 800)
     }
     private fun weddingCover(w: Wedding): String? =
         w.list.firstOrNull { !it.artistImg.isNullOrBlank() }?.artistImg?.let { ownUrl(it) }?.ifBlank { null }
@@ -1297,8 +1349,10 @@ class MainActivity : ComponentActivity() {
                 val playSample = {
                     videoMode = true
                     queue = videos; queueIndex = i; pendingSong = s; userPaused = false
+                    // Stream first, overlay second (same frame): the
+                    // player build must not delay the first bytes.
+                    try { playQueue(videos, i, showMini = false) } catch (e: Throwable) {}
                     try { openPlayer() } catch (e: Throwable) { refreshMini() }
-                    try { playQueue(videos, i) } catch (e: Throwable) {}
                 }
                 card.safeClick { playSample() }
                 cover.safeClick { playSample() }
@@ -1978,16 +2032,21 @@ class MainActivity : ComponentActivity() {
         val useIndex = if (i >= 0) i else 0
         queue = useList; queueIndex = useIndex; pendingSong = s
         videoMode = s.isVideo; userPaused = false
+        // Playback first, player second, still in the same click:
+        // building the full overlay (artwork, actions, up-next) on
+        // the main thread before prepare() delayed the stream start
+        // itself (QA instant start 34.2s against a 15s budget).
+        try { playQueue(useList, useIndex, showMini = false) } catch (e: Throwable) {
+            Log.e("YidMusic", "play start failed", e) }
         try { openPlayer() } catch (e: Throwable) {
             Log.e("YidMusic", "player open failed", e); refreshMini() }
         Log.i("YidMusic", "player open ${s.id} overlay=${playerOverlay != null}")
-        try { playQueue(useList, useIndex) } catch (e: Throwable) {
-            Log.e("YidMusic", "play start failed", e) }
     }
     private var playRetries = 0
     private var playGen = 0
     private var queueExtended = true
-    private fun playQueue(list: List<Song>, start: Int, keepSkips: Boolean = false) {
+    private fun playQueue(list: List<Song>, start: Int, keepSkips: Boolean = false,
+                          showMini: Boolean = true) {
         if (list.isEmpty() || start !in list.indices) return
         try {
             closeOverlays()
@@ -2002,21 +2061,27 @@ class MainActivity : ComponentActivity() {
                 if (playRetries++ < 16) ui.postDelayed({ playQueue(list, start) }, 500)
                 else { playRetries = 0; refreshMini(); toast("Player could not start. Close and reopen the app.") }; return }
             playRetries = 0
-            // Instant start: hand the player ONLY the tapped song first, so
-            // nothing else competes for the first bytes. The rest of the
-            // queue window is added the moment the song is actually playing
-            // (extendQueueAfterStart), still in time for gapless next.
+            // Instant start: hand the player the tapped song plus the
+            // next two. The player only loads ahead once the current
+            // song is buffered, so the extra items do not compete for
+            // the first bytes -- but Next and a short song ending
+            // before the window extends now always have somewhere to
+            // go. The full window is added on READY/playing
+            // (extendQueueAfterStart). Warming the next songs waits
+            // until this one is playing: warming three more streams
+            // server-side while this start is cold only queues this
+            // start behind them.
             val gen = ++playGen
             stallGen = gen; stallId = list[start].id
             stallStartedAt = System.currentTimeMillis()
             stallReopened = false; stallChecks = 0
             stallLastPos = -1L; stallPosChangedAt = stallStartedAt
-            windowStart = start; windowEnd = start + 1; queueExtended = false
-            c.setMediaItems(listOf(mediaItem(list[start])), 0, 0)
+            windowStart = start
+            windowEnd = minOf(list.size, start + 3); queueExtended = false
+            c.setMediaItems(list.subList(start, windowEnd).map { mediaItem(it) }, 0, 0)
             c.shuffleModeEnabled = shuffleOn; c.repeatMode = repeatMode
-            c.volume = 1f; c.prepare(); c.play(); refreshMini()
+            c.volume = 1f; c.prepare(); c.play(); if (showMini) refreshMini()
             scheduleStartWatchdog(gen, list[start].id)
-            warmSongs(list.subList(start + 1, minOf(list.size, start + 4)))
         } catch (e: Throwable) {
             toast("This song could not play. Try again.")
         }
@@ -2026,6 +2091,11 @@ class MainActivity : ComponentActivity() {
         if (queueExtended) return
         val c = controller ?: return
         if (queue.isEmpty() || queueIndex !in queue.indices) return
+        // Only for the song actually loaded: a READY/playing callback
+        // for the previous song must not extend the wrong window.
+        val curId = c.currentMediaItem?.mediaId
+        if (curId != null && curId != queue[queueIndex].id &&
+            pendingSong?.id != curId) return
         queueExtended = true
         try {
             val afterTo = minOf(queue.size, queueIndex + if (prefBool("gapless", true)) 12 else 4)
@@ -2038,7 +2108,13 @@ class MainActivity : ComponentActivity() {
                 c.addMediaItems(0, queue.subList(beforeFrom, windowStart).map { mediaItem(it) })
                 windowStart = beforeFrom
             }
-            warmSongs(queue.subList(queueIndex + 1, minOf(queue.size, queueIndex + 4)))
+            // Warm the next songs once this start is safely playing,
+            // not in the same breath as the extension.
+            val warmFrom = queueIndex + 1
+            ui.postDelayed({
+                if (warmFrom in queue.indices)
+                    warmSongs(queue.subList(warmFrom, minOf(queue.size, warmFrom + 3)))
+            }, 2500)
         } catch (e: Throwable) {}
     }
     private fun seekNextSong() { extendQueueAfterStart(); controller?.seekToNextMediaItem() }
@@ -2155,7 +2231,8 @@ class MainActivity : ComponentActivity() {
                 // 500ms and still increasing is a late start, not a
                 // stall -- the frozen checks below guard it instead
                 // of this blunt deadline killing it at 5s.
-                elapsed >= 5000 && pos <= 500 && !c.isPlaying -> {
+                elapsed >= 5000 && pos <= 500 && !c.isPlaying &&
+                    c.bufferedPosition <= 2000 -> {
                     stallId = null
                     skipUnplayable("This song is taking too long. Skipping\u2026")
                     return false
@@ -2165,8 +2242,12 @@ class MainActivity : ComponentActivity() {
                     skipUnplayable("This song is taking too long. Skipping\u2026")
                     return false
                 }
-                elapsed >= 2000 && !stallReopened && isCurrent &&
-                    c.bufferedPosition <= 1000 -> {
+                // Reopen only a truly byte-less start, and not at 2s:
+                // reopening a slow-but-progressing load discards it
+                // and doubles the wait.
+                elapsed >= 3500 && !stallReopened && isCurrent &&
+                    c.playbackState == Player.STATE_BUFFERING &&
+                    c.bufferedPosition == 0L -> {
                     reopenStalledStart(c)
                     return true
                 }
@@ -2209,8 +2290,10 @@ class MainActivity : ComponentActivity() {
         // Overflow is queued, never dropped: Home renders ~30 rows/
         // cards, and the old 12-cap silently left every song past
         // the first batch cold until some later re-render.
+        api.preconnectStream()
+        if (warmedIds.size > 240) warmedIds.clear()
         if (warmedIds.contains(s.id) || pendingWarm.contains(s.id) ||
-            pendingWarm.size >= 48) return
+            pendingWarm.size >= 16) return
         pendingWarm.add(s.id)
         scheduleWarmFlush()
     }
@@ -2219,13 +2302,18 @@ class MainActivity : ComponentActivity() {
         warmFlushScheduled = true
         ui.postDelayed({
             warmFlushScheduled = false
-            val ids = pendingWarm.take(12)
+            // Never warm while a tapped song is still starting: the
+            // server work queues ahead of the stream being waited on.
+            if (stallId != null) { scheduleWarmFlush() }
+            else {
+            val ids = pendingWarm.take(4)
             pendingWarm.removeAll(ids.toSet())
             warmedIds.addAll(ids)
             if (ids.isNotEmpty() && !prefBool("dataSaver", false))
                 exec.execute { try { api.warmSongs(ids) } catch (e: Throwable) {} }
             scheduleWarmFlush() // next batch, if any queued
-        }, 250)
+            }
+        }, 600)
     }
     private fun extendWindow() {
         val c = controller ?: return
@@ -2266,6 +2354,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun refreshMini() {
         if (!::mini.isInitialized) return
+        mini.animate().cancel()
         // An overlay that never got attached (its build failed) is not
         // a player: clear it so it cannot hide the mini player.
         if (playerOverlay != null && playerOverlay?.parent == null) playerOverlay = null
@@ -2275,7 +2364,7 @@ class MainActivity : ComponentActivity() {
         // Listener callbacks call this several times per start/skip;
         // rebuilding the mini (and reloading its cover) each time
         // floods the main thread. Same song + same play state = no-op.
-        val key = s.id + "|" + wantsPlay()
+        val key = s.id + "|" + playerWantsPlay()
         if (key == lastMiniKey && mini.visibility == View.VISIBLE &&
             mini.childCount > 0) {
             mini.translationY = 0f; mini.alpha = 1f; return }
@@ -2283,7 +2372,7 @@ class MainActivity : ComponentActivity() {
         mini.visibility = View.VISIBLE; mini.removeAllViews(); mini.translationY = 0f; mini.alpha = 1f
         mini.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         mini.contentDescription = "Now playing: ${cleanTitle(s.title)} by ${s.artist}" +
-            if (wantsPlay()) " (playing)" else " (paused)"
+            if (playerWantsPlay()) " (playing)" else " (paused)"
         val progTrack = FrameLayout(this); progTrack.setBackgroundColor(DS.DIVIDER)
         progTrack.layoutParams = LinearLayout.LayoutParams(-1, dp(2))
         val prog = View(this); prog.setBackgroundColor(RED)
@@ -2302,11 +2391,10 @@ class MainActivity : ComponentActivity() {
             .apply { contentDescription = "Now playing: ${cleanTitle(s.title)} by ${s.artist}" })
         texts.addView(tv(s.artist, DS.T_SUB, MUT).apply { setPadding(0, dp(2), 0, 0) })
         row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        val playing = wantsPlay()
+        val playing = playerWantsPlay()
         row.addView(iconBtn(if (playing) Icon.PAUSE else Icon.PLAY, 26,
             desc = if (playing) "Pause" else "Play") {
-            if (wantsPlay()) controller?.pause() else { controller?.volume = 1f; controller?.play() }
-            ui.postDelayed({ refreshMini() }, 120)
+            togglePlayback()
         })
         row.addView(iconBtn(Icon.NEXT, 24, desc = "Next song") { seekNextSong() })
         mini.addView(row)
@@ -2386,6 +2474,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun openPlayer(animate: Boolean = true) {
         val s = currentSong() ?: return
+        hideKeyboard()
         playerOverlay?.let { root.removeView(it) }
         val overlay = FrameLayout(this); overlay.setBackgroundColor(BG); playerOverlay = overlay
         overlay.contentDescription = "Player: ${cleanTitle(s.title)} by ${s.artist}"
@@ -2470,14 +2559,13 @@ class MainActivity : ComponentActivity() {
                     val vy = dy * 1000f / dt
                     when {
                         (dy > dp(110) || (dy > dp(48) && vy > 900)) && abs(dy) > abs(dx) -> {
-                            // Gone from the hierarchy and from touch at
-                            // once; only the picture slides away.
+                            // Removed at once, no slide-away: while the
+                            // overlay animated out it kept covering the
+                            // mini player and bottom bar and ate taps.
                             if (playerOverlay === overlay) playerOverlay = null
-                            overlay.importantForAccessibility =
-                                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                            overlay.animate().translationY(overlay.height.toFloat()).alpha(0.2f).setDuration(180)
-                                .withEndAction { root.removeView(overlay); refreshMini() }.start()
-                            refreshMini() }
+                            overlay.animate().cancel()
+                            root.removeView(overlay)
+                            hideKeyboard(); refreshMini() }
                         dx < -dp(64) && abs(dx) > abs(dy) -> {
                             art.animate().translationX(-dp(60).toFloat()).alpha(0.3f).setDuration(140)
                                 .withEndAction { art.translationX = 0f; art.alpha = 1f }.start()
@@ -2493,12 +2581,11 @@ class MainActivity : ComponentActivity() {
                             // landed here and froze QA at 0:00).
                             if (controller?.playbackState == Player.STATE_BUFFERING &&
                                 controller?.playWhenReady == true) return@setOnTouchListener true
-                            val wasPlaying = wantsPlay()
-                            if (wasPlaying) controller?.pause() else { controller?.volume = 1f; controller?.play() }
+                            val wasPlaying = playerWantsPlay()
+                            togglePlayback()
                             flashIcon.set(if (wasPlaying) Icon.PAUSE else Icon.PLAY, Color.WHITE)
                             flash.alpha = 1f; flash.scaleX = 0.85f; flash.scaleY = 0.85f
-                            flash.animate().alpha(0f).scaleX(1.15f).scaleY(1.15f).setDuration(420).start()
-                            ui.postDelayed({ refreshPlayer() }, 120) }
+                            flash.animate().alpha(0f).scaleX(1.15f).scaleY(1.15f).setDuration(420).start() }
                         else -> {
                             overlay.animate().translationY(0f).alpha(1f).setDuration(170).start()
                             art.animate().translationX(0f).setDuration(170).start() }
@@ -2604,11 +2691,7 @@ class MainActivity : ComponentActivity() {
         playBox.contentDescription = if (startPlaying) "Pause" else "Play"
         playBox.importantForAccessibility =
             View.IMPORTANT_FOR_ACCESSIBILITY_YES
-        playBox.safeClick {
-            if (wantsPlay()) controller?.pause()
-            else { controller?.volume = 1f; controller?.play() }
-            ui.postDelayed({ refreshPlayer() }, 120)
-        }
+        playBox.safeClick { togglePlayback() }
         controls.addView(playBox); playerViews["playIcon"] = playIcon; playerViews["playBox"] = playBox
         controls.addView(iconBtn(Icon.NEXT, 32, desc = "Next song") { seekNextSong() },
             LinearLayout.LayoutParams(0, -2, 1f))
@@ -2631,13 +2714,15 @@ class MainActivity : ComponentActivity() {
         // screen, so opening never waits on them.
         val upNext = queue.drop(queueIndex + 1).take(8)
         val upQueue = queue
-        overlay.post {
+        // Deferred past the start: eight rows + covers built in the
+        // first frame compete with the stream and the first dumps.
+        ui.postDelayed({
             if (playerOverlay === overlay && overlay.isAttachedToWindow) {
                 section(l, "Up next", inset = 0)
                 if (upNext.isEmpty()) l.addView(tv("Nothing up next", DS.T_BODY, MUT).apply { setPadding(dp(2), 0, 0, 0) })
                 upNext.forEach { l.addView(songRow(it, upQueue, it.artist, inset = 0)) }
             }
-        }
+        }, 1500)
         // No slide-in: a translated overlay covers the bottom bar
         // while its content is off-screen, and on a busy main thread
         // the animation may not run for seconds (QA run33: player
@@ -2677,6 +2762,7 @@ class MainActivity : ComponentActivity() {
         // and never selected (QA run12 Samples/Library).
         o.animate().cancel()
         root.removeView(o)
+        hideKeyboard()
         refreshMini()
     }
     private fun fmtMs(ms: Long): String { if (ms <= 0) return "0:00"; val s = ms / 1000; return "%d:%02d".format(s / 60, s % 60) }
@@ -2723,14 +2809,12 @@ class MainActivity : ComponentActivity() {
             val t = if (durMs > 0) fmtMs(durMs) else "--:--"
             if (it.text != t) it.text = t }
         checkStartStall(); checkSleepAndClip(); recordStats()
-        // Ready + buffered + paused with no deliberate pause is a
-        // stuck start, not a choice: resume it (throttled by the
-        // 500ms tick itself; a deliberate pause sets userPaused).
-        if (!userPaused && c != null && !c.playWhenReady &&
-            c.playbackState == Player.STATE_READY && c.currentMediaItem != null) {
-            c.volume = 1f; c.play()
-        }
-        ui.postDelayed({ tickPlayerLoop(gen) }, 500)
+        // No unconditional auto-resume here: it undid deliberate
+        // pauses (and sleep/clip pauses) within one tick whenever
+        // userPaused had not been set by the listener yet. A stuck
+        // start is resumed by checkStartStall, inside its start
+        // window only.
+        ui.postDelayed({ tickPlayerLoop(gen) }, 1000)
     }
     private fun refreshPlayer() {
         if (playerOverlay == null) return
@@ -3207,9 +3291,15 @@ class MainActivity : ComponentActivity() {
         seed.isVideo -> !s.wedding && s.isMusicVideo
         else -> !s.wedding && !s.isVideo
     }
+    // Autoplay queues (daily/mood/top/radio) carry full songs only:
+    // a preview/sample clip misclassified as a single (QA daily mix
+    // opened on "Kol Dodi Preview" and never verified) must not head
+    // a mix. Browsing/search still show it where it belongs.
+    private fun fullSong(s: Song) = !s.isPreviewLike
     private fun radioQueue(seed: Song, limit: Int = 50): List<Song> {
         val pool = kidsFilter(Catalog.playable()).filter {
-            it.id != seed.id && !disliked.contains(it.id) && sameKind(seed, it) }
+            it.id != seed.id && !disliked.contains(it.id) && sameKind(seed, it) &&
+                (seed.isVideo || seed.wedding || fullSong(it)) }
         val rnd = java.util.Random((seed.id + java.time.LocalDate.now().toString()).hashCode().toLong())
         val scored = pool.map { s ->
             var score = rnd.nextInt(20)
@@ -3309,7 +3399,8 @@ class MainActivity : ComponentActivity() {
                           dislikedSnap: Set<String> = disliked.toSet()): List<Song> {
         if (moods.none { it.first == id }) return emptyList()
         val seed = (id + java.time.LocalDate.now().toString()).hashCode().toLong()
-        val base = if (id == "wedding") kidsFilter(Catalog.playable()) else visibleSongSingles()
+        val base = if (id == "wedding") kidsFilter(Catalog.playable())
+            else visibleSongSingles().filter { fullSong(it) }
         // Pure or small: never padded with the whole catalog.
         return base.filter { moodMatches(id, it) && !dislikedSnap.contains(it.id) }
             .shuffled(java.util.Random(seed)).take(50)
@@ -3320,9 +3411,10 @@ class MainActivity : ComponentActivity() {
                          dislikedSnap: Set<String> = disliked.toSet()): List<Song> {
         val seed = (java.time.LocalDate.now().toString() + (user?.email ?: "")).hashCode().toLong()
         val recent = historySnap.take(80).toSet()
-        val loved = visibleSongSingles().filter { !dislikedSnap.contains(it.id) && (likedSnap.contains(it.id) || followedSnap.contains(it.artist) ||
+        val pool = visibleSongSingles().filter { fullSong(it) }
+        val loved = pool.filter { !dislikedSnap.contains(it.id) && (likedSnap.contains(it.id) || followedSnap.contains(it.artist) ||
             recent.contains(it.id)) }
-        val fresh = visibleSongSingles().filter { !dislikedSnap.contains(it.id) }.byNew({ it.newTs }, { it.isNewTagged }).take(120)
+        val fresh = pool.filter { !dislikedSnap.contains(it.id) }.byNew({ it.newTs }, { it.isNewTagged }).take(120)
         return (loved.shuffled(java.util.Random(seed)).take(25) +
             fresh.shuffled(java.util.Random(seed + 1)).take(25)).distinctBy { it.id }
     }
@@ -3338,10 +3430,11 @@ class MainActivity : ComponentActivity() {
     }
     private fun topChartSongs(likedSnap: Set<String> = liked.toSet()): List<Song> {
         val counts = playCounts()
-        val played = visibleSongSingles().filter { (counts[it.id] ?: 0) > 0 }
+        val pool = visibleSongSingles().filter { fullSong(it) }
+        val played = pool.filter { (counts[it.id] ?: 0) > 0 }
             .sortedByDescending { counts[it.id] }
-        val loved = visibleSongSingles().filter { likedSnap.contains(it.id) }
-        val fresh = visibleSongSingles().byNew({ it.newTs }, { it.isNewTagged })
+        val loved = pool.filter { likedSnap.contains(it.id) }
+        val fresh = pool.byNew({ it.newTs }, { it.isNewTagged })
         return (played + loved + fresh).distinctBy { it.id }.take(50)
     }
     private fun mixCard(l: LinearLayout, title: String, sub: String, songs: List<Song>, desc: String,
@@ -3634,13 +3727,16 @@ class MainActivity : ComponentActivity() {
         val c = controller ?: return
         if (sleepAtMs > 0) {
             val left = sleepAtMs - System.currentTimeMillis()
-            if (left <= 0) { c.pause(); c.volume = 1f; sleepAtMs = 0L
+            if (left <= 0) { userPaused = true; c.pause(); c.volume = 1f; sleepAtMs = 0L
+                refreshPlayer(); ui.post { refreshMini() }
                 prefs.edit().remove("sleepAtMs").apply(); toast("Sleep timer finished") }
             else if (left < 10000) c.volume = (left / 10000f).coerceIn(0.05f, 1f)
         }
         if (clipEndSec > 0 && c.currentPosition >= clipEndSec * 1000L) {
             if (clipLoop) c.seekTo(maxOf(0L, (clipEndSec - 30) * 1000L))
-            else { c.pause(); clipEndSec = -1; toast("Clip finished — tap Play for the full song") }
+            else { userPaused = true; c.pause(); clipEndSec = -1
+                refreshPlayer(); ui.post { refreshMini() }
+                toast("Clip finished — tap Play for the full song") }
         }
     }
     private fun showShareClip(s: Song, ringtone: Boolean = false) {
@@ -3767,7 +3863,7 @@ class MainActivity : ComponentActivity() {
         controls.addView(big(Icon.PREV, "Previous song") { seekPrevSong() })
         controls.addView(big(if (controller?.isPlaying == true) Icon.PAUSE else Icon.PLAY,
             if (controller?.isPlaying == true) "Pause" else "Play", true) {
-            if (controller?.isPlaying == true) controller?.pause() else controller?.play()
+            togglePlayback()
             ui.postDelayed({ root.removeView(overlay); showCarMode() }, 250) })
         controls.addView(big(Icon.NEXT, "Next song") { seekNextSong() })
         l.addView(controls)
@@ -3943,6 +4039,10 @@ class MainActivity : ComponentActivity() {
     } }
     private fun recordStats() {
         val now = System.currentTimeMillis()
+        // At most every 4s: this parses the whole stats JSON, and it
+        // ran on every 500ms player tick + 1s mini tick on the main
+        // thread, competing with starts and taps.
+        if (statsLastTick > 0 && now - statsLastTick < 4000) return
         val s = currentSong(); val playing = controller?.isPlaying == true
         if (s != null && playing && statsLastTick > 0) {
             val delta = ((now - statsLastTick) / 1000).coerceIn(0, 5)
@@ -4457,9 +4557,7 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent?) {
         val action = intent?.action ?: return
         when (action) {
-            "com.yidmusic.PLAY_PAUSE" -> {
-                if (controller?.isPlaying == true) controller?.pause() else controller?.play()
-                refreshMini() }
+            "com.yidmusic.PLAY_PAUSE" -> togglePlayback()
             "com.yidmusic.NEXT" -> seekNextSong()
             "com.yidmusic.OPEN_PLAYER" -> if (currentSong() != null) openPlayer()
             Intent.ACTION_VIEW -> {

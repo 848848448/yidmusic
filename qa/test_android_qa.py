@@ -1511,6 +1511,120 @@ class TestRun52967103868(unittest.TestCase):
         self.assertEqual(daily[0][1], "pass")
 
 
+
+class TestRun53019185087(unittest.TestCase):
+    """Instant start 34.2s, pause with no Play, daily mix stuck on a
+    preview track, Home/final not selected with Explore stuck."""
+
+    def test_bottom_bar_tap_points_are_distinct(self):
+        # Item (clickable) + pill + label leaves, as the app exposes
+        # them: retaps must not all land on the same point.
+        nodes = [
+            app_node("Home", (0, 2200, 270, 2400)),
+            node(desc="Home", package=PKG, clickable=False,
+                 bounds=(60, 2210, 210, 2290)),
+            node(text="Home", desc="Home", package=PKG,
+                 clickable=False, bounds=(95, 2300, 175, 2340)),
+            app_node("Explore", (540, 2200, 810, 2400), selected=True),
+        ]
+        points = qa.bottom_bar_tap_points(nodes, "Home", 2400,
+                                          package=PKG)
+        self.assertEqual(points[0], (135, 2350))   # label end
+        self.assertEqual(points[1], (135, 2300))   # item centre
+        self.assertIn((135, 2320), points)         # label leaf
+        self.assertEqual(len(points), len(set(points)))
+        self.assertEqual(
+            qa.bottom_bar_tap_points(nodes, "Library", 2400,
+                                     package=PKG), [])
+
+    def test_keyboard_in_hierarchy(self):
+        ime = [node(desc="q", package="com.google.android.inputmethod.latin",
+                    bounds=(0, 1600, 108, 1800))]
+        self.assertTrue(qa.keyboard_in_hierarchy(ime))
+        self.assertFalse(qa.keyboard_in_hierarchy(inside_nodes()))
+        self.assertFalse(qa.keyboard_in_hierarchy([]))
+
+    def test_bottom_bar_hides_keyboard_before_tapping(self):
+        d = make_driver()
+        d.close_player_overlay = lambda: None
+        explore = [app_node("Home"),
+                   app_node("Explore", (540, 2200, 810, 2400),
+                            selected=True),
+                   app_node("Library", (810, 2200, 1080, 2400))]
+        with_kb = explore + [node(
+            desc="q", package="com.google.android.inputmethod.latin",
+            bounds=(0, 1600, 108, 1800))]
+        ensures = iter([(with_kb, True), (explore, True)])
+        d.ensure_in_app = lambda context="", timeout=45: next(ensures)
+        backs = []
+        d.back = lambda settle=0.4, verify=True: backs.append(1) or True
+        tapped = []
+        d.tap = lambda x, y, settle=0.35, allow_foreign=False: \
+            tapped.append((x, y)) or True
+        d.dump = lambda label=None: (inside_nodes(), "")
+        self.assertTrue(qa.Driver.tap_bottom_bar(
+            d, "Home", evidence=False, force=True))
+        self.assertEqual(backs, [1])
+        self.assertEqual(tapped, [(135, 2350)])
+
+    def test_daily_mix_next_track_proves_queue(self):
+        d = make_driver()
+        card = app_node("Daily Mix", (40, 900, 500, 1250))
+        player = [node(desc="Player: Kol Dodi Preview by Singer",
+                       package=PKG, bounds=(0, 0, 1080, 2400)),
+                  app_node("Next song", (760, 1900, 900, 2040)),
+                  app_node("Pause", (470, 1900, 610, 2040))]
+        d._home_entry = lambda label: ([], None)
+        d.tap_bottom_bar = lambda label, evidence=True, force=False: True
+        waits = iter([([card], card), (player, True)])
+        d.wait_for = lambda pred, timeout=30, interval=0.1, label="": \
+            next(waits)
+        d.find_visible_scrolling = lambda label, max_swipes=4, **kw: \
+            ([card], card)
+        d.tap = lambda x, y, settle=0.4: True
+        tapped = []
+        d.tap_node = lambda n, settle=0.4, allow_foreign=False: \
+            tapped.append(n.label) or True
+        verifies = iter([
+            (False, "playback not verified in 15s", player),
+            (True, "position advanced 0s -> 3s", player)])
+        d.verify_playing = lambda label, timeout=30, seed_nodes=None: \
+            next(verifies)
+        d.close_player_overlay = lambda: None
+        qa.Driver.exercise_additions_home_explore(d)
+        daily = [r for r in d.records
+                 if r[0] == "additions: daily mix"]
+        self.assertEqual(daily[0][1], "pass")
+        self.assertIn("Kol Dodi Preview", daily[0][2])
+        self.assertIn("after Next", daily[0][2])
+        self.assertEqual(tapped, ["Next song"])
+
+    def test_final_state_back_recovery_to_home(self):
+        d = make_driver()
+        explore = [app_node("Home"),
+                   app_node("Explore", (540, 2200, 810, 2400),
+                            selected=True),
+                   app_node("Library", (810, 2200, 1080, 2400))]
+        state = {"home": False}
+        d.ensure_in_app = lambda context="", timeout=45: \
+            ((inside_nodes() if state["home"] else explore), True)
+        d.tap_bottom_bar = lambda label, evidence=True, force=False: \
+            False  # bar tap failure already recorded there
+        backs = []
+
+        def back(settle=0.4, verify=True):
+            backs.append(1)
+            state["home"] = True
+            return True
+
+        d.back = back
+        d._capture_nodes = inside_nodes()
+        d.foreground_package = lambda: PKG
+        self.assertTrue(qa.Driver.final_state(d))
+        self.assertEqual(backs, [1])
+        self.assertEqual(d.records[-1][0], "final state")
+        self.assertEqual(d.records[-1][1], "pass")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

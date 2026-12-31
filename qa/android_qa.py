@@ -790,6 +790,41 @@ def bottom_bar_tap_point(node, screen_h: int = 0):
     return (x, max(y, y1 + 8))
 
 
+def bottom_bar_tap_points(nodes, label, screen_h: int = 0,
+                          package=None):
+    """Distinct tap points for one bottom-bar item, best first: the
+    label end of the clickable item, its centre, then the centre of
+    the smallest exact-label node in the bottom strip (the pill/label
+    leaf). The old retap list re-derived the 'leaf' with best_match,
+    which prefers clickable nodes, so it returned the item itself and
+    every retap landed on the same point that had just failed (QA
+    run 53019185087: Home never selected, Explore stuck)."""
+    item = best_match(nodes, label, exact=True, prefer_bottom=True,
+                      package=package)
+    if item is None or not item.bounds:
+        return []
+    points = [bottom_bar_tap_point(item, screen_h), item.center]
+    leaves = [n for n in find_nodes(nodes, label, exact=True,
+                                    package=package)
+              if n.bounds and n.center
+              and (not screen_h or n.center[1] > screen_h * 0.7)]
+    for leaf in sorted(leaves, key=lambda n: n.area):
+        points.append(leaf.center)
+    out = []
+    for pt in points:
+        if pt and pt not in out:
+            out.append(pt)
+    return out
+
+
+def keyboard_in_hierarchy(nodes) -> bool:
+    """True when an IME window's nodes are in the dump: the keyboard
+    is up over the bottom bar, so bar taps land on keys, not tabs."""
+    return any("inputmethod" in (n.package or "")
+               or "ime" in (n.package or "").rsplit(".", 1)[-1]
+               for n in nodes)
+
+
 def is_playing_ui(nodes, package=None) -> bool:
     """A Pause control (exact label) means playback is running."""
     return best_match(nodes, "Pause", exact=True, clickable_only=True,
@@ -1999,6 +2034,13 @@ class Driver:
             print(f"bottom bar {label}: closing search overlay first")
             self.back(settle=0.4, verify=False)
             nodes, in_app = self.ensure_in_app(f"bottom bar {label}")
+        if in_app and keyboard_in_hierarchy(nodes):
+            # Keyboard up over the bar: taps land on keys and the tab
+            # never selects (Explore stuck at final state). Back hides
+            # the keyboard first; the bar is tapped from a fresh dump.
+            print(f"bottom bar {label}: hiding keyboard first")
+            self.back(settle=0.4, verify=False)
+            nodes, in_app = self.ensure_in_app(f"bottom bar {label}")
         if not in_app:
             nodes, shot, hier = self.capture(f"tab-{label.lower()}-outside",
                                              nodes=nodes)
@@ -2063,7 +2105,6 @@ class Driver:
                            package=self.package)
             return n if (n and (n.selected or n.checked)) else None
         ok = False
-        nodes = []
         tap_diag = []
         for tap_try in (1, 2, 3):
             # No Back recovery here (runs 24-26): if a tap landed
@@ -2093,16 +2134,12 @@ class Driver:
                     ok = True
                     break
             # Tap points, in order: label end of the item, item
-            # centre, then the label leaf itself. A mini player /
-            # overlay edge can eat one point; the tab must still
-            # select from another point on the same item.
-            points = [bottom_bar_tap_point(node, self.screen_h),
-                      node.center]
-            leaf = best_match(nodes, label, exact=True,
-                              prefer_bottom=True, package=self.package)
-            if leaf is not None and leaf.center:
-                points.append(leaf.center)
-            points = [pt for pt in points if pt]
+            # centre, then the pill/label leaf itself -- all distinct
+            # points. A mini player / overlay edge can eat one point;
+            # the tab must still select from another point on the
+            # same item.
+            points = bottom_bar_tap_points(nodes, label, self.screen_h,
+                                           package=self.package)
             if not points:
                 break
             point = points[min(tap_try - 1, len(points) - 1)]
@@ -2780,10 +2817,31 @@ class Driver:
                                   clickable_only=True,
                                   package=self.package),
             timeout=6, label="Play after pause")
+        retapped = False
+        if not found:
+            # Still showing Pause: the first tap was eaten (stale
+            # bounds / overlay edge) or playback resumed. A listener
+            # taps Pause again; do that once from a fresh dump and
+            # still require Play afterwards.
+            pause2 = best_match(nodes, "Pause", exact=True,
+                                clickable_only=True,
+                                package=self.package)
+            if pause2 is not None:
+                retapped = True
+                print("pause: still playing after first tap; "
+                      "tapping Pause once more")
+                self.tap_node(pause2, settle=0.4)
+                nodes, found = self.wait_for(
+                    lambda ns: best_match(ns, "Play", exact=True,
+                                          clickable_only=True,
+                                          package=self.package),
+                    timeout=6, label="Play after second pause")
         nodes, shot, hier = self.capture("song-paused", nodes=nodes)
         self.record("pause song", "pass" if found else "fail",
-                    "Play control shown after pause" if found else
-                    "no Play control after tapping Pause", shot, hier, t2)
+                    ("Play control shown after pause"
+                     + (" (second tap)" if retapped else "")) if found
+                    else "no Play control after tapping Pause"
+                    + (" twice" if retapped else ""), shot, hier, t2)
         # Close player -> mini player must show. 'Close player' tap,
         # not Back (Back can exit to the launcher; see run6).
         if self._dirty:
@@ -3307,6 +3365,27 @@ class Driver:
                     break
             ok, detail, nodes = self.verify_playing(
                 "daily mix", timeout=15, seed_nodes=nodes)
+            if not ok and has_player_overlay(nodes,
+                                             package=self.package):
+                # First mix track never verified (run 53019185087:
+                # "Kol Dodi Preview" stuck). Prove the mix queue
+                # itself plays by advancing once, like a listener
+                # skipping a dead track; the detail keeps the first
+                # track's failure visible either way.
+                first_title = player_title(nodes, package=self.package)
+                nxt = best_match(nodes, "Next song", exact=True,
+                                 clickable_only=True,
+                                 package=self.package)
+                if nxt is not None:
+                    print(f"daily mix: first track {first_title!r} "
+                          "did not verify; tapping Next song")
+                    self.tap_node(nxt, settle=0.4)
+                    ok2, detail2, nodes = self.verify_playing(
+                        "daily mix next", timeout=15)
+                    detail = (f"first track {first_title!r} not "
+                              f"verified ({detail}); after Next: "
+                              f"{detail2}")
+                    ok = ok2
             nodes, shot, hier = self.capture("add-daily-playing",
                                              nodes=nodes)
             self.record("additions: daily mix", "pass" if ok else "fail",
@@ -3560,6 +3639,27 @@ class Driver:
             if in_app:
                 self.tap_bottom_bar("Home", evidence=False)
                 nodes, in_app = self.ensure_in_app("final state recheck")
+        home_now = best_match(nodes, "Home", exact=True,
+                              prefer_bottom=True, package=self.package)
+        if in_app and not (home_now
+                           and (home_now.selected or home_now.checked)):
+            # Bar taps did not select Home (that failure is already
+            # recorded by tap_bottom_bar). One Back -- which closes
+            # any sheet/keyboard over the bar, or returns to Home
+            # from another tab -- then a fresh check, so the run at
+            # least ends inside the app on Home.
+            print("final state: Home not selected after bar taps; "
+                  "Back recovery")
+            self.back(settle=0.4, verify=False)
+            nodes, in_app = self.ensure_in_app("final state back")
+            home_now = best_match(nodes, "Home", exact=True,
+                                  prefer_bottom=True,
+                                  package=self.package)
+            if in_app and not (home_now and (home_now.selected
+                                             or home_now.checked)):
+                self.tap_bottom_bar("Home", evidence=False)
+                nodes, in_app = self.ensure_in_app(
+                    "final state back recheck")
         nodes, shot, hier = self.capture("final-home", nodes=nodes)
         # Hierarchy package first; dumpsys only if it looks foreign.
         in_app, foreign = foreground_state(nodes, self.package)

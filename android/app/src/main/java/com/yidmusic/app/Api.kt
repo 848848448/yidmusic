@@ -49,6 +49,7 @@ data class User(val name: String, val email: String, val role: String?, val phot
 private val CLS_SPLIT_RE = Regex("[^a-z0-9\u0590-\u05ff]+")
 private val DIGITS_RE = Regex("\\d+")
 private val TAG_DASH_RE = Regex("-+")
+private val PREVIEW_RE = Regex("\\b(preview|sample|snippet)\\b")
 // Classification: the server sends cls/tags/bpm/tempo per song and those
 // fields are authoritative for what kind a song is. The old fields
 // (kind / w / album name) are only a fallback for songs the server has
@@ -103,6 +104,14 @@ data class Song(
     // When it became new here (added), not the release date: a 2019 song
     // added today is new, a song released today but added long ago is not.
     val newTs: Long get() = if (added > 0) added else ts
+    // A preview/sample clip, whatever its classification says: the
+    // title calls it a preview, or it is far too short to be a song.
+    // Autoplay mixes exclude these; Samples/browsing keep them.
+    val isPreviewLike: Boolean by lazy {
+        val t = title.lowercase()
+        PREVIEW_RE.containsMatchIn(t) ||
+            (duration != null && duration in 1..44)
+    }
     val kindLabel: String get() = when {
         wedding -> "Wedding track"
         isSampleClassified -> "Sample"
@@ -421,7 +430,24 @@ class Api(ctx: Context) {
     // so the tap itself starts from the edge instead of a cold upstream.
     fun warmSongs(ids: List<String>) {
         if (ids.isEmpty()) return
-        postJson("/api/warm", JSONObject().put("ids", JSONArray(ids.take(20))))
+        postJson("/api/warm", JSONObject().put("ids", JSONArray(ids.take(8))))
+    }
+    // Warm the STREAM client's connection pool (DNS + TLS) before the
+    // first tap: playback uses its own OkHttp client, so catalog/API
+    // traffic never warmed it and the first song paid the handshake
+    // inside its start budget. Throttled; fire-and-forget.
+    @Volatile private var lastPreconnectAt = 0L
+    fun preconnectStream() {
+        val now = System.currentTimeMillis()
+        if (now - lastPreconnectAt < 45000) return
+        lastPreconnectAt = now
+        Thread {
+            try {
+                OwnHttpDataSource.Factory.sharedClient.newCall(
+                    Request.Builder().url("$BASE/api/status").head().build()
+                ).execute().use { }
+            } catch (e: Exception) {}
+        }.start()
     }
     class AuthException : Exception("signed out")
 }
