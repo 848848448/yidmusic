@@ -41,6 +41,14 @@ fun JSONObject.str(k: String): String? =
 fun JSONObject.strOr(k: String, fallback: String): String = str(k) ?: fallback
 
 data class User(val name: String, val email: String, val role: String?, val photo: String?)
+
+// Precompiled once: these ran per song (cls tokens, bpm/tempo) and
+// per tag while parsing, and mood matching scans the whole catalog
+// six times per mix computation -- recompiling a Regex for every
+// song made that computation slow enough to miss the page.
+private val CLS_SPLIT_RE = Regex("[^a-z0-9\u0590-\u05ff]+")
+private val DIGITS_RE = Regex("\\d+")
+private val TAG_DASH_RE = Regex("-+")
 // Classification: the server sends cls/tags/bpm/tempo per song and those
 // fields are authoritative for what kind a song is. The old fields
 // (kind / w / album name) are only a fallback for songs the server has
@@ -55,7 +63,7 @@ data class Song(
     val bpm: Int? = null, val tempo: String? = null
 ) {
     val clsTokens: Set<String> by lazy {
-        (cls ?: "").lowercase().split(Regex("[^a-z0-9\u0590-\u05ff]+")).filter { it.isNotBlank() }.toSet()
+        (cls ?: "").lowercase().split(CLS_SPLIT_RE).filter { it.isNotBlank() }.toSet()
     }
     val classified get() = clsTokens.isNotEmpty() || tags.isNotEmpty()
     fun hasCls(vararg v: String) = v.any { clsTokens.contains(it) }
@@ -80,15 +88,18 @@ data class Song(
     val isKidsClassified get() = hasCls("kids", "kid", "children", "child", "kinder") ||
         hasTag("kids", "kid", "children", "child", "kinder", "sing-along")
     val isNewTagged get() = hasCls("new") || hasTag("new", "new-release", "just-added")
-    val effBpm: Int? get() = bpm ?: tempo?.let { Regex("\\d+").find(it)?.value?.toIntOrNull() }
-        ?.takeIf { it in 30..260 }
+    // Cached per song: mood matching reads these for every song in
+    // the catalog, six mixes over, on every mix computation.
+    val effBpm: Int? by lazy {
+        bpm ?: tempo?.let { DIGITS_RE.find(it)?.value?.toIntOrNull() }
+            ?.takeIf { it in 30..260 } }
     // "slow" / "mid" / "fast" from the server tempo word, else from bpm.
-    val tempoBand: String? get() = when (tempo?.lowercase()) {
+    val tempoBand: String? by lazy { when (tempo?.lowercase()) {
         "slow", "calm", "relax", "relaxed", "ballad" -> "slow"
         "fast", "upbeat", "dance", "energetic", "freilich" -> "fast"
         "mid", "medium", "moderate" -> "mid"
         else -> effBpm?.let { if (it <= 90) "slow" else if (it >= 120) "fast" else "mid" }
-    }
+    } }
     // When it became new here (added), not the release date: a 2019 song
     // added today is new, a song released today but added long ago is not.
     val newTs: Long get() = if (added > 0) added else ts
@@ -338,7 +349,7 @@ class Api(ctx: Context) {
             // comma string, bpm/tempo numbers or words. Absent = null/
             // empty and every kind falls back to the old fields.
             fun normTag(v: String) = v.trim().lowercase().replace('_', '-').replace(' ', '-')
-                .replace(Regex("-+"), "-").trim('-')
+                .replace(TAG_DASH_RE, "-").trim('-')
             val clsRaw = o.str("cls") ?: o.str("class") ?: o.str("classification") ?: o.str("category")
                 ?: o.optJSONArray("cls")?.let { a -> (0 until a.length()).mapNotNull {
                     a.optString(it).trim().takeIf { v -> v.isNotEmpty() && v != "null" } }.joinToString(" ") }
@@ -348,7 +359,7 @@ class Api(ctx: Context) {
                 ?: emptyList()
             val tempoRaw = o.str("tempo")
             val bpmRaw = (if (o.isNull("bpm")) null else o.optDouble("bpm").takeIf { it > 0 }?.toInt())
-                ?: o.str("bpm")?.let { Regex("\\d+").find(it)?.value?.toIntOrNull() }
+                ?: o.str("bpm")?.let { DIGITS_RE.find(it)?.value?.toIntOrNull() }
                 ?: tempoRaw?.let { Regex("^\\d+$").find(it.trim())?.value?.toIntOrNull() }
             val addedRaw = o.optLong("added")
             out.add(Song(o.strOr("id", ""), o.strOr("title", "Song"), artist, artists,

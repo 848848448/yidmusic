@@ -97,6 +97,14 @@ class MainActivity : ComponentActivity() {
     private var stallStartedAt = 0L
     private var stallReopened = false
     private var stallChecks = 0
+    // Last position seen by the start watchdog and when it last
+    // increased. isPlaying alone must never disarm the watchdog:
+    // QA run 52967103868 sat at position 0:00 for the full 20s
+    // verify with state "playing", buffered 72s and Pause shown,
+    // because the old disarm trusted isPlaying and nothing ever
+    // recovered a ready-but-frozen start.
+    private var stallLastPos = -1L
+    private var stallPosChangedAt = 0L
     private var miniProgress: View? = null
     private var miniTicker: Runnable? = null
     private var lastMiniKey: String? = null
@@ -397,6 +405,12 @@ class MainActivity : ComponentActivity() {
         val c = controller ?: return false
         return c.playWhenReady && c.playbackState != Player.STATE_ENDED
     }
+    // Player-control label: a just-tapped song is still pending
+    // (player opened before playQueue ran, previous song paused),
+    // but it is playing as far as the listener is concerned. The
+    // tick/refresh sync must not flip its Pause back to Play.
+    private fun playerWantsPlay(): Boolean =
+        wantsPlay() || (!userPaused && pendingSong != null)
     private fun playbackStateLabel(): String {
         val c = controller ?: return "Playback state: no player"
         val st = when (c.playbackState) {
@@ -435,13 +449,23 @@ class MainActivity : ComponentActivity() {
                             stallGen = playGen; stallId = id
                             stallStartedAt = System.currentTimeMillis()
                             stallReopened = false; stallChecks = 0
+                            stallLastPos = -1L
+                            stallPosChangedAt = stallStartedAt
                         }
                     }
                 } catch (e: Throwable) {}
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 try {
-                    if (isPlaying) { consecutiveSkips = 0; extendQueueAfterStart() }
+                    // Extend the queue only once the position is
+                    // really moving: adding a dozen media items (and
+                    // warming the next songs) around a start that
+                    // reports playing but is frozen at 0:00 only
+                    // competes with the recovery. checkStartStall
+                    // extends when the position crosses 2s; Next
+                    // extends on demand either way.
+                    if (isPlaying && (controller?.currentPosition ?: 0) > 1000) {
+                        consecutiveSkips = 0; extendQueueAfterStart() }
                     if (isPlaying && playTapAt > 0) {
                         prefs.edit().putLong("lastStartMs", System.currentTimeMillis() - playTapAt).apply()
                         playTapAt = 0
@@ -1986,6 +2010,7 @@ class MainActivity : ComponentActivity() {
             stallGen = gen; stallId = list[start].id
             stallStartedAt = System.currentTimeMillis()
             stallReopened = false; stallChecks = 0
+            stallLastPos = -1L; stallPosChangedAt = stallStartedAt
             windowStart = start; windowEnd = start + 1; queueExtended = false
             c.setMediaItems(listOf(mediaItem(list[start])), 0, 0)
             c.shuffleModeEnabled = shuffleOn; c.repeatMode = repeatMode
@@ -2067,10 +2092,23 @@ class MainActivity : ComponentActivity() {
                 stallId = null
                 return false
             }
-            if (isCurrent && (c.isPlaying || c.currentPosition > 2000)) {
+            val pos = if (isCurrent) c.currentPosition else 0L
+            if (pos > stallLastPos) {
+                stallLastPos = pos
+                stallPosChangedAt = System.currentTimeMillis()
+            }
+            // Started means the position is really moving past 2s.
+            // isPlaying alone is not proof (run 52967103868: state
+            // playing, buffered 72s, position 0:00 for 20s, and the
+            // old isPlaying disarm left nothing to recover it).
+            if (isCurrent && pos > 2000) {
                 stallId = null
+                consecutiveSkips = 0
+                extendQueueAfterStart()
                 return false
             }
+            val frozenFor = System.currentTimeMillis() -
+                maxOf(stallPosChangedAt, stallStartedAt)
             if (!c.playWhenReady) {
                 if (userPaused) {
                     // Deliberate pause: never skip under the listener.
@@ -2089,33 +2127,72 @@ class MainActivity : ComponentActivity() {
                 return false
             }
             when {
-                elapsed >= 5000 ||
-                    (isCurrent && c.playbackState == Player.STATE_ENDED &&
-                        elapsed >= 1000) -> {
+                isCurrent && c.playbackState == Player.STATE_ENDED &&
+                    elapsed >= 1000 -> {
+                    stallId = null
+                    skipUnplayable("This song is taking too long. Skipping\u2026")
+                    return false
+                }
+                // Ready/"playing" but the position is frozen near
+                // zero: reopen the stream once (the prefix cache is
+                // warm by now), then give that reopen a fair window
+                // before skipping -- still inside a 15s tap-to-
+                // playing budget for the next, warmed song.
+                isCurrent && c.isPlaying && pos <= 500 &&
+                    !stallReopened && elapsed >= 3000 &&
+                    frozenFor >= 2500 -> {
+                    reopenStalledStart(c)
+                    return true
+                }
+                isCurrent && c.isPlaying && pos <= 500 &&
+                    elapsed >= 7000 && frozenFor >= 2000 -> {
+                    stallId = null
+                    skipUnplayable("This song is taking too long. Skipping\u2026")
+                    return false
+                }
+                // Buffering with no start by 5s: move on (existing
+                // instant-start policy). A position already past
+                // 500ms and still increasing is a late start, not a
+                // stall -- the frozen checks below guard it instead
+                // of this blunt deadline killing it at 5s.
+                elapsed >= 5000 && pos <= 500 && !c.isPlaying -> {
+                    stallId = null
+                    skipUnplayable("This song is taking too long. Skipping\u2026")
+                    return false
+                }
+                elapsed >= 8000 && frozenFor >= 4000 -> {
                     stallId = null
                     skipUnplayable("This song is taking too long. Skipping\u2026")
                     return false
                 }
                 elapsed >= 2000 && !stallReopened && isCurrent &&
                     c.bufferedPosition <= 1000 -> {
-                    stallReopened = true
-                    val item = c.currentMediaItem ?: return true
-                    if (c.mediaItemCount == 1) {
-                        windowStart = queueIndex; windowEnd = queueIndex + 1
-                        queueExtended = false
-                        c.setMediaItem(item, 0); c.prepare(); c.play()
-                    } else { c.seekTo(c.currentPosition); c.prepare(); c.play() }
+                    reopenStalledStart(c)
                     return true
                 }
-                elapsed < 8000 -> return true
+                elapsed < 15000 -> return true
                 else -> {
                     stallId = null
                     return false
                 }
             }
         } catch (e: Throwable) {
-            return elapsed < 8000
+            return elapsed < 15000
         }
+    }
+    // Reopen a stalled start in place: same song, fresh stream,
+    // position clock reset so the reopen gets its own frozen window
+    // before the watchdog skips.
+    private fun reopenStalledStart(c: Player) {
+        stallReopened = true
+        stallLastPos = -1L
+        stallPosChangedAt = System.currentTimeMillis()
+        val item = c.currentMediaItem ?: return
+        if (c.mediaItemCount == 1) {
+            windowStart = queueIndex; windowEnd = queueIndex + 1
+            queueExtended = false
+            c.setMediaItem(item, 0); c.prepare(); c.play()
+        } else { c.seekTo(c.currentPosition); c.prepare(); c.play() }
     }
     // Warm first-megabyte server cache for songs on screen / next in queue.
     private val warmedIds = HashSet<String>()
@@ -2479,8 +2556,16 @@ class MainActivity : ComponentActivity() {
         seek.thumbTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
         val times = LinearLayout(this); times.orientation = LinearLayout.HORIZONTAL
         times.setPadding(0, dp(6), 0, 0)
-        val pos = tv("0:00", DS.T_CAPTION, MUT).apply { contentDescription = "Playback position" }
+        // Initial position is this song's, not a hardcoded 0:00:
+        // reopening the player mid-song (or a rebuild) must not
+        // flash/reset the clock the listener and QA read.
+        val startPos = if (controller?.currentMediaItem?.mediaId == s.id)
+            controller?.currentPosition ?: 0L else 0L
+        val pos = tv(fmtMs(startPos), DS.T_CAPTION, MUT).apply {
+            contentDescription = "Playback position"
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES }
         val stateView = tv("", 1f, BG).apply { contentDescription = playbackStateLabel()
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
             layoutParams = LinearLayout.LayoutParams(-1, dp(1)) }
         playerViews["state"] = stateView
         val dur = tv("--:--", DS.T_CAPTION, MUT).apply { contentDescription = "Song duration" }
@@ -2506,9 +2591,19 @@ class MainActivity : ComponentActivity() {
             LinearLayout.LayoutParams(0, -2, 1f))
         val playBox = FrameLayout(this); playBox.background = bg(Color.WHITE, 36)
         playBox.layoutParams = LinearLayout.LayoutParams(dp(72), dp(72))
-        val playIcon = IconView(this, if (wantsPlay()) Icon.PAUSE else Icon.PLAY, Color.BLACK, 34)
+        // The player opens BEFORE playQueue on a tap (same-frame
+        // visual), so wantsPlay() still describes the previous,
+        // paused song and the control was born labelled Play for a
+        // song about to play (run 52967103868 Samples: position
+        // advancing, no Pause ever exposed). A pending, not
+        // user-paused song is playing: label it Pause from birth.
+        val startPlaying = !userPaused &&
+            (pendingSong?.id == s.id || wantsPlay())
+        val playIcon = IconView(this, if (startPlaying) Icon.PAUSE else Icon.PLAY, Color.BLACK, 34)
         playBox.addView(playIcon, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-        playBox.contentDescription = if (wantsPlay()) "Pause" else "Play"
+        playBox.contentDescription = if (startPlaying) "Pause" else "Play"
+        playBox.importantForAccessibility =
+            View.IMPORTANT_FOR_ACCESSIBILITY_YES
         playBox.safeClick {
             if (wantsPlay()) controller?.pause()
             else { controller?.volume = 1f; controller?.play() }
@@ -2603,7 +2698,7 @@ class MainActivity : ComponentActivity() {
         (playerViews["state"] as? TextView)?.let { val d = playbackStateLabel()
             if (it.contentDescription != d) it.contentDescription = d }
         // Buffering -> playing flips Pause/Play without a rebuild.
-        val want = wantsPlay()
+        val want = playerWantsPlay()
         val box = playerViews["playBox"]
         val wantDesc = if (want) "Pause" else "Play"
         if (box != null && box.contentDescription != wantDesc) {
@@ -2635,15 +2730,24 @@ class MainActivity : ComponentActivity() {
             c.playbackState == Player.STATE_READY && c.currentMediaItem != null) {
             c.volume = 1f; c.play()
         }
-        ui.postDelayed({ tickPlayerLoop(gen) }, 1000)
+        ui.postDelayed({ tickPlayerLoop(gen) }, 500)
     }
     private fun refreshPlayer() {
         if (playerOverlay == null) return
         val s = currentSong() ?: return
         (playerViews["playIcon"] as? IconView)?.set(
-            if (wantsPlay()) Icon.PAUSE else Icon.PLAY, Color.BLACK)
+            if (playerWantsPlay()) Icon.PAUSE else Icon.PLAY, Color.BLACK)
         playerViews["playBox"]?.contentDescription =
-            if (wantsPlay()) "Pause" else "Play"
+            if (playerWantsPlay()) "Pause" else "Play"
+        // Position/state in place too: a transition/skip must not
+        // leave the previous song's clock on screen until the tick.
+        (playerViews["pos"] as? TextView)?.let {
+            val t = fmtMs(if (controller?.currentMediaItem?.mediaId == s.id)
+                controller?.currentPosition ?: 0L else 0L)
+            if (it.text != t) it.text = t }
+        (playerViews["state"] as? TextView)?.let {
+            val d = playbackStateLabel()
+            if (it.contentDescription != d) it.contentDescription = d }
         playerOverlay?.contentDescription =
             "Player: ${cleanTitle(s.title)} by ${s.artist}"
         // Update title/artist in place on a skip/transition instead
@@ -3196,19 +3300,29 @@ class MainActivity : ComponentActivity() {
         val t = (s.title + " " + s.artist + " " + (s.album ?: "")).lowercase()
         return (moodTitleWords[id] ?: emptyList()).any { t.contains(it) }
     }
-    private fun moodSongs(id: String): List<Song> {
+    // Snapshot parameters: mix computation runs off the main thread
+    // while liked/history/etc. mutate on it. Reading the live sets
+    // there could throw ConcurrentModificationException, which the
+    // old madeForYou swallowed into an empty, never-filled shelf
+    // (run 52967103868: Daily Mix card not in Explore).
+    private fun moodSongs(id: String,
+                          dislikedSnap: Set<String> = disliked.toSet()): List<Song> {
         if (moods.none { it.first == id }) return emptyList()
         val seed = (id + java.time.LocalDate.now().toString()).hashCode().toLong()
         val base = if (id == "wedding") kidsFilter(Catalog.playable()) else visibleSongSingles()
         // Pure or small: never padded with the whole catalog.
-        return base.filter { moodMatches(id, it) && !disliked.contains(it.id) }
+        return base.filter { moodMatches(id, it) && !dislikedSnap.contains(it.id) }
             .shuffled(java.util.Random(seed)).take(50)
     }
-    private fun dailyMix(): List<Song> {
+    private fun dailyMix(likedSnap: Set<String> = liked.toSet(),
+                         followedSnap: Set<String> = followed.toSet(),
+                         historySnap: List<String> = history.toList(),
+                         dislikedSnap: Set<String> = disliked.toSet()): List<Song> {
         val seed = (java.time.LocalDate.now().toString() + (user?.email ?: "")).hashCode().toLong()
-        val loved = visibleSongSingles().filter { !disliked.contains(it.id) && (liked.contains(it.id) || followed.contains(it.artist) ||
-            history.take(80).contains(it.id)) }
-        val fresh = visibleSongSingles().filter { !disliked.contains(it.id) }.byNew({ it.newTs }, { it.isNewTagged }).take(120)
+        val recent = historySnap.take(80).toSet()
+        val loved = visibleSongSingles().filter { !dislikedSnap.contains(it.id) && (likedSnap.contains(it.id) || followedSnap.contains(it.artist) ||
+            recent.contains(it.id)) }
+        val fresh = visibleSongSingles().filter { !dislikedSnap.contains(it.id) }.byNew({ it.newTs }, { it.isNewTagged }).take(120)
         return (loved.shuffled(java.util.Random(seed)).take(25) +
             fresh.shuffled(java.util.Random(seed + 1)).take(25)).distinctBy { it.id }
     }
@@ -3222,22 +3336,27 @@ class MainActivity : ComponentActivity() {
         } catch (e: Throwable) {}
         return out
     }
-    private fun topChartSongs(): List<Song> {
+    private fun topChartSongs(likedSnap: Set<String> = liked.toSet()): List<Song> {
         val counts = playCounts()
         val played = visibleSongSingles().filter { (counts[it.id] ?: 0) > 0 }
             .sortedByDescending { counts[it.id] }
-        val loved = visibleSongSingles().filter { liked.contains(it.id) }
+        val loved = visibleSongSingles().filter { likedSnap.contains(it.id) }
         val fresh = visibleSongSingles().byNew({ it.newTs }, { it.isNewTagged })
         return (played + loved + fresh).distinctBy { it.id }.take(50)
     }
-    private fun mixCard(l: LinearLayout, title: String, sub: String, songs: List<Song>, desc: String) {
+    private fun mixCard(l: LinearLayout, title: String, sub: String, songs: List<Song>, desc: String,
+                        onTap: (() -> Unit)? = null) {
         val card = LinearLayout(this); card.orientation = LinearLayout.VERTICAL
         val w = shelfCardW()
         card.layoutParams = LinearLayout.LayoutParams(dp(w), -2).apply { rightMargin = dp(DS.GAP) }
         val art = fourCover(songs, w, title); card.addView(art)
         cardTexts(card, title, sub)
         card.contentDescription = desc
-        card.safeClick { if (songs.isNotEmpty()) { playQueue(songs, 0); openPlayer() } else toast("No songs here yet.") }
+        card.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        card.safeClick {
+            if (onTap != null) onTap()
+            else if (songs.isNotEmpty()) { playQueue(songs, 0); openPlayer() }
+            else toast("No songs here yet.") }
         l.addView(card)
     }
     // Mixes are computed once per catalog/day/likes state, not on
@@ -3246,40 +3365,108 @@ class MainActivity : ComponentActivity() {
     // rebuild queued behind that work eats the listener's tap.
     private var mixCacheKey: String? = null
     private var mixCache: List<Pair<String, List<Song>>> = emptyList()
-    private fun madeForYouMixes(): List<Pair<String, List<Song>>> {
-        val key = "${Catalog.songs.size}|${java.time.LocalDate.now()}|" +
-            "${liked.size}|${followed.size}|${history.size}|${disliked.size}"
+    private val mixLock = Any()
+    private fun mixKey(likedSnap: Set<String>, followedSnap: Set<String>,
+                       historySnap: List<String>,
+                       dislikedSnap: Set<String>) =
+        "${Catalog.songs.size}|${java.time.LocalDate.now()}|" +
+            "${likedSnap.size}|${followedSnap.size}|" +
+            "${historySnap.size}|${dislikedSnap.size}"
+    // Synchronized: Home and Explore can both queue a computation,
+    // and the unsynchronized cache fields raced each other.
+    private fun madeForYouMixes(
+            likedSnap: Set<String> = liked.toSet(),
+            followedSnap: Set<String> = followed.toSet(),
+            historySnap: List<String> = history.toList(),
+            dislikedSnap: Set<String> = disliked.toSet()
+    ): List<Pair<String, List<Song>>> = synchronized(mixLock) {
+        val key = mixKey(likedSnap, followedSnap, historySnap, dislikedSnap)
         if (key == mixCacheKey && mixCache.isNotEmpty()) return mixCache
-        val mixes = listOf("Daily Mix" to dailyMix(), "Top Charts" to topChartSongs()) +
-            moods.map { it.second + " mix" to moodSongs(it.first) }
+        val mixes = listOf(
+            "Daily Mix" to dailyMix(likedSnap, followedSnap, historySnap, dislikedSnap),
+            "Top Charts" to topChartSongs(likedSnap)) +
+            moods.map { it.second + " mix" to moodSongs(it.first, dislikedSnap) }
         mixCacheKey = key; mixCache = mixes
-        return mixes
+        mixes
     }
     private fun madeForYou(l: LinearLayout) {
         // Mix computation scans/sorts the catalog several times; it
-        // runs off the main thread and the shelf is appended when
-        // ready, never blocking the tap that opened Home.
+        // runs off the main thread, never blocking the tap that
+        // opened Home/Explore. But the shelf itself -- section and
+        // Daily Mix card included -- is on the page from the first
+        // frame: the old empty holder meant a slow/dropped/failed
+        // computation left no Daily Mix card in Explore at all
+        // (run 52967103868), and a shelf inserting late landed
+        // above wherever the listener had already scrolled.
         val gen = pageGen
-        // Placeholder keeps the section in its place on the page
-        // while the mixes compute; it fills in when ready.
         val holder = LinearLayout(this); holder.orientation = LinearLayout.VERTICAL
         l.addView(holder)
-        val build = { mixes: List<Pair<String, List<Song>>> ->
-            if (gen == pageGen && holder.isAttachedToWindow && mixes.size >= 2) {
-                section(holder, "Made for you", "Daily mix, mood mixes and top charts")
-                val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
-                row.setPadding(dp(DS.PAGE), 0, dp(4), dp(4))
-                val hs = HorizontalScrollView(this); hs.isHorizontalScrollBarEnabled = false
-                hs.overScrollMode = View.OVER_SCROLL_NEVER
+        // Snapshots taken here, on the main thread that owns them.
+        val likedSnap = liked.toSet(); val followedSnap = followed.toSet()
+        val historySnap = history.toList(); val dislikedSnap = disliked.toSet()
+        fun buildShelf(mixes: List<Pair<String, List<Song>>>?) {
+            holder.removeAllViews()
+            section(holder, "Made for you", "Daily mix, mood mixes and top charts")
+            val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
+            row.setPadding(dp(DS.PAGE), 0, dp(4), dp(4))
+            val hs = HorizontalScrollView(this); hs.isHorizontalScrollBarEnabled = false
+            hs.overScrollMode = View.OVER_SCROLL_NEVER
+            if (mixes != null && mixes.size >= 2) {
                 mixCard(row, "Daily Mix", "Made for you • Updated every day", mixes[0].second, "Daily Mix")
                 mixCard(row, "Top Charts", "Most played and loved", mixes[1].second, "Top Charts")
                 moods.forEachIndexed { i, m -> mixCard(row, m.second, "Mood mix • Updated every day", mixes[i + 2].second, "Mood mix: ${m.second}") }
-                hs.addView(row); holder.addView(hs)
+            } else {
+                // Placeholder cards, same size/titles: tapping one
+                // computes its mix and plays it, so the card is
+                // real even before the shelf fills in.
+                fun computeAndPlay(index: Int) {
+                    exec.execute {
+                        val m = try { madeForYouMixes(likedSnap, followedSnap, historySnap, dislikedSnap) }
+                            catch (e: Throwable) { emptyList() }
+                        ui.post {
+                            val songs = m.getOrNull(index)?.second.orEmpty()
+                            if (songs.isNotEmpty()) { playQueue(songs, 0); openPlayer() }
+                            else toast("No songs here yet.") } }
+                }
+                mixCard(row, "Daily Mix", "Made for you • Updated every day",
+                    emptyList(), "Daily Mix") { computeAndPlay(0) }
+                mixCard(row, "Top Charts", "Most played and loved",
+                    emptyList(), "Top Charts") { computeAndPlay(1) }
             }
+            hs.addView(row); holder.addView(hs)
         }
-        if (mixCacheKey != null && mixCache.isNotEmpty()) build(madeForYouMixes())
-        else exec.execute { val mixes = try { madeForYouMixes() } catch (e: Throwable) { emptyList() }
-            ui.post { build(mixes) } }
+        val cached = synchronized(mixLock) { mixCache }
+        val cachedKey = synchronized(mixLock) { mixCacheKey }
+        if (cached.isNotEmpty()) {
+            // Show the cached shelf at once, even if history/likes
+            // changed since: recomputing on the main thread here
+            // (the old path) blocked the Explore build itself.
+            // Refresh the cache in the background for the next page;
+            // never rebuild the shelf under the listener's finger.
+            buildShelf(cached)
+            if (cachedKey != mixKey(likedSnap, followedSnap, historySnap, dislikedSnap))
+                exec.execute { try {
+                    madeForYouMixes(likedSnap, followedSnap, historySnap, dislikedSnap)
+                } catch (e: Throwable) {} }
+        } else {
+            buildShelf(null)
+            fun compute(attempt: Int) {
+                exec.execute {
+                    val mixes = try {
+                        madeForYouMixes(likedSnap, followedSnap, historySnap, dislikedSnap)
+                    } catch (e: Throwable) { emptyList() }
+                    ui.post {
+                        if (mixes.size >= 2) {
+                            if (gen == pageGen && holder.isAttachedToWindow)
+                                buildShelf(mixes)
+                        } else if (attempt < 2 && gen == pageGen) {
+                            // One retry: a failed computation must
+                            // not leave placeholder cards forever.
+                            ui.postDelayed({ if (gen == pageGen) compute(attempt + 1) }, 2000)
+                        } } }
+            }
+            compute(1)
+        }
     }
     private fun showTopCharts() { pushBack(); closeOverlays(); page { l ->
         backHeader(l, "Top Charts", "Your most played, liked and newest songs")

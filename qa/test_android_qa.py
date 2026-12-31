@@ -1440,6 +1440,77 @@ class TestRun23Failures(unittest.TestCase):
         self.assertEqual(rows[0][1], "pass")
 
 
+class TestRun52967103868(unittest.TestCase):
+    """Song frozen at 0:00 (state playing, buffered 72s), Samples
+    advancing 21->32 with pause_ui=False, Daily Mix not in Explore."""
+
+    def _frame(self, pos, control):
+        return [node(desc="Player: Clip by Singer", package=PKG,
+                     bounds=(0, 0, 1080, 2400)),
+                app_node(control, (470, 1900, 610, 2040)),
+                node(text=f"0:{pos:02d}", desc="Playback position",
+                     package=PKG, bounds=(0, 1700, 200, 1800))]
+
+    def test_playback_proof_rules(self):
+        # 2s+ advance proves playing even without a Pause node;
+        # 1s needs Pause; frozen never proves, Pause or not.
+        self.assertIn("21s -> 32s", qa.playback_proof(21, 32, False))
+        self.assertIsNone(qa.playback_proof(21, 22, False))
+        self.assertIn("21s -> 22s", qa.playback_proof(21, 22, True))
+        self.assertIsNone(qa.playback_proof(0, 0, True))
+        self.assertIsNone(qa.playback_proof(None, 5, True))
+
+    def test_samples_advancing_without_pause_verifies_no_play_tap(self):
+        d = make_driver()
+        dumps = iter([self._frame(24, "Play"), self._frame(32, "Play")])
+        d.dump = lambda label=None: (next(dumps), "")
+        d.tap_node = lambda n, settle=0.3, allow_foreign=False: \
+            self.fail("must not tap Play while position advances")
+        ok, detail, _ = qa.Driver.verify_playing(
+            d, "sample", timeout=30, poll=0,
+            seed_nodes=self._frame(21, "Play"))
+        self.assertTrue(ok, detail)
+        self.assertIn("21s -> 24s", detail)
+
+    def test_song_frozen_at_zero_with_pause_still_fails(self):
+        # State playing + buffered + Pause shown is NOT proof when
+        # the position never leaves 0:00.
+        d = make_driver()
+        frame = self._frame(0, "Pause") + [
+            node(desc="Playback state: playing buffered 72s",
+                 package=PKG, bounds=(0, 1850, 1080, 1851))]
+        d.dump = lambda label=None: (frame, "")
+        d.audio_active = lambda: False
+        ok, detail, _ = qa.Driver.verify_playing(
+            d, "song", timeout=1, poll=0, seed_nodes=frame)
+        self.assertFalse(ok)
+        self.assertIn("position 0->0", detail)
+
+    def test_daily_mix_waits_for_card_and_scrolls_back_up(self):
+        d = make_driver()
+        card = app_node("Daily Mix", (40, 900, 500, 1250))
+        d._home_entry = lambda label: ([], None)  # no bell: recorded
+        d.tap_bottom_bar = lambda label, evidence=True, force=False: True
+        waits = iter([([card], card), ([card], True)])
+        d.wait_for = lambda pred, timeout=30, interval=0.1, label="": \
+            next(waits)
+        finds = iter([([card], None), ([card], card)])
+        d.find_visible_scrolling = lambda label, max_swipes=4, **kw: \
+            next(finds)
+        downs = []
+        d.swipe_down_many = lambda count, settle=0.25: \
+            downs.append(count) or True
+        d.tap = lambda x, y, settle=0.3: True
+        d.verify_playing = lambda label, timeout=30, seed_nodes=None: \
+            (True, "position advanced 0s -> 3s", [card])
+        d.close_player_overlay = lambda: None
+        qa.Driver.exercise_additions_home_explore(d)
+        self.assertEqual(downs, [8])
+        daily = [r for r in d.records
+                 if r[0] == "additions: daily mix"]
+        self.assertEqual(daily[0][1], "pass")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

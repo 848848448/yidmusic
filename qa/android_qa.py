@@ -796,6 +796,28 @@ def is_playing_ui(nodes, package=None) -> bool:
                       package=package) is not None
 
 
+def playback_proof(first_pos, pos, saw_pause: bool):
+    """Detail string when playback is proven, else None.
+
+    A position that advanced by 2s+ is proof on its own: a paused
+    player cannot advance, and QA never seeks. Requiring the Pause
+    control as well failed run 52967103868 Samples, where the
+    position advanced 21s -> 32s while no clickable Pause node was
+    exposed in any dump. A 1s advance still needs the Pause control
+    (one tick can be a rounding/seek artefact)."""
+    if first_pos is None or pos is None:
+        return None
+    if pos - first_pos >= 2:
+        return (f"position advanced {first_pos}s -> {pos}s"
+                + (", Pause control shown" if saw_pause else
+                   " (Pause control not exposed; advancing position "
+                   "is the proof)"))
+    if saw_pause and pos > first_pos:
+        return (f"position advanced {first_pos}s -> {pos}s, "
+                f"Pause control shown")
+    return None
+
+
 def escape_input_text(text: str) -> str:
     """Escape a string for `adb shell input text ...`.
 
@@ -2143,8 +2165,9 @@ class Driver:
 
     def verify_playing(self, label: str, timeout=30, poll=0.1,
                        seed_nodes=None):
-        """Poll until Pause UI shows AND position advances (or audio is
-        active). Returns (ok, detail, nodes). Position ticks once a
+        """Poll until the position advances (2s+ alone, or 1s+ with
+        Pause UI; see playback_proof), or audio is active with Pause
+        shown. Returns (ok, detail, nodes). Position ticks once a
         second, so polling faster than the dump itself only burns
         emulator time; pidof/dumpsys-audio are not per-loop either --
         a dead process shows as crash dialog or foreign foreground,
@@ -2198,7 +2221,14 @@ class Driver:
             # Do that once or twice and still require the position
             # to advance afterwards -- a paused player is not
             # verified by the tap, only by playing after it.
-            if (not is_playing_ui(nodes, package=self.package)
+            # Never tap Play while the position is already advancing
+            # (run 52967103868 Samples 21->32, pause_ui=False): the
+            # Play label there is stale/mis-exposed, and tapping it
+            # toggles a playing player to paused in the app.
+            advancing = (pos is not None and first_pos is not None
+                         and pos > first_pos)
+            if (not advancing
+                    and not is_playing_ui(nodes, package=self.package)
                     and has_player_overlay(nodes, package=self.package)
                     and resume_taps < 2
                     and time.time() - last_resume_at > 3):
@@ -2219,9 +2249,9 @@ class Driver:
                 if first_pos is None:
                     first_pos = pos
                 last_pos = pos
-                if saw_pause and pos > first_pos:
-                    return True, (f"position advanced {first_pos}s -> {pos}s, "
-                                  f"Pause control shown"), nodes
+                proof = playback_proof(first_pos, pos, saw_pause)
+                if proof:
+                    return True, proof, nodes
             if saw_pause and (pos is None or pos >= 2) \
                     and time.time() - t0 > 6 and not audio_checked:
                 audio_checked = True
@@ -3228,13 +3258,30 @@ class Driver:
                             "additions: notifications", max_swipes=0)
         self.tap_bottom_bar("Explore", evidence=False)
         t0 = time.time()
+        # The Made-for-you shelf fills in asynchronously; scrolling
+        # before it lands can swipe straight past where the card
+        # then inserts above the viewport, where downward search
+        # can never find it (run 52967103868: Daily Mix not in
+        # Explore). Wait for the card to exist in the hierarchy
+        # first, then scroll to it; if that still misses, scroll
+        # back to the top and search down once more.
+        nodes, present = self.wait_for(
+            lambda ns: best_match(ns, "Daily Mix", exact=True,
+                                  package=self.package) or None,
+            timeout=15, label="Daily Mix card present in Explore")
         nodes, node = self.find_visible_scrolling("Daily Mix",
-                                                  max_swipes=4)
+                                                  max_swipes=6)
+        if node is None:
+            self.swipe_down_many(8)
+            nodes, node = self.find_visible_scrolling("Daily Mix",
+                                                      max_swipes=6)
         if node is None:
             nodes, shot, hier = self.capture("add-daily-missing",
                                              nodes=nodes)
             self.record("additions: daily mix", "fail",
-                        "Daily Mix card not in Explore", shot, hier, t0)
+                        "Daily Mix card not in Explore "
+                        f"(present in hierarchy: {bool(present)})",
+                        shot, hier, t0)
         else:
             # Centre-left of the card, never its centre: the card
             # can sit half under the mini player, and a centre tap
