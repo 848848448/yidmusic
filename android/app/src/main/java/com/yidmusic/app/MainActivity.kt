@@ -715,6 +715,13 @@ class MainActivity : ComponentActivity() {
         // for seconds; load it in the background behind the skeleton.
         val hadSongs = Catalog.songs.isNotEmpty()
         if (hadSongs) showTab(tab) else showSkeleton()
+        // Page generation at entry: if the listener has already
+        // navigated by the time the fresh catalog lands, update the
+        // catalog silently instead of rebuilding the tab under them
+        // (a rebuild mid-tap eats taps and re-renders everything;
+        // QA runs 24/25 taps died exactly this way while the copier
+        // kept growing the catalog). Next navigation renders fresh.
+        val genAtEnter = pageGen
         sendSavedCrash()
         Thread {
             val cached = if (hadSongs) Catalog.songs else api.loadSongsCached()
@@ -730,7 +737,9 @@ class MainActivity : ComponentActivity() {
                     if (user == null) return@post
                     val changed = fresh.size != Catalog.songs.size
                     Catalog.songs = fresh; lastCatalogAt = System.currentTimeMillis()
-                    if (changed || cached.isNullOrEmpty()) showTab(tab, closePlayerFirst = false)
+                    if ((changed || cached.isNullOrEmpty()) &&
+                        (pageGen == genAtEnter || cached.isNullOrEmpty()))
+                        showTab(tab, closePlayerFirst = false)
                     checkUpdates(false)
                 }
             } catch (e: Api.AuthException) { ui.post { if (user != null) { user = null; prefs.edit().remove("userName").remove("userEmail").apply(); showSignIn() } } }

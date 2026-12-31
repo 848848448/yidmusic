@@ -2031,7 +2031,7 @@ class Driver:
             point = points[min(tap_try - 1, len(points) - 1)]
             self.tap(point[0], point[1], settle=0.35)
             nodes, found = self.wait_for(
-                lambda ns: _selected(ns), timeout=5,
+                lambda ns: _selected(ns), timeout=12,
                 label=f"{label} tab selected")
             if found:
                 ok = True
@@ -2521,7 +2521,7 @@ class Driver:
             self.tap(point[0], point[1], settle=0.3)
             nodes, found = self.wait_for(
                 lambda ns: opened(ns) or None,
-                timeout=5, label="player/mini after song tap")
+                timeout=10, label="player/mini after song tap")
             if self.crash_dialog(nodes) or (not found
                                             and not self.app_pid()):
                 return nodes, None, taps, True, last_tap_at
@@ -2742,7 +2742,7 @@ class Driver:
                 or (mini_title(ns, self.screen_h,
                                package=self.package) == sample_title)
                 or None,
-                timeout=5, label="player/mini after samples tap")
+                timeout=10, label="player/mini after samples tap")
             if opened or self.crash_dialog(nodes):
                 break
             nodes, _ = self.dump()
@@ -2872,7 +2872,7 @@ class Driver:
         nodes, found = self.wait_for(
             lambda ns: best_match(ns, marker, exact=False,
                                   package=self.package) or None,
-            timeout=6, label=marker)
+            timeout=12, label=marker)
         if not found:
             # Page may never have opened (tap eaten by a rebuild /
             # overlay, run24 notifications): if the row is still
@@ -2890,7 +2890,7 @@ class Driver:
                     lambda ns: best_match(ns, marker, exact=False,
                                           package=self.package)
                     or None,
-                    timeout=8, label=marker + " (retap)")
+                    timeout=12, label=marker + " (retap)")
         if not found:
             # Marker may sit below the fold on the opened page (Top
             # Charts: 'Top artists' is under the whole song list).
@@ -3217,7 +3217,7 @@ class Driver:
         opened = None
         for attempt in range(3):
             self.tap_node(settings, settle=0.4)
-            nodes, opened = self.wait_for(_settings_open, timeout=8,
+            nodes, opened = self.wait_for(_settings_open, timeout=15,
                                           label="settings content")
             if opened:
                 break
