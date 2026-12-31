@@ -1129,8 +1129,6 @@ class Driver:
             .replace("%", "%25").replace("\n", " ")[:900]
         if status == "fail":
             print(f"::error title=QA FAIL {name}::{esc}")
-        else:
-            print(f"::notice title=QA {status.upper()} {name}::{esc}")
         print(f"[{status.upper()}] {name} ({step.seconds:.1f}s)"
               + (f" -- {step.detail}" if step.detail else ""))
         return step
@@ -1183,6 +1181,9 @@ class Driver:
             xml_text = out.decode("utf-8", "replace")
             break
         self._stat("hierarchy dump", time.time() - t0)
+        if not hasattr(self, "_dump_secs"):
+            self._dump_secs = []
+        self._dump_secs.append(round(time.time() - t0, 2))
         nodes = parse_hierarchy(xml_text)
         self._last_nodes = nodes
         self._last_dump_at = time.time()
@@ -2397,8 +2398,7 @@ class Driver:
                             f"query {query!r} (tried: {', '.join(tried)}); "
                             f"{len(rows)} song row(s), {len(hits)} hit "
                             f"label(s)", shot, hier, t0)
-                self.hide_keyboard()
-                self.back(verify=False)
+                self._close_search()
                 return
             print(f"search {query!r}: no results, trying next query")
             if not query_plan and not derived:
@@ -2409,8 +2409,32 @@ class Driver:
         self.record("search", "fail",
                     f"no results for any query tried: {', '.join(tried)}",
                     shot, hier, t0)
-        self.hide_keyboard()
-        self.back(verify=False)
+        self._close_search()
+
+    def _close_search(self):
+        """Leave search the way a listener does and prove it: the
+        search overlay must leave the hierarchy and the keyboard
+        must be hidden, or every later tap lands on the overlay /
+        keyboard window while dumps show the page underneath
+        (runs 24-30). Back once for the keyboard, once for the
+        overlay, verifying from dumps; never blind extra Backs."""
+        for _ in range(3):
+            nodes, _ = self.dump()
+            overlay_up = any(
+                n.desc == "Search songs, albums, artists"
+                for n in in_package(nodes, self.package))
+            if not overlay_up and not self.keyboard_shown():
+                self._keyboard_hidden = True
+                return
+            print(f"closing search: overlay_up={overlay_up}")
+            self._dirty = True
+            self.shell("input", "keyevent", "4", timeout=15)
+            self._sleep(0.4)
+        nodes, _ = self.dump()
+        print("search close check: overlay still up =",
+              any(n.desc == "Search songs, albums, artists"
+                  for n in in_package(nodes, self.package)),
+              "keyboard shown =", self.keyboard_shown())
 
     def close_player_overlay(self):
         """Leave the full-screen player (pause first) so a failed song
@@ -3498,6 +3522,13 @@ class Driver:
                                              errors="replace")
         crashes = scan_logcat_for_crash(logcat, self.package)
         self.report.crashes = crashes
+        diag = [ln.strip()[-220:] for ln in logcat.splitlines()
+                if "YidMusic" in ln and ("tab " in ln or "song tap" in ln
+                or "settings open" in ln or "search open" in ln)
+                or "isn't responding" in ln or "ANR in" in ln
+                or "Skipped" in ln and "frames" in ln
+                or "Input dispatching timed out" in ln]
+        self._log_diag = diag[-14:]
         (self.out / "logcat-crash.txt").write_text(
             "\n\n".join(crashes) if crashes else
             f"No FATAL EXCEPTION / AndroidRuntime crash for "
@@ -3531,7 +3562,15 @@ class Driver:
         selected = sorted({n.label for n in in_package(nodes, self.package)
                            if n.label in BOTTOM_BAR
                            and (n.selected or n.checked)})
-        return f"state={marks} selected={selected} nodes={len(nodes)}"
+        pkgs = {}
+        for n in nodes:
+            if n.package:
+                pkgs[n.package] = pkgs.get(n.package, 0) + 1
+        dumps = getattr(self, "_dump_secs", [])
+        dump_stat = (f"dumps n={len(dumps)} last={dumps[-1]}s "
+                     f"max={max(dumps)}s" if dumps else "dumps n=0")
+        return (f"state={marks} selected={selected} nodes={len(nodes)} "
+                f"pkgs={pkgs} {dump_stat}")
 
     def write_report(self):
         # One summary annotation with every step: per-step notices
@@ -3539,8 +3578,22 @@ class Driver:
         summary = "; ".join(
             f"{s.name}={s.status}({s.seconds:.0f}s)"
             for s in self.report.steps)
-        print("::notice title=QA SUMMARY::" +
-              summary.replace("%", "%25")[:950])
+        chunks = [summary[i:i + 900]
+                  for i in range(0, len(summary), 900)] or [""]
+        for i, chunk in enumerate(chunks[:4]):
+            print(f"::notice title=QA SUMMARY {i + 1}/{len(chunks)}::" +
+                  chunk.replace("%", "%25").replace("\n", " "))
+        phases = "; ".join(
+            f"{ph['name']}={ph['seconds']:.0f}s"
+            for ph in getattr(self, "phase_times", []))
+        dumps = getattr(self, "_dump_secs", [])
+        print("::notice title=QA TIMING::" +
+              (phases + f" | dumps n={len(dumps)} "
+               f"avg={sum(dumps) / len(dumps):.1f}s max={max(dumps)}s"
+               if dumps else phases).replace("%", "%25")[:950])
+        for ln in getattr(self, "_log_diag", []):
+            print("::notice title=QA LOG::" +
+                  ln.replace("%", "%25").replace("\n", " ")[:950])
         data = asdict(self.report)
         data["hard_failures"] = [s.name for s in self.report.hard_failures]
         total = round(time.time() - getattr(self, "_run_t0", time.time()), 1)

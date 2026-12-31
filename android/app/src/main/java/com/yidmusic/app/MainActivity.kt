@@ -9,6 +9,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.*
 import android.text.InputType
+import android.util.Log
 import android.view.*
 import android.widget.*
 import androidx.activity.ComponentActivity
@@ -179,17 +180,30 @@ class MainActivity : ComponentActivity() {
         if (!url.isNullOrBlank()) loadImg(url, iv, dp(w), dp(h))
         return frame
     }
+    // In-flight cover loads by key: every page rebuild used to enqueue
+    // a fresh download+decode for every cover not yet in the memory
+    // cache, so after a few tab/chip/search visits hundreds of stale
+    // decodes queued on 4 threads and starved taps (QA runs 24-30:
+    // bottom tour fine, then every tap dead). One load per key;
+    // later views for the same cover join it, detached views drop.
+    private val imgInFlight = HashMap<String, MutableList<java.lang.ref.WeakReference<ImageView>>>()
     fun loadImg(url: String, iv: ImageView, targetW: Int = 400, targetH: Int = 400) {
         val key = "$url@$targetW"
         imgCache.get(key)?.let { iv.setImageBitmap(it); return }
         iv.tag = key
+        synchronized(imgInFlight) {
+            val waiting = imgInFlight[key]
+            if (waiting != null) { waiting.add(java.lang.ref.WeakReference(iv)); return }
+            imgInFlight[key] = mutableListOf(java.lang.ref.WeakReference(iv))
+        }
         imgExec.execute {
             try {
                 val dir = File(cacheDir, "img").apply { mkdirs() }
                 val disk = File(dir, Integer.toHexString(url.hashCode()) + ".jpg")
                 val bytes = if (disk.exists() && disk.length() > 0) disk.readBytes() else {
                     val b = api.client.newCall(Request.Builder().url(url).build()).execute().use { r ->
-                        if (!r.isSuccessful) null else r.body?.bytes() } ?: return@execute
+                        if (!r.isSuccessful) null else r.body?.bytes() } ?: run {
+                        synchronized(imgInFlight) { imgInFlight.remove(key) }; return@execute }
                     try {
                         disk.writeBytes(b)
                         val files = dir.listFiles()
@@ -207,15 +221,19 @@ class MainActivity : ComponentActivity() {
                 while (bounds.outWidth / (sample * 2) >= capW && bounds.outHeight / (sample * 2) >= capH) sample *= 2
                 while (bounds.outWidth / sample > 1440 || bounds.outHeight / sample > 1440) sample *= 2
                 val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
-                    BitmapFactory.Options().apply { inSampleSize = sample }) ?: return@execute
+                    BitmapFactory.Options().apply { inSampleSize = sample }) ?: run {
+                        synchronized(imgInFlight) { imgInFlight.remove(key) }; return@execute }
                 imgCache.put(key, bmp)
+                val targets = synchronized(imgInFlight) { imgInFlight.remove(key) } ?: emptyList()
                 ui.post {
                     // No per-cover fade: dozens of concurrent alpha
                     // animators keep the UI non-idle and starve taps
                     // and accessibility dumps on slow phones.
-                    if (iv.tag == key) iv.setImageBitmap(bmp)
+                    for (ref in targets) ref.get()?.let { if (it.tag == key) it.setImageBitmap(bmp) }
                 }
-            } catch (e: Exception) {}
+            } catch (e: Exception) {
+                synchronized(imgInFlight) { imgInFlight.remove(key) }
+            }
         }
     }
     fun circleImg(url: String?, size: Int, label: String = ""): FrameLayout =
@@ -232,6 +250,7 @@ class MainActivity : ComponentActivity() {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
         root = FrameLayout(this); root.setBackgroundColor(BG)
         root.layoutDirection = View.LAYOUT_DIRECTION_LTR
+        root.isFocusable = true; root.isFocusableInTouchMode = true
         // Keep every screen clear of the status bar, gesture/nav bar and
         // display cutout on every phone shape.
         root.setOnApplyWindowInsetsListener { v, insets ->
@@ -820,9 +839,9 @@ class MainActivity : ComponentActivity() {
             t.addView(skeletonBar(minOf(190, screenDp() - 130), 15)); t.addView(skeletonBar(minOf(120, screenDp() - 170), 12)); row.addView(t)
             l.addView(row)
         }
-        val alpha = android.animation.ObjectAnimator.ofFloat(l, "alpha", 0.45f, 1f)
-        alpha.duration = 700; alpha.repeatMode = android.animation.ValueAnimator.REVERSE
-        alpha.repeatCount = android.animation.ValueAnimator.INFINITE; alpha.start()
+        // No infinite animator: it kept running on the detached
+        // skeleton view forever after the catalog landed, keeping
+        // the UI non-idle for every later tap/dump.
         content.addView(l, FrameLayout.LayoutParams(-1, -1))
     }
     private fun emptyState(icon: Icon, title: String, sub: String, actionLabel: String? = null,
@@ -883,8 +902,22 @@ class MainActivity : ComponentActivity() {
         val prev = if (backStack.isEmpty()) null else backStack.removeAt(backStack.size - 1)
         if (prev != null) prev() else showTab(tab)
     }
+    // Closing search (or any overlay) must also put the keyboard
+    // away and drop the text field's focus: a keyboard window left
+    // up over the page eats every later tap while the hierarchy
+    // still shows the page underneath (QA runs 24-30: after search,
+    // song/Samples/Settings taps all dead, Home labels in dumps).
+    private fun hideKeyboard() {
+        try {
+            val imm = getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            imm?.hideSoftInputFromWindow(root.windowToken, 0)
+            currentFocus?.clearFocus()
+            if (::root.isInitialized) root.requestFocus()
+        } catch (e: Throwable) {}
+    }
     private fun closeOverlays() {
         val toRemove = (0 until root.childCount).map { root.getChildAt(it) }.filter { it.tag == "overlay" }
+        if (toRemove.isNotEmpty()) hideKeyboard()
         toRemove.forEach { root.removeView(it) }
     }
     private fun chipsRow(l: LinearLayout, labels: List<String>, selected: String, click: (String) -> Unit) {
@@ -1085,9 +1118,10 @@ class MainActivity : ComponentActivity() {
             // background catalog refresh rebuilding the same tab is
             // not a tab switch and must not close a player the
             // listener just opened.
-            closeOverlays()
+            closeOverlays(); hideKeyboard()
             if (closePlayerFirst && playerOverlay != null) closePlayer()
             tab = t; backStack.clear(); buildBottomBar()
+            Log.i("YidMusic", "tab $t pageGen=$pageGen")
             when (t) { "home" -> if (kidsMode) showKidsHome() else showHome(); "samples" -> showSamples(); "explore" -> showExplore(); else -> showLibrary() }
         } catch (e: Throwable) { toast("Something went wrong. Try again.") }
     }
@@ -1527,12 +1561,13 @@ class MainActivity : ComponentActivity() {
         }
     }
     private fun showSearch() {
+        Log.i("YidMusic", "search open")
         val overlay = FrameLayout(this); overlay.setBackgroundColor(BG); overlay.tag = "overlay"
         overlay.layoutDirection = View.LAYOUT_DIRECTION_LTR
         val l = LinearLayout(this); l.orientation = LinearLayout.VERTICAL
         val bar = LinearLayout(this); bar.orientation = LinearLayout.HORIZONTAL; bar.gravity = Gravity.CENTER_VERTICAL
         bar.setPadding(dp(4), dp(10), dp(12), dp(8))
-        bar.addView(iconBtn(Icon.BACK, desc = "Back") { root.removeView(overlay) })
+        bar.addView(iconBtn(Icon.BACK, desc = "Back") { hideKeyboard(); root.removeView(overlay) })
         val field = FrameLayout(this); field.background = bg(CARD, DS.R_PILL)
         val input = EditText(this); input.hint = "Search songs, albums, artists"; input.contentDescription = "Search songs, albums, artists"; input.setHintTextColor(DS.FAINT)
         input.setTextColor(Color.WHITE); input.textSize = 15f; input.background = null
@@ -1567,7 +1602,7 @@ class MainActivity : ComponentActivity() {
             t.addView(tv("Artist • ${a.songs} songs", DS.T_SUB, MUT).apply { setPadding(0, dp(3), 0, 0) })
             row.addView(t, LinearLayout.LayoutParams(0, -2, 1f))
             row.foreground = ripple(); row.contentDescription = "Artist: ${a.name}"
-            row.safeClick { root.removeView(overlay); showArtist(a) }; results.addView(row)
+            row.safeClick { hideKeyboard(); root.removeView(overlay); showArtist(a) }; results.addView(row)
         }
         if (songs.isNotEmpty()) { section(results, "Songs"); songs.take(25).forEach { results.addView(songRow(it, songs)) } }
         if (albums.isNotEmpty()) { section(results, "Albums"); shelf(results, albums.take(12).map { albumCard(it) }) }
@@ -1640,7 +1675,7 @@ class MainActivity : ComponentActivity() {
     }
     private fun cardDivider(card: LinearLayout) =
         card.addView(divider().apply { (layoutParams as LinearLayout.LayoutParams).setMargins(dp(62), 0, 0, 0) })
-    private fun showSettings(push: Boolean = true) { if (push) pushBack(); closeOverlays(); page { l ->
+    private fun showSettings(push: Boolean = true) { Log.i("YidMusic", "settings open"); if (push) pushBack(); closeOverlays(); page { l ->
         backHeader(l, "Settings")
         section(l, "Account")
         settingsCard(l) { card ->
@@ -1873,6 +1908,7 @@ class MainActivity : ComponentActivity() {
     // failure starting playback must not stop the player opening, and
     // a failure opening the player must leave the mini showing.
     private fun playAndOpen(list: List<Song>, s: Song) {
+        Log.i("YidMusic", "song tap ${s.id} tab=$tab")
         try { playSong(list, s) } catch (e: Throwable) {}
         try { openPlayer() } catch (e: Throwable) { refreshMini() }
     }
@@ -2565,7 +2601,7 @@ class MainActivity : ComponentActivity() {
     override fun onBackPressed() {
         val overlay = (0 until root.childCount).map { root.getChildAt(it) }.lastOrNull { it.tag == "overlay" }
         when {
-            overlay != null -> root.removeView(overlay)
+            overlay != null -> { hideKeyboard(); root.removeView(overlay) }
             playerOverlay != null -> closePlayer()
             backStack.isNotEmpty() -> goBack()
             tab != "home" -> showTab("home")
@@ -3076,6 +3112,7 @@ class MainActivity : ComponentActivity() {
         "late-night" to listOf("night", "\u05dc\u05d9\u05dc\u05d4", "nigun", "\u05e0\u05d9\u05d2\u05d5\u05df", "kumzitz", "\u05e7\u05d5\u05de\u05e6\u05d9\u05e5"),
         "happy" to listOf("happy", "simcha", "\u05e9\u05de\u05d7\u05d4", "freilich", "\u05e4\u05e8\u05d9\u05d9\u05dc\u05d9\u05da"),
         "focus" to listOf("focus", "instrumental", "piano", "violin", "calm"))
+    private val allMoodTags: Set<String> by lazy { moods.flatMap { it.third }.toSet() }
     private fun moodMatches(id: String, s: Song): Boolean {
         // Wedding mix = wedding tracks only. Every other mood = songs
         // only: no wedding tracks, no videos, no samples, ever.
@@ -3085,7 +3122,6 @@ class MainActivity : ComponentActivity() {
         if (aliases.any { s.hasTag(it) || s.hasCls(it) }) return true
         // Classified with a different mood: the server already said
         // what this is, tempo/title words do not override it.
-        val allMoodTags = moods.flatMap { it.third }.toSet()
         if (s.tags.any { allMoodTags.contains(it) }) return false
         // No mood tag: server tempo/bpm places it, purely by speed.
         val bpm = s.effBpm
@@ -3143,15 +3179,31 @@ class MainActivity : ComponentActivity() {
         card.safeClick { if (songs.isNotEmpty()) { playQueue(songs, 0); openPlayer() } else toast("No songs here yet.") }
         l.addView(card)
     }
+    // Mixes are computed once per catalog/day/likes state, not on
+    // every Home/Explore rebuild: dailyMix+topCharts+6 mood filters
+    // each scan/sort thousands of songs on the main thread, and a
+    // rebuild queued behind that work eats the listener's tap.
+    private var mixCacheKey: String? = null
+    private var mixCache: List<Pair<String, List<Song>>> = emptyList()
+    private fun madeForYouMixes(): List<Pair<String, List<Song>>> {
+        val key = "${Catalog.songs.size}|${java.time.LocalDate.now()}|" +
+            "${liked.size}|${followed.size}|${history.size}|${disliked.size}"
+        if (key == mixCacheKey && mixCache.isNotEmpty()) return mixCache
+        val mixes = listOf("Daily Mix" to dailyMix(), "Top Charts" to topChartSongs()) +
+            moods.map { it.second + " mix" to moodSongs(it.first) }
+        mixCacheKey = key; mixCache = mixes
+        return mixes
+    }
     private fun madeForYou(l: LinearLayout) {
         section(l, "Made for you", "Daily mix, mood mixes and top charts")
         val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL
         row.setPadding(dp(DS.PAGE), 0, dp(4), dp(4))
         val hs = HorizontalScrollView(this); hs.isHorizontalScrollBarEnabled = false
         hs.overScrollMode = View.OVER_SCROLL_NEVER
-        mixCard(row, "Daily Mix", "Made for you • Updated every day", dailyMix(), "Daily Mix")
-        mixCard(row, "Top Charts", "Most played and loved", topChartSongs(), "Top Charts")
-        moods.forEach { m -> mixCard(row, m.second, "Mood mix • Updated every day", moodSongs(m.first), "Mood mix: ${m.second}") }
+        val mixes = madeForYouMixes()
+        mixCard(row, "Daily Mix", "Made for you • Updated every day", mixes[0].second, "Daily Mix")
+        mixCard(row, "Top Charts", "Most played and loved", mixes[1].second, "Top Charts")
+        moods.forEachIndexed { i, m -> mixCard(row, m.second, "Mood mix • Updated every day", mixes[i + 2].second, "Mood mix: ${m.second}") }
         hs.addView(row); l.addView(hs)
     }
     private fun showTopCharts() { pushBack(); closeOverlays(); page { l ->

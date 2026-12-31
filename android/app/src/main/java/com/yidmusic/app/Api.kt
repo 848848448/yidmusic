@@ -63,20 +63,20 @@ data class Song(
     val isSampleClassified get() = hasCls("sample", "samples") || hasTag("sample", "samples")
     // Media type: kind=video is a fact about the file, cls can add to it
     // (a sample is a video) but a generic cls never un-videos a video.
-    val isVideo get() = kind.equals("video", true) || hasCls("video", "clip") || isSampleClassified
+    val isVideo: Boolean by lazy { kind.equals("video", true) || hasCls("video", "clip") || isSampleClassified }
     // A specific non-wedding class beats a stale w=1; a generic cls
     // ("song") or no cls at all falls back to the old w flag.
-    val wedding: Boolean get() = when {
+    val wedding: Boolean by lazy { when {
         hasCls("wedding", "weddings", "chasunah", "\u05d7\u05ea\u05d5\u05e0\u05d4") -> true
         clsTokens.any { it in setOf("single", "singles", "album", "albums", "video",
             "sample", "samples", "kids", "kid", "children") } -> false
         else -> weddingFlag
-    }
+    } }
     // Samples are their own kind, not "every video": once the server
     // classifies, only cls/tag=sample belongs in Samples. Before that,
     // fallback keeps the old behaviour (non-wedding videos are samples).
-    val isSample get() = isSampleClassified || (!classified && isVideo && !wedding)
-    val isMusicVideo get() = isVideo && !isSampleClassified
+    val isSample: Boolean by lazy { isSampleClassified || (!classified && isVideo && !wedding) }
+    val isMusicVideo: Boolean by lazy { isVideo && !isSampleClassified }
     val isKidsClassified get() = hasCls("kids", "kid", "children", "child", "kinder") ||
         hasTag("kids", "kid", "children", "child", "kinder", "sing-along")
     val isNewTagged get() = hasCls("new") || hasTag("new", "new-release", "just-added")
@@ -102,9 +102,9 @@ data class Song(
     }
     val streamUrl get() = "$BASE/api/stream/${android.net.Uri.encode(id)}"
     val coverUrl get() = ownUrl(cover).ifBlank { ownUrl(artistImg ?: "") }
-    val ts: Long get() = try {
+    val ts: Long by lazy { try {
         if (date.isNullOrBlank()) added else java.time.Instant.parse(date.replace(" ", "T").let { if (it.endsWith("Z") || it.contains("+")) it else it + "Z" }).toEpochMilli()
-    } catch (e: Exception) { added }
+    } catch (e: Exception) { added } }
 }
 data class Album(val key: String, val name: String, val artist: String, val year: String?, val real: Boolean, val list: List<Song>, val recent: Long)
 data class Wedding(val key: String, val name: String, val artist: String, val day: String, val list: List<Song>, val recent: Long = 0)
@@ -227,13 +227,18 @@ object Catalog {
             if (a == "YidMusic" || a == "Unknown artist" || a.isBlank()) continue
             m.getOrPut(a) { mutableListOf() }.add(s)
         }
-        val weds = weddings()
+        val wedCountByArtist = HashMap<String, Int>()
+        for (w in weddings()) {
+            val names = HashSet<String>()
+            for (t in w.list) names.addAll(t.artists)
+            for (n in names) wedCountByArtist[n] = (wedCountByArtist[n] ?: 0) + 1
+        }
         return m.entries.map { (name, list) ->
             val sorted = list.sortedByDescending { it.ts }
             Artist(name, sorted,
                 list.count { !it.wedding && !it.isVideo },
                 list.count { !it.wedding && it.isMusicVideo },
-                weds.count { w -> w.list.any { it.artists.contains(name) } },
+                wedCountByArtist[name] ?: 0,
                 (list.firstOrNull { it.artistImg != null && it.artistImgFor == name }?.artistImg?.let { ownUrl(it) }?.ifBlank { null })
                     ?: sorted.firstOrNull { it.coverUrl.isNotBlank() }?.coverUrl,
                 list.count { it.isSampleClassified })
