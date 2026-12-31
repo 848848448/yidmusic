@@ -342,9 +342,26 @@ class Api(ctx: Context) {
         if (!f.exists() || f.length() == 0L) null else parseSongs(f.readText())
     } catch (e: Exception) { null }
     fun loadSongs(): List<Song> {
-        val (code, txt) = req("/api/songs?slim=1"); if (code == 401) throw AuthException(); if (code != 200) throw Exception("Could not load songs ($code)")
-        try { File(cacheDir, "catalog.json").writeText(txt) } catch (e: Exception) {}
-        return parseSongs(txt)
+        // QA39: one busy-server failure left Home empty for the whole
+        // session. Retry quietly with backoff; only give up after
+        // several attempts (401 is real and never retried).
+        var last: Exception? = null
+        for (attempt in 0..4) {
+            try {
+                val (code, txt) = req("/api/songs?slim=1")
+                if (code == 401) throw AuthException()
+                if (code != 200) throw Exception("Could not load songs ($code)")
+                val songs = parseSongs(txt)
+                if (songs.isEmpty()) throw Exception("Empty catalog")
+                try { File(cacheDir, "catalog.json").writeText(txt) } catch (e: Exception) {}
+                return songs
+            } catch (e: AuthException) { throw e }
+            catch (e: Exception) {
+                last = e
+                if (attempt < 4) Thread.sleep(1000L * (attempt + 1))
+            }
+        }
+        throw last ?: Exception("Could not load songs")
     }
     private fun parseSongs(txt: String): List<Song> {
         val arr = JSONArray(txt); val out = ArrayList<Song>(arr.length())

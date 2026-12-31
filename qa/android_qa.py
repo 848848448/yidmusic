@@ -2096,7 +2096,13 @@ class Driver:
             print(f"bottom bar {label}: closing search overlay first")
             self.back(settle=0.4, verify=False)
             nodes, in_app = self.ensure_in_app(f"bottom bar {label}")
-        if in_app and keyboard_in_hierarchy(nodes):
+        _bar = best_match(nodes, label, exact=True, prefer_bottom=True,
+                          package=self.package) if in_app else None
+        if in_app and (keyboard_in_hierarchy(nodes) or (
+                _bar is not None and self.screen_h and _bar.center
+                and _bar.center[1] < self.screen_h * 0.7)):
+            # QA39: keyboard nodes are not in the app hierarchy, but
+            # the bar sitting at 63% height proves it is up.
             # Keyboard up over the bar: taps land on keys and the tab
             # never selects (Explore stuck at final state). Back hides
             # the keyboard first; the bar is tapped from a fresh dump.
@@ -2246,12 +2252,31 @@ class Driver:
         return ok
 
     def wait_catalog(self, timeout=45):
-        """Wait until labelled song rows render (catalog loaded)."""
-        nodes, found = self.wait_for(
-            lambda ns: song_candidates(ns, self.screen_w, self.screen_h,
-                                       package=self.package) or None,
-            timeout=timeout, label="catalog song rows")
-        return nodes, bool(found)
+        """Wait until labelled song rows render (catalog loaded).
+        QA39: catalog failed once, Home showed 'Could not load songs'
+        with Try again and the driver waited out the whole run on an
+        empty catalog. Tap Try again (max 3) and hide the sign-in
+        keyboard, which pushed the bottom bar up over content."""
+        deadline = time.time() + timeout
+        tries = 0
+        while True:
+            left = max(1, int(deadline - time.time()))
+            nodes, found = self.wait_for(
+                lambda ns: song_candidates(ns, self.screen_w,
+                                           self.screen_h,
+                                           package=self.package) or None,
+                timeout=min(left, 20), label="catalog song rows")
+            if found:
+                return nodes, True
+            retry = best_match(nodes, "Try again", exact=True,
+                               package=self.package)
+            if retry is None or tries >= 3 or time.time() >= deadline:
+                return nodes, False
+            tries += 1
+            print(f"catalog: tapping Try again ({tries})")
+            self.hide_keyboard()
+            self.tap_node(retry)
+            self._sleep(1.0)
 
     def audio_active(self) -> bool:
         t0 = time.time()

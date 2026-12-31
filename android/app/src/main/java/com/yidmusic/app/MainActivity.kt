@@ -770,6 +770,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun enterApp() {
+        // QA39: sign-in keyboard stayed open over Home, pushing the
+        // bottom bar up and covering content.
+        try { getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            ?.hideSoftInputFromWindow(root.windowToken, 0) } catch (e: Throwable) {}
+        currentFocus?.clearFocus()
         root.removeAllViews(); backStack.clear()
         val main = LinearLayout(this); main.orientation = LinearLayout.VERTICAL
         main.layoutDirection = View.LAYOUT_DIRECTION_LTR
