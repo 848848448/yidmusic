@@ -1898,9 +1898,21 @@ class Driver:
             return False
         self.tap_node(submit, settle=0.4)
 
+        def _inside_or_error(ns):
+            if is_inside_app(ns, package=self.package):
+                return True
+            # Error label up = submit finished and failed; waiting
+            # the full 45s only delays the retry.
+            for n in in_package(ns, self.package):
+                if any(k in n.label.lower() for k in
+                       ("sign-in failed", "no connection",
+                        "email or password is wrong")):
+                    return "error"
+            return None
         nodes, ok = self.wait_for(
-            lambda ns: is_inside_app(ns, package=self.package),
-            timeout=45, label="bottom bar after sign-in")
+            _inside_or_error, timeout=45,
+            label="bottom bar after sign-in")
+        ok = ok is True
         nodes, shot, hier = self.capture("after-signin", nodes=nodes)
         if not ok:
             err = ""
@@ -1915,7 +1927,7 @@ class Driver:
             # API-verified): a listener taps Sign in again. Retry
             # the whole form up to 3 submits before failing; a
             # wrong-password/closed error is never retried.
-            if _attempt < 3 and err and any(k in err.lower() for k in
+            if _attempt < 4 and err and any(k in err.lower() for k in
                     ("sign-in failed", "no connection", "try again")):
                 print(f"sign-in attempt {_attempt} got {err!r}; "
                       "retrying submit")
