@@ -35,8 +35,8 @@ const ICON=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect 
    fresh shell always wins; /api/ (auth, stream, ingest, covers) and any
    Range request are never intercepted or cached; cache-first only for the
    static icon/manifest; cached shell is an offline fallback only. */
-const SW=`// YidMusic service worker v46
-const CACHE="yidmusic-shell-v45";
+const SW=`// YidMusic service worker v47
+const CACHE="yidmusic-shell-v46";
 self.addEventListener("install",e=>{
   e.waitUntil((async()=>{
     try{
@@ -120,6 +120,29 @@ const CACHE_KEY="https://yidmusic-index.internal/index.json";
    which is what intermittently 1102'd under load / cold isolates. */
 const STATUS_KEY="https://yidmusic-index.internal/status-"+BUILD_AT+".json";/* versioned: a deploy that changes counting must not serve the old counts object for up to a day (2026-12-30 zing artists) */
 let STATUSMEM=null;let _statusBgAt=0;
+/* Honest health (2027-01-01 deep pass): /api/status used to claim
+   ok:true from cached counts even while saves/index reads were
+   failing in this isolate. Every save/index/auth outcome stamps
+   here; status reports degraded while the newest outcome is a
+   recent failure. Per-isolate by nature: a cold isolate with fresh
+   counts and no failure yet honestly has nothing bad to report. */
+let HEALTH={saveOkAt:0,saveFailAt:0,indexOkAt:0,indexFailAt:0,
+ authOkAt:0,authFailAt:0};
+function healthMark(kind,ok){HEALTH[kind+(ok?"OkAt":"FailAt")]=Date.now();}
+function healthReasons(env,countsAt){
+ const now=Date.now(),reasons=[];
+ const recentFail=(f,o)=>f&&f>o&&now-f<900000;
+ if(!mKey(env)||!libId(env))reasons.push("storage not configured");
+ if(recentFail(HEALTH.saveFailAt,HEALTH.saveOkAt))
+  reasons.push("saves are failing");
+ if(recentFail(HEALTH.indexFailAt,HEALTH.indexOkAt))
+  reasons.push("catalog index read/write is failing");
+ if(recentFail(HEALTH.authFailAt,HEALTH.authOkAt))
+  reasons.push("account store is failing");
+ if(countsAt&&now-countsAt>600000)reasons.push("catalog counts are stale");
+ if(MEM.data&&!MEM.pinId)
+  reasons.push("serving cached catalog, pinned index not confirmed");
+ return reasons;}
 function storeStatus(counts,pinId){
  STATUSMEM={counts,pinId:pinId||null,at:Date.now()};
  try{caches.default.put(STATUS_KEY,new Response(JSON.stringify(STATUSMEM),
@@ -250,7 +273,7 @@ const WED2RE=new RegExp("^"+SRC.wed2+"/\\\\d+-\\\\d+$");
 let AUTO={t:0,items:null,checked:null,counts:{}};
 const PREVIEW_KEY="https://yidmusic-index.internal/preview.json";
 const BLOCKNAMES=new RegExp(SRC.names,"gi");
-function noLinks(x){return String(x||"").replace(/https?:\/\/\S+/gi," ").replace(/\\b[a-z0-9-]+\\.(?:com|net|org|io|app|me|ly)(?:\\/\\S*)?/gi," ").replace(/@[A-Za-z0-9_]{3,}/g," ").replace(BLOCKNAMES," ").replace(/\s+/g," ").trim();}
+function noLinks(x){return unesc(String(x||"")).replace(/https?:\/\/\S+/gi," ").replace(/\\b[a-z0-9-]+\\.(?:com|net|org|io|app|me|ly)(?:\\/\\S*)?/gi," ").replace(/@[A-Za-z0-9_]{3,}/g," ").replace(BLOCKNAMES," ").replace(/\s+/g," ").trim();}
 function cleanText(t){let s=String(t||"").split("\\n").filter(l=>!/uploaded by|join (our|the)|subscribe|follow us|credit:/i.test(l)&&!l.toLowerCase().includes("tele"+"gram")&&!l.toLowerCase().includes("chan"+"nel")).map(noLinks).filter(Boolean).join("\\n").trim();return s.length>40?s.slice(0,20000):"";}
 const _cleanTextMemo=new WeakMap();
 const _searchNormCache=new WeakMap();/* per-song normalized search haystacks: search re-normalized 6.5k titles/artists/albums per query (CPU/1102) */
@@ -269,7 +292,16 @@ function tok(id){const _hit=_tokCache.get(id);if(_hit)return _hit;
  h2=Math.imul(h2^(h2>>>16),2246822507)^Math.imul(h1^(h1>>>13),3266489909);
  const _t="s"+(h2>>>0).toString(16).padStart(8,"0")+(h1>>>0).toString(16).padStart(8,"0");
  if(_tokCache.size>40000)_tokCache.clear();_tokCache.set(id,_t);return _t;}
-function unesc(s){return String(s||"").replace(/&amp;/g,"&").replace(/&quot;/g,'"').replace(/&#39;|&apos;/g,"'").replace(/&lt;/g,"<").replace(/&gt;/g,">");}
+function unesc(s){/* decode HTML entities stored in titles/artists/albums
+   (&amp; showed literally in the API); &amp; last so &amp;lt; stays text */
+ return String(s||"")
+  .replace(/&#x([0-9a-f]+);/gi,(m,h)=>{const n=parseInt(h,16);
+   return n>31&&n<0x110000?String.fromCodePoint(n):m;})
+  .replace(/&#(\d+);/g,(m,d)=>{const n=+d;
+   return n>31&&n<0x110000?String.fromCodePoint(n):m;})
+  .replace(/&nbsp;/gi," ").replace(/&quot;/gi,'"')
+  .replace(/&#39;|&apos;/gi,"'").replace(/&lt;/gi,"<")
+  .replace(/&gt;/gi,">").replace(/&amp;/gi,"&");}
 function stripH(s){return unesc(String(s||"").replace(/<br\\s*\\/?>/gi,"\\n").replace(/<[^>]+>/g,"")).trim();}
 function artistsOf(title,text){
   let m=String(text||"").match(/🎙\\s*#?([^\\s💿📀✍🎧]+(?:_[^\\s💿📀✍🎧]+)*)/);
@@ -349,9 +381,10 @@ async function refreshIdx(env,forcePreview,noScrape){
     const seq0=MEMSEQ;
     let base=null,basePin=null;
     try{const p=await readPinned(env,true);if(p){base=p.data;basePin=p.pinId;
+      if(basePin)healthMark("index",true);
       if(p.unchanged&&MEM.data&&MEM.pinId===basePin){MEM.t=Date.now();
         if(!STATUSMEM||STATUSMEM.pinId!==basePin)try{storeStatus(realCounts(MEM.data),basePin);}catch(e){}
-        return MEM.data;}}}catch(e){}
+        return MEM.data;}}else healthMark("index",false);}catch(e){healthMark("index",false);}
     if(base&&MEM.pinId!==basePin){putIndexCache(base);}
     /* never replace a fresh pinned read with the older Cache-API copy
        (that served stale accounts/library after a save in this colo) */
@@ -617,6 +650,15 @@ function rebaseDiff(diff,fresh){
              .filter(p=>{const t=_tb[p.id];
               return !t||Date.now()-(t.at||0)<60000||
                (p.updated||0)>(t.pUpdated||0);})};}
+          {const _tbp={...(fu.playlistTombstonesByProfile||{})};
+           for(const[pid3,tb3]of Object.entries(
+             ou.playlistTombstonesByProfile||{})){
+            const cur3={...(_tbp[pid3]||{})};
+            for(const[k,v]of Object.entries(tb3||{}))
+             if(!cur3[k]||(v.at||0)>(cur3[k].at||0))cur3[k]=v;
+            _tbp[pid3]=cur3;}
+           if(Object.keys(_tbp).length)
+            merged.playlistTombstonesByProfile=_tbp;}
           if(bu&&!eq(ou.notif,bu.notif)&&eq(fu.notif,bu.notif))
            merged.notif=cloneIdx(ou.notif);
           else if(fu.notif||ou.notif){
@@ -841,7 +883,7 @@ async function maybeBackup(env,data,ctx,force){
   })().catch(()=>{LASTBACKUP=0;});
   if(ctx)ctx.waitUntil(job);else await job;}
 async function transactIndex(env,apply,opts){
-  return withWriteLock(async()=>{
+  return withWriteLock(async()=>{try{
     const authOnly=!!(opts&&opts.authOnly);
     /* authOnly (every user save): shared pinned array, shallow slice,
        only the __auth__ entry is replaced by saveAuth -- no whole-
@@ -860,7 +902,7 @@ async function transactIndex(env,apply,opts){
       if(!newAuthEntry)throw new Error("refusing save: accounts entry would be lost");
       if(JSON.stringify(newAuthEntry)===baseAuthStr)
         return{...applied,total:base.length,noop:true};
-      assertAuthNoShrink(baseAuthEntry&&baseAuthEntry.auth,newAuthEntry.auth);
+      if(!(opts&&opts.allowShrink))assertAuthNoShrink(baseAuthEntry&&baseAuthEntry.auth,newAuthEntry.auth);
       diff={upserts:[newAuthEntry],deletes:[],
         baseById:new Map([["__auth__",baseAuthEntry||{id:"__auth__",auth:{users:[],settings:{}}}]])};
     }else{
@@ -880,7 +922,7 @@ async function transactIndex(env,apply,opts){
         const now=await readPinnedRetry(env,true);/* check read: no clone */
         if(now.pinId!==basePin){
           const reb=rebaseDiff(diff,now.data);
-          if(authOnly)assertAuthNoShrink(
+          if(authOnly&&!(opts&&opts.allowShrink))assertAuthNoShrink(
             (now.data.find(x=>x.id==="__auth__")||{}).auth,
             (reb.data.find(x=>x.id==="__auth__")||{}).auth);
           else assertNoShrink(now.data,reb.data,opts&&opts.maxDrop);
@@ -892,6 +934,7 @@ async function transactIndex(env,apply,opts){
           await sleepMs(150+Math.random()*350);continue;}
         const pinRes=await mapi(env,`pinChatMessage?chat_id=${encodeURIComponent(libId(env))}&message_id=${mid}&disable_notification=true`);
         if(!pinRes.ok)throw new Error("index pin failed");
+        healthMark("index",true);
         if(basePin&&basePin!==mid)
           await mapi(env,`unpinChatMessage?chat_id=${encodeURIComponent(libId(env))}&message_id=${basePin}`).catch(()=>{});
         if(authOnly)adoptPinnedAuth(mid,data,
@@ -903,7 +946,7 @@ async function transactIndex(env,apply,opts){
         if(!after||after.pinId===mid)
           return{...applied,total:data.length};
         const reb=rebaseDiff(diff,after.data);
-        if(authOnly)assertAuthNoShrink(
+        if(authOnly&&!(opts&&opts.allowShrink))assertAuthNoShrink(
           (after.data.find(x=>x.id==="__auth__")||{}).auth,
           (reb.data.find(x=>x.id==="__auth__")||{}).auth);
         else assertNoShrink(after.data,reb.data,opts&&opts.maxDrop);
@@ -919,7 +962,8 @@ async function transactIndex(env,apply,opts){
         if(e&&e.retryAfter)
           await sleepMs(Math.min(e.retryAfter*1000,15000)+Math.random()*500);
         else await sleepMs(600*(attempt+1)+Math.random()*500);}}
-    throw lastErr||new Error("index write contention, please retry");});}
+    throw lastErr||new Error("index write contention, please retry");
+   }catch(e){healthMark("index",false);throw e;}});}
 
 /* ---------- accounts: sign in / sign up / Google / admin ----------
    NO KV, NO D1: users + admin settings live in a special __auth__ entry
@@ -1001,6 +1045,9 @@ function authStub(env){
  return env.AUTH_DO.get(env.AUTH_DO.idFromName("auth"));}
 async function authFresh(env,force){
  const stub=authStub(env);if(!stub)return null;
+ try{return await authFreshInner(env,force,stub);}
+ catch(e){healthMark("auth",false);throw e;}}
+async function authFreshInner(env,force,stub){
  if(!force&&DOAUTH.auth&&Date.now()-DOAUTH.t<3000)return DOAUTH;
  let r=await stub.fetch("https://auth/get");
  let d=await r.json();
@@ -1012,6 +1059,7 @@ async function authFresh(env,force){
    headers:{"content-type":"application/json"},body:JSON.stringify({auth:seed})});
   d=await r.json();}
  DOAUTH={t:Date.now(),rev:d.rev,auth:d.auth};
+ healthMark("auth",true);
  return DOAUTH;}
 async function saveAuth(env,mutate,opts){
  const stub=authStub(env);
@@ -1025,7 +1073,10 @@ async function saveAuth(env,mutate,opts){
    auth.users=(auth.users||[]).filter(x=>String(x.email||"").toLowerCase()!=="test@yidmusic.test");
    for(const x of auth.users)x.role=roleOf(x);
    cur[i]={id:AUTH_ID,auth};
-   return{data:cur};},{authOnly:true,ctx:opts&&opts.ctx});
+   return{data:cur};},{authOnly:true,ctx:opts&&opts.ctx,
+    allowShrink:!!(opts&&opts.allowShrink)})
+   .then(v=>{healthMark("save",true);return v;},
+         e=>{healthMark("save",false);throw e;});
   return out;}
  let lastErr=null;
  for(let attempt=0;attempt<8;attempt++){
@@ -1034,16 +1085,17 @@ async function saveAuth(env,mutate,opts){
   const out=await mutate(auth);
   auth.users=(auth.users||[]).filter(x=>String(x.email||"").toLowerCase()!=="test@yidmusic.test");
   for(const x of auth.users)x.role=roleOf(x);
-  assertAuthNoShrink(cur.auth,auth);
+  if(!(opts&&opts.allowShrink))assertAuthNoShrink(cur.auth,auth);
   const r=await stub.fetch("https://auth/put",{method:"POST",
    headers:{"content-type":"application/json"},
    body:JSON.stringify({rev:cur.rev,auth})});
   if(r.status===409){lastErr=new Error("auth write conflict");continue;}
-  if(!r.ok)throw new Error("auth save failed");
+  if(!r.ok){healthMark("save",false);throw new Error("auth save failed");}
   const d=await r.json();
   DOAUTH={t:Date.now(),rev:d.rev,auth};
-  AUTHSESS.clear();
+  AUTHSESS.clear();healthMark("save",true);
   return out;}
+ healthMark("save",false);
  throw lastErr||new Error("auth save contention");}
 /* 60s in-memory session cache: every media range request re-ran HMAC +
    index + user scan. Positive results only; a disable/maintenance flip
@@ -1059,6 +1111,7 @@ async function currentUser(env,req,ctx){
    new TextEncoder().encode(payload));if(!ok)return null;
   const d=JSON.parse(new TextDecoder().decode(ub64u(payload)));
   if(!d.uid||d.exp<Date.now())return null;
+  try{await authFresh(env,false);}catch(e){}
   let auth=authOf(await idx(env,false,ctx));
   let user=auth.users.find(x=>x.id===d.uid);
   if(!user&&d.email&&d.iat&&Date.now()-d.iat<600000){
@@ -1114,6 +1167,13 @@ async function streamAuthFast(env,req){
  }catch(e){return null;}}
 const pubUser=u=>u?{id:u.id,name:u.name,email:u.email,role:roleOf(u),
  photo:u.photo||null,google:!!u.googleId}:null;
+/* Share links must never carry the private dispatch host: a link
+   made while the owner is on that host would hand its address to
+   every recipient. Any workers.dev host other than the public one
+   maps to the public origin; a real custom domain passes through. */
+const PUBLIC_ORIGIN="https://yidmusic."+"yeshiva"+"315.workers.dev";
+const publicOrigin=u=>(u.hostname.endsWith(".workers.dev")&&
+ u.origin!==PUBLIC_ORIGIN)?PUBLIC_ORIGIN:u.origin;
 /* who is online now: app heartbeats every 30s; presence kept in worker
    memory + Cache API (per colo, no KV/D1), online = seen in last 2 min */
 let ONLINE=new Map();
@@ -1292,7 +1352,7 @@ function knownPrefix(v){
  if(PRODUCER_RE.test(v)&&toks.length>=5)return toks.slice(0,2).join(" ");
  return null;}
 function splitCredits(v){
- let s=String(v||"").replace(/_/g," ").replace(/🎬/g," ")
+ let s=unesc(String(v||"")).replace(/_/g," ").replace(/🎬/g," ")
   .replace(/[\[(]\s*(?:feat\.?|ft\.?|featuring|בהשתתפות)\s+([^\])]+)[\])]/gi," feat. $1 ")
   .replace(/[\[(]\s*(?:feat\.?|ft\.?|featuring|בהשתתפות)\s+/gi," feat. ")
   .replace(/[\[(][^\])]*[\])]/g," ").replace(/[\[\]()]/g," ");
@@ -1886,10 +1946,14 @@ function planOf(auth,user){
   features:featuresOf(auth),
   premium:{available:!!((auth&&auth.settings)||{}).premiumEnabled,
    note:"Coming later. Nothing to pay now, and nothing changes in your app today."}};}
+const _artistSetCache=new WeakMap();
 function artistSetOf(raw,groups){
- const s=new Set();
+ let s=_artistSetCache.get(raw);
+ if(s)return s;
+ s=new Set();
  for(const x of raw||[]){if(!playableItem(x))continue;
   const a=caOfSong(groups,x).artist;if(a&&a!=="YidMusic")s.add(a);}
+ _artistSetCache.set(raw,s);
  return s;}
 function canonicalArtist(name,artistSet){
  const raw=String(name||"").trim().slice(0,80);if(!raw)return null;
@@ -2074,14 +2138,24 @@ function slimSongOut(x,groups,raw){
   album_key:alb?alb.key:null,album_name:alb?alb.name:null,
   is_wedding:!!wed,wedding_key:wed?wed.key:null,wedding_name:wed?wed.name:null,
   kids:!!(x.kids===1||x.kids===true),cover:"/api/cover/"+tok(x.id)+"?v=12"};}
+const _catItemsCache=new WeakMap();
 function catalogItems(raw,auth,me){
  const groups=catalogGroups(raw),kids=kidsOn(me);
+ /* Memoized per index array (1102): radio/mixes/search/charts/
+    notifications/presence rebuilt this 6.5k list per request.
+    Callers must treat items as read-only (they filter/map copies). */
+ const key=kids?"kids|"+(((auth&&auth.settings)||{}).kidsArtists||[]).join("|"):"all";
+ let byKey=_catItemsCache.get(raw);
+ if(byKey&&byKey.has(key))return{groups,items:byKey.get(key)};
  const items=[],_seenI=new Set();
  for(const x of raw||[]){
   if(!playableItem(x)||_seenI.has(x.id))continue;_seenI.add(x.id);
   const ca=caOfSong(groups,x);
   if(kids&&!isKidsItem(x,ca,auth))continue;
   items.push({x,ca,id:tok(x.id)});}
+ if(!byKey){byKey=new Map();_catItemsCache.set(raw,byKey);}
+ if(byKey.size>4)byKey.clear();
+ byKey.set(key,items);
  return{groups,items};}
 /* What a Kids session may see of the account data: kids songs only,
    no settings, no PIN hash (a 4-digit hash is brute-forceable), no
@@ -2096,10 +2170,16 @@ function kidsDataView(data,raw,auth,me){
  out.playlists=(Array.isArray(data.playlists)?data.playlists:[])
   .map(pl=>({...pl,ids:filt(pl.ids)}));
  delete out.settings;delete out.comments;delete out.stats;
+ const _kidArtists=new Set(items.map(it=>it.ca.artist));
+ out.followed=(Array.isArray(data.followed)?data.followed:[])
+  .filter(a=>_kidArtists.has(a));
  if(data.extra){const ex={...data.extra};
   delete ex.kidsPinHash;delete ex.parentPinHash;
   delete ex.profiles;delete ex.profileData;delete ex.weddingPlans;
-  delete ex.sharedWithMe;out.extra=ex;}
+  delete ex.sharedWithMe;delete ex.savedAlbums;delete ex.savedWeddings;
+  delete ex.stats;delete ex.notifRead;delete ex.notifSeenAt;
+  delete ex.artistAlerts;delete ex.commentLikes;delete ex.smartQueue;
+  out.extra=ex;}
  return out;}
 function spaceArtists(scored,limit,seedArtist){
  const out=[],counts=new Map();let lastArtist=null,run=0;
@@ -2228,6 +2308,25 @@ function notificationsFor(raw,auth,me,limit){
  for(const it of out)it.read=readSet.has(it.key)||it.at<=notif.seenAt;
  return{items:out.slice(0,limit||50),total:out.length,unread:out.filter(x=>!x.read).length,
   prefs,seenAt:notif.seenAt};}
+const _notifCache=new WeakMap();
+const _importTitleCache=new WeakMap();
+function notificationsCached(raw,auth,me,limit){
+ /* Presence heartbeats (every ~30s per listener) recomputed the
+    whole bell; memoize 60s per index+user+profile+read-state. */
+ const pid=pidOf(me),n=notifOf(me.user,pid);
+ const key=[me.user.id,pid,kidsOn(me)?"k":"",n.seenAt,
+  (n.readKeys||[]).length,(n.readKeys||[]).slice(-3).join(","),
+  JSON.stringify(n.prefs),
+  (dataOf(me.user,pid).followed||[]).join("|")].join("~");
+ let byKey=_notifCache.get(raw);
+ const hit=byKey&&byKey.get(key);
+ if(hit&&Date.now()-hit.at<60000)
+  return{...hit.val,items:hit.val.items.slice(0,limit||50)};
+ const val=notificationsFor(raw,auth,me,500);
+ if(!byKey){byKey=new Map();_notifCache.set(raw,byKey);}
+ if(byKey.size>200)byKey.clear();
+ byKey.set(key,{at:Date.now(),val});
+ return{...val,items:val.items.slice(0,limit||50)};}
 async function shareTokenHash(env,token){
  const sig=await crypto.subtle.sign("HMAC",await hmacKey(env),
   new TextEncoder().encode("share|"+token));
@@ -2284,7 +2383,7 @@ for(const grp of _SYN_PAIRS.split("|")){const ws=grp.split(" ").map(normSearch).
  for(const w of ws){if(!_synMap.has(w))_synMap.set(w,new Set());for(const v of ws)_synMap.get(w).add(v)}}
 const _STOPW=new Set(["the","ft","feat","featuring","official","audio","mp3","hd","a","an","and"]);
 function qVarsOf(qTokens){return qTokens.map(t=>[t,...[...(_synMap.get(t)||[])].filter(v=>v!==t)].slice(0,6))}
-let _aliasByCanon=null;
+let _aliasByCanon=null;let _canonNorm=null;
 function aliasByCanon(){if(_aliasByCanon)return _aliasByCanon;_aliasByCanon=new Map();
  for(const[k,v]of Object.entries(CANON)){if(!_aliasByCanon.has(v))_aliasByCanon.set(v,[]);
   _aliasByCanon.get(v).push(k)}return _aliasByCanon}
@@ -2351,8 +2450,19 @@ async function sendExternalAlert(env,title,detail){
  return{email:!!(env.RESEND_API_KEY&&env.ALERT_EMAIL),webhook:!!env.ALERT_WEBHOOK_URL};}
 
 async function _handleFetch(req,env,ctx){
- try{await authFresh(env,false);}catch(e){}
  const u=new URL(req.url);
+ /* Account-store refresh only where account data is read: stream/
+    warm/cover/status/static must not pay a DO round-trip (1102 /
+    slow-start). currentUser refreshes lazily on a session-cache
+    miss, which covers every signed-in route below. */
+ const _skipAuthFresh=u.pathname==="/api/status"||u.pathname==="/icon.svg"||
+  u.pathname==="/sw.js"||u.pathname==="/manifest.json"||
+  u.pathname==="/privacy"||u.pathname==="/terms"||
+  u.pathname.startsWith("/api/stream/")||u.pathname.startsWith("/api/warm/")||
+  u.pathname.startsWith("/api/cover/")||u.pathname.startsWith("/api/artist-img/")||
+  u.pathname==="/api/ingest"||u.pathname==="/api/index-meta"||
+  u.pathname.startsWith("/api/debug/");
+ if(!_skipAuthFresh)try{await authFresh(env,false);}catch(e){}
  const safeDec=s=>{try{return decodeURIComponent(s);}catch(e){return String(s||"");}};/* malformed %-encoding must 404, not throw CF HTML */
 
  /* sign-in gate: without sign-in nobody enters at all */
@@ -2392,10 +2502,17 @@ async function _handleFetch(req,env,ctx){
   const rl=(name,limit)=>authRateHit(name+"|"+uid+"|"+clientIp(req),limit,3600000);
   const bodyOf=async()=>req.method==="POST"?(await req.json().catch(()=>({}))):{};
   const saveErr=()=>json({error:"Please try again in a moment."},503);
+  /* Restricted-feature enforcement: canUse existed but nothing
+     called it, so turning premium on would have restricted
+     nothing server-side. Free/premium-off = no change today. */
+  const premiumErr=(auth,feature)=>canUse(auth,me.user,feature)?null
+   :json({error:"This is a premium feature",premium:true,feature},403);
   try{
   /* ---- shared playlists ---- */
   if(u.pathname==="/api/playlists/share"&&req.method==="POST"){
    if(kidsOn(me))return json({error:"Sharing is off in Kids mode"},403);
+   {const _pe=premiumErr(authOf(await idx(env,false,ctx)),"sharedPlaylists");
+    if(_pe)return _pe;}
    if(rl("share-create",20))return json({error:"Too many shares. Please wait a little."},429);
    const body=await bodyOf();
    const raw=await idx(env,false,ctx),byTok=tokMapOf(raw);
@@ -2413,7 +2530,8 @@ async function _handleFetch(req,env,ctx){
    try{await saveAuth(env,auth=>{
     auth.playlists=Array.isArray(auth.playlists)?auth.playlists:[];
     const mine=auth.playlists.filter(p=>p.owner===uid);
-    let entry=playlistId?mine.find(p=>p.playlistId===playlistId):null;
+    let entry=playlistId?mine.find(p=>p.playlistId===playlistId&&
+     (!p.pid||p.pid===pid)):null;/* same playlist id in two profiles = two shares */
     if(body.private||body.visibility==="private"||body.shared===false){
      /* Private toggle actually revokes: the old link stops working */
      const before=auth.playlists.length;
@@ -2432,15 +2550,18 @@ async function _handleFetch(req,env,ctx){
      entry={id:"sp"+Date.now().toString(36)+Math.random().toString(36).slice(2,8),
       owner:uid,playlistId,created:Date.now(),saves:0};
      auth.playlists.push(entry);}
-    entry.name=name;entry.ids=ids;entry.tokenHash=tokenHash;
+    entry.name=name;entry.ids=ids;entry.tokenHash=tokenHash;entry.pid=pid;
     entry.ownerName=body.showName?(me.user.name||null):null;
     entry.updated=Date.now();entry.rev=(entry.rev||0)+1;
     if(parts){entry.kind="wedding";entry.parts=parts;}
-    out={shareId:entry.id,url:u.origin+"/?pl="+token,count:ids.length,dropped};});}
+    out={shareId:entry.id,url:publicOrigin(u)+"/?pl="+token,count:ids.length,dropped};});}
    catch(e){return saveErr();}
    if(err)return json({error:err},400);
    return json({ok:true,...out});}
   if(u.pathname==="/api/playlists/share/update"&&req.method==="POST"){
+   if(kidsOn(me))return json({error:"Sharing is off in Kids mode"},403);
+   {const _pe=premiumErr(authOf(await idx(env,false,ctx)),"sharedPlaylists");
+    if(_pe)return _pe;}
    if(rl("share-update",60))return json({error:"Too many updates. Please wait a little."},429);
    const body=await bodyOf();
    const raw=await idx(env,false,ctx),byTok=tokMapOf(raw);
@@ -2451,6 +2572,8 @@ async function _handleFetch(req,env,ctx){
     const entry=(auth.playlists||[]).find(p=>p.id===body.shareId);
     if(!entry){err="Shared playlist not found";code=404;return;}
     if(entry.owner!==uid){err="Only the owner can change this share";code=403;return;}
+    if(entry.pid&&entry.pid!==pid){err="Switch to that profile first";code=403;return;}
+    entry.pid=pid;
     if(body.private||body.visibility==="private"||body.shared===false){
      auth.playlists=auth.playlists.filter(p=>p.id!==entry.id);
      out={shareId:entry.id,private:true,revoked:true};return;}
@@ -2478,8 +2601,10 @@ async function _handleFetch(req,env,ctx){
    if(err)return json({error:err},code);
    return json({ok:true,revoked,private:true});}
   if(u.pathname==="/api/playlists/mine"&&req.method==="GET"){
+   if(kidsOn(me))return json({error:"Sharing is off in Kids mode"},403);
    const auth=authOf(await idxFresh(env,ctx,4000)||await idx(env,false,ctx));
-   const items=(auth.playlists||[]).filter(p=>p.owner===uid)
+   const items=(auth.playlists||[]).filter(p=>p.owner===uid&&
+     (!p.pid||p.pid===pid))
     .sort((a,b)=>(b.updated||0)-(a.updated||0))
     .map(p=>({shareId:p.id,playlistId:p.playlistId||null,name:p.name,
      count:(p.ids||[]).length,updated:p.updated||null,rev:p.rev||1,
@@ -2487,6 +2612,7 @@ async function _handleFetch(req,env,ctx){
    return json({items});}
   if((u.pathname==="/api/playlists/shared"&&req.method==="GET")||
      (u.pathname==="/api/playlists/shared/save"&&req.method==="POST")){
+   if(kidsOn(me))return json({error:"Sharing is off in Kids mode"},403);
    const body=await bodyOf();
    const token=String(u.searchParams.get("token")||body.token||"").slice(0,120);
    if(rl("shared-resolve",60))return json({error:"Too many tries. Please wait a little."},429);
@@ -2505,6 +2631,7 @@ async function _handleFetch(req,env,ctx){
      count:songs.length,updated:entry.updated||null,rev:entry.rev||1,
      ids:songs.map(s=>tok(s.id)),
      songs:songs.map(s=>slimSongOut(s,groups,raw))});
+   {const _pe=premiumErr(auth,"sharedPlaylists");if(_pe)return _pe;}
    if(rl("shared-save",30))return json({error:"Too many saves. Please wait a little."},429);
    let saved=null;
    try{await saveAuth(env,a2=>{
@@ -2521,52 +2648,75 @@ async function _handleFetch(req,env,ctx){
    catch(e){return saveErr();}
    return json({ok:true,playlist:saved});}
   if(u.pathname==="/api/playlists/import"&&req.method==="POST"){
+   if(kidsOn(me))return json({error:"Import is for parents",needPin:true},403);
    if(rl("pl-import",30))return json({error:"Too many imports. Please wait a little."},429);
    const body=await bodyOf();
-   const text=String(body.text||"").slice(0,50000);
-   if(!text.trim())return json({error:"Paste the playlist first"},400);
+   if(typeof body.text!=="string"||!body.text.trim())
+    return json({error:"Paste the playlist first"},400);
+   if(body.text.length>50000)
+    return json({error:"That playlist is too long to import"},413);
+   const text=body.text;
    const raw=await idx(env,false,ctx),auth=authOf(raw),groups=catalogGroups(raw);
-   const byTok=tokMapOf(raw),kids=kidsOn(me);
-   const norm=s=>normA(noLinks(String(s||"")));
-   const titleIndex=new Map();
-   for(const x of raw){if(!playableItem(x))continue;
-    const ca=caOfSong(groups,x);
-    if(kids&&!isKidsItem(x,ca,auth))continue;
-    const keys=[norm(ca.title),norm(ca.title+" "+ca.artist),norm(ca.artist+" "+ca.title)];
-    for(const k of keys)if(k&&!titleIndex.has(k))titleIndex.set(k,x);}
-   const ids=[],matched=[],unmatched=[];
-   const lines=text.split(/\\r?\\n/).map(l=>l.trim()).filter(Boolean).slice(0,500);
+   const byTok=tokMapOf(raw);
+   const norm=s2=>normA(noLinks(String(s2||"")));
+   /* Title index cached per catalog array: rebuilding it (6.5k
+      titles x3 keys) per import was a CPU/1102 hot path. */
+   let _ti=_importTitleCache.get(raw);
+   if(!_ti){_ti=new Map();
+    for(const x of raw){if(!playableItem(x))continue;
+     const ca=caOfSong(groups,x);
+     const keys=[norm(ca.title),norm(ca.title+" "+ca.artist),
+      norm(ca.artist+" "+ca.title)];
+     for(const k of keys)if(k&&!_ti.has(k))_ti.set(k,x);}
+    _importTitleCache.set(raw,_ti);}
+   const titleIndex=_ti;
+   const ids=[],idSet=new Set(),matched=[],unmatched=[];
+   const pushSong=(song,line,via)=>{
+    const id=tok(song.id);
+    if(idSet.has(id)||ids.length>=500)return false;
+    idSet.add(id);ids.push(id);
+    const ca=caOfSong(groups,song);
+    matched.push({line:noLinks(line).slice(0,120),id,
+     title:ca.title,artist:ca.artist,via});
+    return true;};
+   const allLines=text.split(/\\r?\\n/).map(l=>l.trim()).filter(Boolean);
+   const lines=allLines.slice(0,500);
    for(const line of lines){
+    if(ids.length>=500)break;
+    if(line.length>300){unmatched.push({line:noLinks(line).slice(0,120),
+      reason:"line too long"});continue;}
     let song=null,via=null;
     const tokM=line.match(/\\bs[0-9a-f]{16}\\b/);
     const plM=line.match(/[?&]pl=([A-Za-z0-9_-]{10,120})/);
     if(plM){
      const h=await shareTokenHash(env,plM[1]);
-     const entry=(auth.playlists||[]).find(p=>p.tokenHash===h);
-     if(entry){for(const id of entry.ids||[]){
-       const s=byTok.get(id);
-       if(s&&playableItem(s)&&(!kids||isKidsItem(s,caOfSong(groups,s),auth))
-          &&!ids.includes(id)){ids.push(id);
-        const ca=caOfSong(groups,s);
-        matched.push({line:line.slice(0,120),id,title:ca.title,artist:ca.artist,via:"shared-link"});}}
+     const entry=(auth.playlists||[]).find(p2=>p2.tokenHash===h);
+     if(entry){for(const id of (entry.ids||[]).slice(0,500)){
+       if(ids.length>=500)break;
+       const sg=byTok.get(id);
+       if(sg&&playableItem(sg))pushSong(sg,line,"shared-link");}
       continue;}}
     if(tokM){song=byTok.get(tokM[0]);via="id";}
     if(!song||!playableItem(song)){
-     const cleaned=line.replace(/https?:\\/\\/\\S+/gi," ").replace(/^\\d+[.)]\\s*/,"").trim();
+     const cleaned=line.replace(/https?:\\/\\/\\S+/gi," ")
+      .replace(/^\\d+[.)]\\s*/,"").trim();
      const parts=cleaned.split(/\\s+[-–—]\\s+/);
      const tries=[norm(cleaned)];
      if(parts.length>=2){tries.push(norm(parts[0]+" "+parts.slice(1).join(" ")));
-      tries.push(norm(parts.slice(1).join(" ")+" "+parts[0]));tries.push(norm(parts[0]));}
-     for(const t of tries){if(t&&titleIndex.has(t)){song=titleIndex.get(t);via="title";break;}}}
-    if(song&&playableItem(song)&&(!kids||isKidsItem(song,caOfSong(groups,song),auth))){
-     const id=tok(song.id),ca=caOfSong(groups,song);
-     if(!ids.includes(id))ids.push(id);
-     matched.push({line:line.slice(0,120),id,title:ca.title,artist:ca.artist,via});}
-    else unmatched.push({line:line.slice(0,120),
-     reason:/https?:\\/\\//i.test(line)?"link not recognized":"song not found"});}
+      tries.push(norm(parts.slice(1).join(" ")+" "+parts[0]));
+      tries.push(norm(parts[0]));}
+     for(const t of tries)if(t&&titleIndex.has(t)){
+      song=titleIndex.get(t);via="title";break;}}
+    if(song&&playableItem(song)){
+     if(!pushSong(song,line,via)&&matched.length<500)
+      unmatched.push({line:noLinks(line).slice(0,120),
+       reason:"already in the list"});}
+    else if(unmatched.length<500)
+     unmatched.push({line:noLinks(line).slice(0,120),
+      reason:/https?:\\/\\//i.test(line)?"link not recognized":"song not found"});}
    const name=noLinks(String(body.name||"Imported playlist")).slice(0,80)||"Imported playlist";
    let saved=null;
-   if(body.save&&ids.length){
+   if(body.save===true&&ids.length){
     try{await saveAuth(env,a2=>{
      const x=a2.users.find(y=>y.id===uid);if(!x)return;
      const data=JSON.parse(JSON.stringify(dataOf(x,pid)));
@@ -2576,17 +2726,20 @@ async function _handleFetch(req,env,ctx){
      data.playlists.unshift(saved);data.playlists=data.playlists.slice(0,100);
      setDataOf(x,pid,data);bumpDataRev(x,pid);});}
     catch(e){return saveErr();}}
-   return json({ok:true,name,ids:ids.slice(0,500),count:Math.min(ids.length,500),
-    matched:matched.slice(0,500),unmatched:unmatched.slice(0,500),saved});}
+   return json({ok:true,name,ids,count:ids.length,
+    matched,unmatched,saved,
+    truncated:allLines.length>lines.length||ids.length>=500});}
   /* ---- notifications ---- */
   if(u.pathname==="/api/notifications"&&req.method==="GET"){
+   if(kidsOn(me))return json({error:"Notifications are for parents",needPin:true},403);
    const raw=await idx(env,false,ctx),auth=authOf(raw);
    const limit=clampInt(u.searchParams.get("limit"),1,500,50);
-   const out=notificationsFor(raw,auth,me,limit);
+   const out=notificationsCached(raw,auth,me,limit);
    if(u.searchParams.get("count")==="1")
     return json({unread:out.unread,prefs:out.prefs});
    return json(out);}
   if(u.pathname==="/api/notifications/read"&&req.method==="POST"){
+   if(kidsOn(me))return json({error:"Notifications are for parents",needPin:true},403);
    if(rl("notif-read",30))return json({error:"Too many tries. Please wait a little."},429);
    const body=await bodyOf();
    try{await saveAuth(env,auth=>{
@@ -2629,6 +2782,7 @@ async function _handleFetch(req,env,ctx){
    return json(val);}
   /* ---- radio / mixes / charts / search ---- */
   if(u.pathname==="/api/radio"&&req.method==="GET"){
+   {const _pe=premiumErr(authOf(await idx(env,false,ctx)),"radio");if(_pe)return _pe;}
    if(rl("radio",120))return json({error:"Too many tries. Please wait a little."},429);
    const raw=await idx(env,false,ctx),auth=authOf(raw);
    const seedId=String(u.searchParams.get("seed")||"");
@@ -2672,6 +2826,7 @@ async function _handleFetch(req,env,ctx){
     items:picked.map(it=>it.id),
     songs:picked.map(it=>slimSongOut(it.x,groups,raw))});}
   if(u.pathname==="/api/mixes"&&req.method==="GET"){
+   {const _pe=premiumErr(authOf(await idx(env,false,ctx)),"mixes");if(_pe)return _pe;}
    if(rl("mixes",120))return json({error:"Too many tries. Please wait a little."},429);
    const raw=await idx(env,false,ctx),auth=authOf(raw),groups=catalogGroups(raw);
    const defs=[{id:"daily",name:"Daily Mix"},...MOOD_MIXES.map(m=>({id:m.id,name:m.name}))];
@@ -2682,6 +2837,7 @@ async function _handleFetch(req,env,ctx){
      updated:new Date().toISOString().slice(0,10)};});
    return json({items:out,note:"Every mix contains only its own kind. Slow is only slow, lively is only lively."});}
   if(u.pathname.startsWith("/api/mixes/")&&req.method==="GET"){
+   {const _pe=premiumErr(authOf(await idx(env,false,ctx)),"mixes");if(_pe)return _pe;}
    if(rl("mixes",120))return json({error:"Too many tries. Please wait a little."},429);
    const mixId=safeDec(u.pathname.slice(11));
    const limit=clampInt(u.searchParams.get("limit"),1,500,50);
@@ -2693,6 +2849,7 @@ async function _handleFetch(req,env,ctx){
     items:picked.map(it=>it.id),
     songs:picked.map(it=>slimSongOut(it.x,groups,raw))});}
   if(u.pathname==="/api/charts"&&req.method==="GET"){
+   {const _pe=premiumErr(authOf(await idx(env,false,ctx)),"charts");if(_pe)return _pe;}
    if(rl("charts",120))return json({error:"Too many tries. Please wait a little."},429);
    const period=["day","week","month","all"].includes(u.searchParams.get("period"))
     ?u.searchParams.get("period"):"week";
@@ -2733,8 +2890,10 @@ async function _handleFetch(req,env,ctx){
    const _real=qTokens.filter(t=>!_STOPW.has(t));if(_real.length)qTokens=_real;
    const nq=qTokens.join(" "),qVars=qVarsOf(qTokens);
    const aliasArtists=new Set();
-   for(const[k,v]of Object.entries(CANON))
-    if(normSearch(k)===nq||normSearch(v)===nq)aliasArtists.add(v);
+   if(!_canonNorm)_canonNorm=Object.entries(CANON)
+    .map(([k,v])=>[normSearch(k),normSearch(v),v]);
+   for(const[nk,nv,v]of _canonNorm)
+    if(nk===nq||nv===nq)aliasArtists.add(v);
    const scored=[];
    for(const it of items){
     let _sn=_searchNormCache.get(it.x);
@@ -2786,7 +2945,7 @@ async function _handleFetch(req,env,ctx){
    /* directory singers with no songs yet are still findable by
       their English or Hebrew name */
    artistDir();
-   for(const a of _ARTDIR){
+   for(const a of (kidsOn(me)?[]:_ARTDIR)){/* directory singers are not kids-filtered */
     if(artistMap.has(a.name))continue;
     const hay=a._hayN||(a._hayN=normSearch(a.en+" "+a.he+" "+a.name));
     const sc=searchScore(nq,qTokens,hay,qVars)*3;
@@ -2859,13 +3018,21 @@ async function _handleFetch(req,env,ctx){
    if(kidsOn(me))try{_dd=kidsDataView(_dd,_rawD,_fd,me);}catch(e){}
    return json({data:_dd,rev:dataRevOf(_ud,pid),profileId:pid});}
   if(u.pathname==="/api/me/followed"&&req.method==="GET"){
-   return json({followed:dataOf(me.user,pid).followed||[]});}
+   let _fol=dataOf(me.user,pid).followed||[];
+   if(kidsOn(me)){const _rawF=await idx(env,false,ctx);
+    const _ka=new Set(catalogItems(_rawF,authOf(_rawF),me)
+     .items.map(it=>it.ca.artist));
+    _fol=_fol.filter(a=>_ka.has(a));}
+   return json({followed:_fol});}
   if(u.pathname==="/api/me/follow"&&req.method==="POST"){
    if(rl("follow",120))return json({error:"Too many tries. Please wait a little."},429);
    const body=await bodyOf();
    const raw=await idx(env,false,ctx),groups=catalogGroups(raw);
    const artist=canonicalArtist(body.artist,artistSetOf(raw,groups));
    if(!artist)return json({error:"Singer not found"},404);
+   if(kidsOn(me)&&!catalogItems(raw,authOf(raw),me)
+      .items.some(it=>it.ca.artist===artist))
+    return json({error:"Not available in Kids mode"},403);
    const follow=body.follow!==false;let followed=null,rev=null;
    try{await saveAuth(env,auth=>{
     const x=auth.users.find(y=>y.id===uid);if(!x)return;
@@ -2890,6 +3057,8 @@ async function _handleFetch(req,env,ctx){
    catch(e){return saveErr();}
    return json({ok:true,...out});}
   if(u.pathname==="/api/me/stats"&&req.method==="GET"){
+   if(kidsOn(me))return json({error:"Stats are for parents",needPin:true},403);
+   {const _pe=premiumErr(authOf(await idx(env,false,ctx)),"stats");if(_pe)return _pe;}
    const year=clampInt(u.searchParams.get("year"),2000,2100,new Date().getFullYear());
    const raw=await idx(env,false,ctx),groups=catalogGroups(raw),byTok=tokMapOf(raw);
    const _fst=authOf(await idxFresh(env,ctx,4000)||raw);
@@ -2905,7 +3074,7 @@ async function _handleFetch(req,env,ctx){
     if(!Object.keys(s.m||{}).length){p=s.p;sec=s.s;}
     const song=byTok.get(id);
     rows.push({id,plays:p,seconds:sec,last:s.last,
-     song:song?slimSongOut(song,groups,raw):null});}
+     song:(song&&playableItem(song))?slimSongOut(song,groups,raw):null});}
    rows.sort((a,b)=>b.plays-a.plays||b.seconds-a.seconds);
    const singerMap=new Map(),albumMap=new Map();
    for(const r of rows){if(!r.song)continue;
@@ -2931,15 +3100,20 @@ async function _handleFetch(req,env,ctx){
     topAlbums:[...albumMap.values()].sort((a,b)=>b.plays-a.plays).slice(0,20),
     byMonth});}
   if(u.pathname==="/api/me/plan"&&req.method==="GET"){
+   if(kidsOn(me))return json({plan:{tier:"free"},features:{},
+    premium:{available:false,note:""}});
    const auth=authOf(await idx(env,false,ctx));
    return json(planOf(auth,me.user));}
   /* ---- wedding planner ---- */
   if(u.pathname==="/api/me/wedding"&&req.method==="GET"){
+   if(kidsOn(me))return json({error:"Wedding planner is for parents"},403);
+   {const _pe=premiumErr(authOf(await idx(env,false,ctx)),"weddingPlanner");if(_pe)return _pe;}
    const _fw=authOf(await idxFresh(env,ctx,4000)||await idx(env,false,ctx));
    const _uw=_fw.users.find(y=>y.id===uid)||me.user;
    return json({planner:weddingOf(_uw,pid),profileId:pid});}
   if(u.pathname==="/api/me/wedding"&&req.method==="POST"){
    if(kidsOn(me))return json({error:"Wedding planner is for parents"},403);
+   {const _pe=premiumErr(authOf(await idx(env,false,ctx)),"weddingPlanner");if(_pe)return _pe;}
    if(rl("wedding",60))return json({error:"Too many saves. Please wait a little."},429);
    const body=await bodyOf();
    const raw=await idx(env,false,ctx);
@@ -2955,6 +3129,7 @@ async function _handleFetch(req,env,ctx){
    return json({ok:true,planner:out});}
   if(u.pathname==="/api/me/wedding/share"&&req.method==="POST"){
    if(kidsOn(me))return json({error:"Sharing is off in Kids mode"},403);
+   {const _pe=premiumErr(authOf(await idx(env,false,ctx)),"weddingPlanner");if(_pe)return _pe;}
    if(rl("share-create",20))return json({error:"Too many shares. Please wait a little."},429);
    const body=await bodyOf();
    const _freshW=authOf(await idxFresh(env,ctx,4000)||await idx(env,false,ctx));
@@ -2967,7 +3142,8 @@ async function _handleFetch(req,env,ctx){
    try{await saveAuth(env,auth=>{
     auth.playlists=Array.isArray(auth.playlists)?auth.playlists:[];
     const mine=auth.playlists.filter(p=>p.owner===uid);
-    let entry=mine.find(p=>p.playlistId==="wedding:"+pid);
+    let entry=mine.find(p=>p.playlistId==="wedding:"+pid&&
+     (!p.pid||p.pid===pid));
     if(body.private||body.visibility==="private"||body.shared===false){
      const before=auth.playlists.length;
      auth.playlists=auth.playlists.filter(p=>p!==entry);
@@ -2978,16 +3154,20 @@ async function _handleFetch(req,env,ctx){
      entry={id:"sp"+Date.now().toString(36)+Math.random().toString(36).slice(2,8),
       owner:uid,playlistId:"wedding:"+pid,created:Date.now(),saves:0};
      auth.playlists.push(entry);}
-    entry.kind="wedding";entry.name=planner.title||"Wedding";entry.ids=ids;
+    entry.kind="wedding";entry.pid=pid;
+    entry.name=planner.title||"Wedding";entry.ids=ids;
     entry.tokenHash=tokenHash;entry.ownerName=body.showName?(me.user.name||null):null;
     entry.parts=planner.parts.map(p=>({key:p.key,name:p.name,count:p.count}));
     entry.updated=Date.now();entry.rev=(entry.rev||0)+1;
-    out={shareId:entry.id,url:u.origin+"/?pl="+token,count:ids.length};});}
+    out={shareId:entry.id,url:publicOrigin(u)+"/?pl="+token,count:ids.length};});}
    catch(e){return saveErr();}
    if(err)return json({error:err},400);
    return json({ok:true,...out});}
   /* ---- kids mode + parent PIN ---- */
   if(u.pathname==="/api/me/kids"&&req.method==="GET"){
+   if(kidsOn(me))return json({kidsMode:true,
+    accountKidsMode:!!me.user.kidsMode,
+    profileKind:profileOf(me.user,pid).kind,hasPin:hasPin(me.user)});
    const raw=await idx(env,false,ctx),auth=authOf(raw);
    return json({kidsMode:kidsOn(me),accountKidsMode:!!me.user.kidsMode,
     profileKind:profileOf(me.user,pid).kind,hasPin:hasPin(me.user),
@@ -3013,6 +3193,7 @@ async function _handleFetch(req,env,ctx){
    const _fk=authOf(await idxFresh(env,ctx,4000)||await idx(env,false,ctx));
    const _uk=_fk.users.find(y=>y.id===uid)||me.user;
    if(body.on){
+    {const _pe=premiumErr(_fk,"kidsMode");if(_pe)return _pe;}
     let hp=null;
     if(!hasPin(_uk)){
      if(!validPin(body.pin))
@@ -3038,11 +3219,14 @@ async function _handleFetch(req,env,ctx){
   if(u.pathname==="/api/me/profiles"&&req.method==="GET"){
    const _fp=authOf(await idxFresh(env,ctx,4000)||await idx(env,false,ctx));
    const _up=_fp.users.find(y=>y.id===uid)||me.user;
+   if(kidsOn(me))return json({profiles:[profileOf(_up,pid)],
+    activeProfileId:pid,hasPin:hasPin(_up)});
    return json({profiles:profilesOf(_up),activeProfileId:pid,
     hasPin:hasPin(_up)});}
   if(u.pathname==="/api/me/profiles"&&req.method==="POST"){
    if(kidsOn(me))
     return json({error:"A parent must manage profiles",needPin:true},403);
+   {const _pe=premiumErr(authOf(await idx(env,false,ctx)),"familyProfiles");if(_pe)return _pe;}
    if(rl("profiles",30))return json({error:"Too many tries. Please wait a little."},429);
    const body=await bodyOf();
    let out=null,err=null,code=400,hp=null;
@@ -3080,6 +3264,14 @@ async function _handleFetch(req,env,ctx){
      if(x.dataByProfile)delete x.dataByProfile[body.profileId];
      if(x.notifByProfile)delete x.notifByProfile[body.profileId];
      if(x.weddingByProfile)delete x.weddingByProfile[body.profileId];
+     if(x.dataRevByProfile)delete x.dataRevByProfile[body.profileId];
+     if(x.dataKeyAtByProfile)delete x.dataKeyAtByProfile[body.profileId];
+     if(x.playlistTombstonesByProfile)
+      delete x.playlistTombstonesByProfile[body.profileId];
+     if(Array.isArray(auth.playlists))
+      auth.playlists=auth.playlists.filter(sp=>
+       !(sp.owner===x.id&&(sp.pid===body.profileId||
+         sp.playlistId==="wedding:"+body.profileId)));
      out={profiles};return;}
     err="Bad action";});}
    catch(e){return saveErr();}
@@ -3110,6 +3302,14 @@ async function _handleFetch(req,env,ctx){
     u.pathname==="/api/presence"||u.pathname==="/api/feedback"||u.pathname==="/api/comments"||
     u.pathname.startsWith("/api/admin/")){
    const json=(o,s=200,h={})=>Response.json(o,{status:s,headers:{"cache-control":"no-store",...h}});
+   /* A Kids session with a parent PIN cannot leave Kids mode by
+      signing up / signing in as someone else: parent exits with
+      the PIN first, then accounts can change. */
+   const kidsAccountBlock=async()=>{
+    const c=await currentUser(env,req,ctx);
+    return c&&kidsOn(c)&&hasPin(c.user)
+     ?json({error:"Parent PIN is needed to leave Kids mode",needPin:true},403)
+     :null;};
    if(u.pathname==="/api/auth/me"){
      const cur=me||await currentUser(env,req,ctx);
      const auth=cur?cur.auth:(MEM.data?authOf(MEM.data):{users:[],settings:{}});/* unauth /me must not load+parse the whole index just for allowSignup (cold-colo slow/1102); signup itself still enforces closed sign-ups */
@@ -3120,17 +3320,26 @@ async function _handleFetch(req,env,ctx){
        const _fu=(_fr.users||[]).find(y=>y.id===cur.user.id);
        if(_fu){_auth2=_fr;_user2=_fu;}}catch(e){}}
      let _dataMe=cur?dataOf(_user2,_pid):null;
-     if(cur&&kidsOn(cur)&&_rawMe)
-      try{_dataMe=kidsDataView(_dataMe,_rawMe,_auth2,cur);}catch(e){}
-     return json({user:pubUser(cur&&cur.user),
+     const _kidsMe=cur&&kidsOn(cur);
+     if(_kidsMe){
+      /* Kids reload must stay Kids and see no account surface:
+         no email, no parent profiles, no bell prefs, no plan.
+         If the catalog could not be read, send no library data
+         at all rather than the unfiltered parent data. */
+      if(_rawMe)try{_dataMe=kidsDataView(_dataMe,_rawMe,_auth2,cur);}
+       catch(e){_dataMe={};}
+      else _dataMe={};}
+     const _pub=pubUser(cur&&cur.user);
+     if(_kidsMe&&_pub)delete _pub.email;
+     return json({user:_pub,
        data:_dataMe,
        dataRev:cur?dataRevOf(_user2,_pid):0,profileId:_pid,
        profile:cur?profileOf(_user2,_pid):null,
-       profiles:cur?profilesOf(_user2):[],
+       profiles:cur?(_kidsMe?[profileOf(_user2,_pid)]:profilesOf(_user2)):[],
        kidsMode:cur?kidsOn(cur):false,
        hasKidsPin:cur?hasPin(_user2):false,
-       notifPrefs:cur?notifOf(_user2,_pid).prefs:null,
-       plan:cur?planOf(_auth2,_user2):null,
+       notifPrefs:cur&&!_kidsMe?notifOf(_user2,_pid).prefs:null,
+       plan:cur&&!_kidsMe?planOf(_auth2,_user2):null,
        google:!!env.GOOGLE_CLIENT_ID,
        allowSignup:(auth.settings||{}).allowSignup!==false||!auth.users.length});}
    if(u.pathname==="/api/auth/signout"&&req.method==="POST"){
@@ -3143,6 +3352,7 @@ async function _handleFetch(req,env,ctx){
      return json({ok:true},200,{"set-cookie":
        "ym_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax"});}
    if((u.pathname==="/api/auth/signup"||u.pathname==="/api/auth/signin")&&req.method==="POST"){
+     {const _kb=await kidsAccountBlock();if(_kb)return _kb;}
      const body=await req.json().catch(()=>({}));
      const email=String(body.email||"").trim().toLowerCase();
      const pw=String(body.password||"");
@@ -3203,10 +3413,11 @@ async function _handleFetch(req,env,ctx){
         sign-in page gives the public origin (allowlist only); the choice
         rides in state so callback rebuilds the exact redirect_uri.
         No/unknown referer = previous behaviour (u.origin). */
-     const PUBLIC_ORIGIN="https://yidmusic."+"yeshiva"+"315.workers.dev";
      let pubOrigin=u.origin;
      try{const ref=new URL(req.headers.get("referer")||"");
        if(ref.origin===PUBLIC_ORIGIN)pubOrigin=PUBLIC_ORIGIN;}catch(e){}
+     if(await kidsAccountBlock())
+       return Response.redirect(pubOrigin+"/?google=failed",302);
      if(!env.GOOGLE_CLIENT_ID||!env.GOOGLE_CLIENT_SECRET)
        return Response.redirect(pubOrigin+"/?google=notsetup",302);
      const state=b64u(crypto.getRandomValues(new Uint8Array(18)))+
@@ -3219,6 +3430,7 @@ async function _handleFetch(req,env,ctx){
      return new Response(null,{status:302,headers:{location:g,
        "set-cookie":"ym_gstate="+state+"; Path=/api/auth; Max-Age=600; HttpOnly; Secure; SameSite=Lax"}});}
    if(u.pathname==="/api/auth/google-idtoken"&&req.method==="POST"){
+     {const _kb=await kidsAccountBlock();if(_kb)return _kb;}
      /* Google One Tap / Sign in with Google: browser sends the ID token,
         we verify it with Google and check it was issued for OUR client ID.
         Needs only GOOGLE_CLIENT_ID set on the worker (no secret). */
@@ -3256,7 +3468,9 @@ async function _handleFetch(req,env,ctx){
      const code=u.searchParams.get("code"),state=u.searchParams.get("state");
      const cm=(req.headers.get("cookie")||"").match(/ym_gstate=([^;]+)/);
      const pubOrigin=(state&&state.endsWith(".p"))
-       ?"https://yidmusic."+"yeshiva"+"315.workers.dev":u.origin;
+       ?PUBLIC_ORIGIN:u.origin;
+     if(await kidsAccountBlock())
+       return Response.redirect(pubOrigin+"/?google=failed",302);
      if(!code||!state||!cm||cm[1]!==state)
        return Response.redirect(pubOrigin+"/?google=failed",302);
      try{
@@ -3292,7 +3506,7 @@ async function _handleFetch(req,env,ctx){
      }catch(e){return Response.redirect(pubOrigin+"/?google=failed",302);}}
    /* everything below needs a signed-in user */
    let cur=me||await currentUser(env,req,ctx);
-   if(!cur&&internal&&(u.pathname==="/api/admin/feedback"||u.pathname==="/api/admin/user"||u.pathname==="/api/admin/stats"||u.pathname==="/api/feedback"||u.pathname==="/api/admin/health"||u.pathname==="/api/admin/health/beat"||u.pathname==="/api/admin/health/check"||u.pathname==="/api/admin/backup"||u.pathname==="/api/admin/backup/verify"||u.pathname==="/api/admin/alerts"||u.pathname==="/api/admin/charts/reset"||u.pathname==="/api/admin/playlists"||u.pathname==="/api/admin/health"))
+   if(!cur&&internal&&(u.pathname==="/api/admin/feedback"||u.pathname==="/api/admin/user"||u.pathname==="/api/admin/stats"||u.pathname==="/api/feedback"||u.pathname==="/api/admin/health"||u.pathname==="/api/admin/health/beat"||u.pathname==="/api/admin/health/check"||u.pathname==="/api/admin/backup"||u.pathname==="/api/admin/backup/verify"||u.pathname==="/api/admin/alerts"||u.pathname==="/api/admin/charts/reset"||u.pathname==="/api/admin/playlists"||u.pathname==="/api/admin/qa-cleanup"||u.pathname==="/api/admin/health"))
      cur={user:{id:"internal",name:"Admin",email:ADMIN_EMAIL,emailVerified:true},auth:null};
    if(!cur)return json({error:"sign in required"},401);
    if(u.pathname==="/api/presence"&&req.method==="POST"){
@@ -3301,7 +3515,7 @@ async function _handleFetch(req,env,ctx){
      try{const _raw=await idx(env,false,ctx);/* heartbeat must not force a pinned re-read */
        const _au=authOf(_raw);
        const _uu=(_au.users||[]).find(y=>y.id===cur.user.id);
-       notifUnread=notificationsFor(_raw,_au,
+       notifUnread=kidsOn(cur)?0:notificationsCached(_raw,_au,
          _uu?{...cur,user:_uu}:cur,1).unread;}catch(e){}
      return json({ok:true,notifUnread});}
    if(u.pathname==="/api/me/data"&&req.method==="POST"){
@@ -3328,7 +3542,16 @@ async function _handleFetch(req,env,ctx){
      /* Kids session may play/like, but may not change settings, the
         parent PIN/profiles in extra, or the wedding planner. */
      const _kidsSave=kidsOn(cur);
-     if(_kidsSave){delete clean.settings;delete clean.extra;}
+     if(_kidsSave){delete clean.settings;delete clean.extra;
+      const _okIds=new Set(catalogItems(raw,authOf(raw),cur)
+       .items.map(it=>it.id));
+      for(const k of["liked","disliked","history","recent","savedLib",
+          "notInterested","downloads"])
+       if(Array.isArray(clean[k]))
+        clean[k]=clean[k].filter(id=>_okIds.has(id));
+      if(Array.isArray(clean.playlists))
+       clean.playlists=clean.playlists.map(pl=>
+        ({...pl,ids:(pl.ids||[]).filter(id=>_okIds.has(id))}));}
      let rev=null,conflict=false,plays=null,planner=null;
      const applied=[];
      try{await saveAuth(env,auth=>{
@@ -3378,7 +3601,14 @@ async function _handleFetch(req,env,ctx){
             back is filtered by the tombstone (60s grace keeps Undo
             working; an edit after the delete revives it). */
          const inIds=new Set(val.map(pl=>pl.id));
-         x.playlistTombstones=x.playlistTombstones||{};
+         /* tombstones are per profile: deleting a playlist in one
+            profile must not delete a same-id playlist in another */
+         x.playlistTombstonesByProfile=x.playlistTombstonesByProfile||{};
+         if(pid==="default"&&x.playlistTombstones&&
+            !x.playlistTombstonesByProfile.default)
+          x.playlistTombstonesByProfile.default=x.playlistTombstones;
+         x.playlistTombstones=x.playlistTombstonesByProfile[pid]=
+          x.playlistTombstonesByProfile[pid]||{};
          for(const pl of prevList)if(!inIds.has(pl.id)&&
              !x.playlistTombstones[pl.id])
           x.playlistTombstones[pl.id]={at:now,pUpdated:pl.updated||0};
@@ -3395,7 +3625,7 @@ async function _handleFetch(req,env,ctx){
          if(Array.isArray(auth.playlists)){
           const keep=new Set(val.map(pl=>pl.id));
           auth.playlists=auth.playlists.filter(sp=>
-           !(sp.owner===x.id&&sp.playlistId&&
+           !(sp.owner===x.id&&sp.playlistId&&(!sp.pid||sp.pid===pid)&&
              prevList.some(pl=>pl.id===sp.playlistId)&&
              !keep.has(sp.playlistId)));}
         }
@@ -3452,6 +3682,10 @@ async function _handleFetch(req,env,ctx){
      return json({ok:true,id:made.id});}
    if(u.pathname==="/api/comments"){
      if(kidsOn(cur))return json({error:"Comments are off in Kids mode"},403);
+     {const _ca=authOf(await idx(env,false,ctx));
+      if(!canUse(_ca,cur.user,"comments"))
+       return json({error:"This is a premium feature",premium:true,
+        feature:"comments"},403);}
      if(req.method==="GET"){
        const song=String(u.searchParams.get("song")||"").slice(0,80);
        const sort=u.searchParams.get("sort")==="top"?"top":"new";
@@ -3655,6 +3889,42 @@ async function _handleFetch(req,env,ctx){
        catch(e){return json({error:"Please try again in a moment."},503);}
        if(err)return json({error:err},400);
        return json({ok:true});}
+     if(u.pathname==="/api/admin/qa-cleanup"&&req.method==="POST"){
+       /* QA/test accounts only, dry-run unless confirm:true.
+          Matches test domains and qa-/test- local parts; never the
+          owner/admin, never the caller, never a real-looking
+          account. Returns counts only, no email list. */
+       const body=await req.json().catch(()=>({}));
+       const isQa=x=>{
+        const em=String(x.email||"").toLowerCase();
+        if(!em||isAdminEmail(em)||x.id===cur.user.id||isVerifiedAdmin(x))
+         return false;
+        const at=em.lastIndexOf("@");if(at<1)return false;
+        const local=em.slice(0,at),domain=em.slice(at+1);
+        return domain.endsWith(".test")||
+         ["example.com","example.org","example.net"].includes(domain)||
+         /^(qa|test|backend-test|curl-test)([-_+.].*)?$/.test(local);};
+       let out=null;
+       try{await saveAuth(env,auth=>{
+        const qa=(auth.users||[]).filter(isQa);
+        out={dryRun:body.confirm!==true,count:qa.length,
+         domains:[...new Set(qa.map(x=>
+          String(x.email).split("@").pop().toLowerCase()))].slice(0,20)};
+        if(body.confirm!==true)return;
+        const ids=new Set(qa.map(x=>x.id));
+        auth.users=auth.users.filter(x=>!ids.has(x.id));
+        auth.comments=(auth.comments||[]).filter(x=>!ids.has(x.uid));
+        auth.feedback=(auth.feedback||[]).filter(x=>!ids.has(x.uid));
+        auth.playlists=(auth.playlists||[])
+         .filter(x=>!ids.has(x.owner));
+        for(const k of Object.keys(auth.songLikes||{})){
+         const e=auth.songLikes[k];
+         if(e&&Array.isArray(e.users))
+          e.users=e.users.filter(id=>!ids.has(id));}
+        out.deleted=qa.length;},
+        {allowShrink:body.confirm===true});}
+       catch(e){return json({error:"Please try again in a moment."},503);}
+       return json({ok:true,...out});}
      if(u.pathname==="/api/admin/kids"&&req.method==="GET"){
        const raw=await idx(env,false,ctx),auth=authOf(raw),groups=catalogGroups(raw);
        const marked=raw.filter(x=>(x.kids===1||x.kids===true)&&playableItem(x));
@@ -3773,6 +4043,8 @@ async function _handleFetch(req,env,ctx){
         if(s.state==="error"||s.state==="stopped")reasons.push(s.name+" reported "+s.state);
         else if(s.stale)reasons.push(s.name+" heartbeat is stale");}
        if(!sources.length)reasons.push("No copier/upload heartbeat received yet");
+       for(const r of healthReasons(env,STATUSMEM&&STATUSMEM.at))
+        if(!reasons.includes(r))reasons.push(r);
        let lastBackupAt=null;
        try{const c=await caches.default.match("https://yidmusic-index.internal/last-backup");
         if(c)lastBackupAt=+(await c.text())||null;}catch(e){}
@@ -3916,6 +4188,13 @@ async function _handleFetch(req,env,ctx){
  if(u.pathname==="/icon.svg"){return new Response(ICON,{headers:{"content-type":"image/svg+xml","cache-control":"public,max-age=86400"}});}
  if(u.pathname==="/sw.js"){return new Response(SW,{headers:{"content-type":"application/javascript","cache-control":"no-cache"}});}
  if(u.pathname.startsWith("/api/cover/")){
+   if(kidsOn(me)){const _cid=safeDec(u.pathname.slice(11));
+     const _craw=await idx(env,false,ctx);
+     const _cs=tokMapOf(_craw).get(_cid);
+     if(!_cs||!isKidsItem(_cs,cleanTitleArtist(_cs),authOf(_craw)))
+      return new Response(await coverPNG(null,_cid),{headers:{
+       "content-type":"image/png","x-cover-kind":"placeholder",
+       "cache-control":"no-store"}});}
    /* canonical v11 cache key: v10 edge entries may hold a singer /
       other-song picture served under this song's cover URL; the
       own-cover-only resolver must never be masked by them */
@@ -3967,6 +4246,18 @@ async function _handleFetch(req,env,ctx){
      "content-type":"image/png","x-cover-kind":"placeholder",
      "cache-control":hasReal?"no-store":"public,max-age=3600"}});}
  if(u.pathname.startsWith("/api/artist-img/")){
+   if(kidsOn(me)){const _aid=safeDec(u.pathname.slice(16));
+     const _araw=await idx(env,false,ctx),_aauth=authOf(_araw);
+     let _aok=false;
+     if(_aid.startsWith("dir")){artistDir();
+      const _da=_DIRBYID.get(_aid.slice(3));
+      _aok=!!(_da&&((_aauth.settings||{}).kidsArtists||[])
+       .includes(_da.name));}
+     else{const _as=tokMapOf(_araw).get(_aid);
+      _aok=!!(_as&&isKidsItem(_as,cleanTitleArtist(_as),_aauth));}
+     if(!_aok)return new Response(await coverPNG(null,_aid),{headers:{
+      "content-type":"image/png","x-cover-kind":"placeholder",
+      "cache-control":"no-store"}});}
    try{const hit=await caches.default.match(req);if(hit)return hit;}catch(e){}
    const id=safeDec(u.pathname.slice(16));
    if(id.startsWith("dir")){artistDir();
@@ -3999,7 +4290,7 @@ async function _handleFetch(req,env,ctx){
      "cache-control":"public,max-age=3600"}});}
  if(u.pathname==="/api/lyrics"){
    const id=u.searchParams.get("id")||"";const song=await findSong(env,id,ctx);
-   if(!song||isLyrics(song))return Response.json({error:"not found"},{status:404});
+   if(!song||isLyrics(song)||isBroken(song))return Response.json({error:"not found"},{status:404});
    if(kidsOn(me)){const _rawL=await idx(env,false,ctx);
      if(!isKidsItem(song,cleanTitleArtist(song),authOf(_rawL)))
        return Response.json({error:"Not available in Kids mode"},{status:403});}
@@ -4223,12 +4514,17 @@ async function _handleFetch(req,env,ctx){
       -> small Cache-API counts object, refreshing in background when
       stale. The full index is loaded here ONLY on a totally cold colo
       with no counts anywhere yet. */
-   const _respond=(c,at)=>Response.json({ok:true,...c,media:!!mKey(env),library:!!libId(env),
+   const _respond=(c,at)=>{const reasons=healthReasons(env,at);
+    return Response.json({ok:!reasons.length,degraded:!!reasons.length,
+     reasons,...c,media:!!mKey(env),library:!!libId(env),
      storage:"yidmusic",kv:false,auto:true,build:BUILD_AT,autoChecked:AUTO.checked,
-     autoFound:AUTO.items?AUTO.items.length:0,countsAt:at||null},
-     {headers:{"cache-control":"no-store"}});
+     autoFound:AUTO.items?AUTO.items.length:0,countsAt:at||null,
+     saveOkAt:HEALTH.saveOkAt||null,saveFailAt:HEALTH.saveFailAt||null,
+     indexOkAt:HEALTH.indexOkAt||null,indexFailAt:HEALTH.indexFailAt||null},
+     {headers:{"cache-control":"no-store"}});};
    const _bg=()=>{if(ctx&&Date.now()-_statusBgAt>60000){_statusBgAt=Date.now();
-     ctx.waitUntil(refreshIdx(env,false,true).catch(()=>{}));}};
+     ctx.waitUntil(refreshIdx(env,false,true)
+      .catch(()=>healthMark("index",false)));}};
    if(MEM.data&&_countsMemo.list===MEM.data&&_countsMemo.val)
      return _respond(_countsMemo.val,STATUSMEM&&STATUSMEM.at);
    if(STATUSMEM&&STATUSMEM.counts){
@@ -4522,7 +4818,7 @@ async function _handleFetch(req,env,ctx){
  if(u.pathname.startsWith("/api/warm/")){
    const id=safeDec(u.pathname.slice(10));
    const s=(kidsOn(me)?null:await locatorGet(id))||await findSong(env,id,ctx);
-   if(!s||isLyrics(s))return new Response("not found",{status:404});
+   if(!s||isLyrics(s)||isBroken(s))return new Response("not found",{status:404});
    if(kidsOn(me)){const _rawW=await idx(env,false,ctx);
      if(!isKidsItem(s,cleanTitleArtist(s),authOf(_rawW)))
        return new Response("not available in Kids mode",{status:403});}
@@ -4556,7 +4852,7 @@ async function _handleFetch(req,env,ctx){
    let _variantSong=null;
    if(kidsOn(me)||_quality){
      const _s0=await findSong(env,id,ctx);
-     if(!_s0||isLyrics(_s0))return new Response("not found",{status:404});
+     if(!_s0||isLyrics(_s0)||isBroken(_s0))return new Response("not found",{status:404});
      if(kidsOn(me)){const _rawS=await idx(env,false,ctx);
        if(!isKidsItem(_s0,cleanTitleArtist(_s0),authOf(_rawS)))
          return new Response("not available in Kids mode",{status:403});}
@@ -4564,8 +4860,11 @@ async function _handleFetch(req,env,ctx){
        const vf=_s0.low_file_id||(_s0.variants&&(_s0.variants.low||_s0.variants.dataSaver));
        if(vf&&vf!==_s0.file_id)_variantSong={..._s0,file_id:vf,video:null};}
      if(_quality==="high"){
-       const vf=_s0.high_file_id||(_s0.variants&&_s0.variants.high);
-       if(vf&&vf!==_s0.file_id)_variantSong={..._s0,file_id:vf,video:null};}}
+       const _qa=authOf(await idx(env,false,ctx));
+       const _qu=(_qa.users||[]).find(y=>y.id===me.user.id)||me.user;
+       if(canUse(_qa,_qu,"highQuality")){
+        const vf=_s0.high_file_id||(_s0.variants&&_s0.variants.high);
+        if(vf&&vf!==_s0.file_id)_variantSong={..._s0,file_id:vf,video:null};}}}
    if(_variantSong){
      const upV=await upstream(env,_variantSong,req.headers.get("range"),ctx);
      if(!upV||!(upV.f.status===200||upV.f.status===206||upV.f.status===416))
@@ -4574,7 +4873,7 @@ async function _handleFetch(req,env,ctx){
      hv.set("cache-control","private,max-age=86400,immutable");/* auth-gated stream: browser cache yes, shared cache no */
      hv.set("accept-ranges","bytes");
      hv.set("content-disposition",u.searchParams.get("download")==="1"?"attachment":"inline");
-     hv.delete("set-cookie");hv.delete("content-encoding");
+     hv.delete("set-cookie");hv.delete("content-encoding");hv.delete("location");hv.delete("server");hv.delete("via");
      hv.set("x-quality-served",_quality);
      const ctv=hv.get("content-type");
      if(!ctv||ctv.includes("octet-stream")||ctv.includes("text/html"))
@@ -4639,7 +4938,7 @@ async function _handleFetch(req,env,ctx){
    }
    const _loc=kidsOn(me)?null:await locatorGet(id);
    let s=_loc||await findSong(env,id,ctx);
-   if(!s||isLyrics(s))return new Response("not found",{status:404});
+   if(!s||isLyrics(s)||isBroken(s))return new Response("not found",{status:404});
    locatorPut(ctx,s);
    let up=await upstream(env,s,range,ctx);
    if((!up||!(up.f.status===200||up.f.status===206||up.f.status===416))&&_loc){
@@ -4658,7 +4957,7 @@ async function _handleFetch(req,env,ctx){
    if(up.ms!=null)h.set("server-timing","upstream;dur="+up.ms);
    h.set("content-disposition",u.searchParams.get("download")==="1"?"attachment":"inline");
    if(_quality)h.set("x-quality-served","original");
-   h.delete("set-cookie");h.delete("content-encoding");
+   h.delete("set-cookie");h.delete("content-encoding");h.delete("location");h.delete("server");h.delete("via");
    const ct=h.get("content-type");
    if(!ct||ct.includes("octet-stream")||ct.includes("text/html"))
      h.set("content-type",up.type);

@@ -507,6 +507,54 @@ body.light .row.qdragging{background:#eee}
 #stage:fullscreen video{width:100%;height:100%;object-fit:contain}
 #stage:-webkit-full-screen{width:100%;height:100%;max-height:none;aspect-ratio:auto;background:#000}
 #stage:-webkit-full-screen video{width:100%;height:100%;object-fit:contain}
+
+
+/* Kids mode: no bell, no account, no cast in the top bar at all
+   (clicks were PIN-gated, but the buttons/badge still showed). */
+body.kids #bellBtn,body.kids #acctBtn,body.kids #castBtn{display:none!important}
+/* Tiny phones (~240px): top bar, mini player and player controls used
+   to overflow and clip the account button / controls off-screen. */
+@media(max-width:300px){
+ #top{padding:0 6px 0 8px;gap:2px}
+ .logo{font-size:16px;gap:5px;padding:6px 0}.playlogo{width:24px;height:24px}
+ #castBtn{display:none}
+ .tbtn{width:34px;height:34px}.avatar{width:28px;height:28px;font-size:13px;margin-left:2px}
+ h1.sec{font-size:19px;margin:0 12px 10px}p.sub{margin:0 12px 1px}
+ .chips,.hrow{padding-left:12px;padding-right:12px;gap:10px}
+ .card{flex-basis:128px}.card.wide{flex-basis:196px}.kidcard{flex-basis:140px}
+ .acirc{flex-basis:96px}
+ .row{padding:7px 4px 7px 10px;gap:10px}.row>img{width:42px;height:42px}
+ .row>img.vthumb{width:68px;height:39px}.dots{width:34px;height:34px}
+ .albGrid,.wedGrid{gap:16px 10px;padding:6px 12px 10px}
+ .hero{padding:24px 12px 8px}.hero img{width:132px;height:132px}
+ .quad.big{width:132px;height:132px}.albumHero img{width:150px;height:150px}
+ .heroBtns{flex-wrap:wrap;justify-content:center}
+ .btnW{padding:10px 18px}.btnG{padding:10px 16px}
+ #mini{gap:6px;padding:0 2px 0 6px}#mini img{width:40px;height:40px}
+ #mini img.vthumb{width:52px;height:30px}
+ #miniLike,#miniClose{display:none}
+ #nav button{font-size:11px}body.kids #nav button{font-size:12px}
+ .controls{padding:12px 6px 2px}.controls button{width:42px;height:42px}
+ .controls .main{width:56px;height:56px}
+ .tabs{gap:20px;padding:10px 12px 0;overflow-x:auto}
+ .actions{padding:0 12px}.seek{padding:6px 10px 0;gap:6px}
+ .toggle button{padding:7px 14px}
+ .phead{grid-template-columns:40px 1fr 40px}
+ .srow{gap:12px;padding:13px 14px}.shead{padding:8px 14px 14px}
+ .sin{margin:6px 14px 14px}.sbtns{padding:0 14px;flex-wrap:wrap}
+ .searchbar{margin:10px 10px 4px;padding:0 4px 0 14px}
+ .topres{margin:4px 10px;padding:12px;gap:12px;width:calc(100% - 20px)}
+ .topres img{width:72px;height:72px}
+ .latestCard{margin:4px 10px;padding:12px;gap:12px;width:calc(100% - 20px)}
+ .latestCard img{width:64px;height:64px}
+ .statgrid{gap:8px;padding:6px 10px}.statcard{padding:12px}.statcard b{font-size:24px}
+ #carMode{padding:14px 10px calc(18px + env(safe-area-inset-bottom))}
+ #carMode .carBtns button{width:60px;height:60px}
+ #carMode .carBtns .main{width:76px;height:76px}
+ #carMode .carRow .rb{width:46px;height:46px}
+ #saveWarn{left:8px;right:8px;padding:10px}
+ .cmtreply{margin-left:28px}
+}
 </style></head><body class="no-mini">
 <header id="top">
  <button class="logo" data-act="go" data-v="home" aria-label="YidMusic home"><span class="playlogo"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></span><span><b>Yid</b><span class="thin"> Music</span></span></button>
@@ -595,6 +643,17 @@ refresh:"M17.7 6.3A8 8 0 1 0 20 12h-2a6 6 0 1 1-1.8-4.3L13 11h7V4z",
 const ic=(n,cls)=>`<svg class="ic ${cls||''}" viewBox="0 0 24 24" aria-hidden="true"><path d="${P[n]||P.note}"/></svg>`;
 const $=s=>document.querySelector(s), main=$('#main');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+/* Catalog titles arrive with HTML entities in them ("X &amp; Y",
+   sometimes double-encoded). Decode before esc() or the user reads
+   "&amp;" literally on screen. Two passes max. */
+const _ENT={amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '};
+const decodeEnt=v=>{let out=String(v??'');
+ for(let i=0;i<2&&/&(#x?[0-9a-f]+|[a-z]+);/i.test(out);i++)
+  out=out.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi,(m,e)=>{
+   if(e[0]==='#'){const n=e[1]==='x'||e[1]==='X'?parseInt(e.slice(2),16):parseInt(e.slice(1),10);
+    return n>0&&n<0x110000?String.fromCodePoint(n):m}
+   return _ENT[e.toLowerCase()]??m});
+ return out};
 const store={get(k,d){try{const v=JSON.parse(localStorage.getItem('ym_'+k));return v??d}catch(e){return d}},
  set(k,v){try{localStorage.setItem('ym_'+k,JSON.stringify(v))}catch(e){}}};
 let SONGS=[],queue=[],qi=0,cur=null,mode='video',tab='next',shuffle=false,repeatMode=0,
@@ -846,14 +905,14 @@ function primaryOrder(arts){
  return pool.map((a,i)=>[creditClass(a),i,a])
   .sort((m,n)=>m[0]-n[0]||m[1]-n[1]).map(r=>r[2]);}
 function clean(s){
- let t=noLinks((s.title||'').replace(/🎧/g,' ').replace(/📝.*$/s,'').replace(/Credit:.*$/s,''));
+ let t=noLinks(decodeEnt(s.title||'').replace(/🎧/g,' ').replace(/📝.*$/s,'').replace(/Credit:.*$/s,''));
  let a='';
- const mm=(s.text||'').match(/🎙\s*#?([^\s💿📀✍🎧]+(?:_[^\s💿📀✍🎧]+)*)/);
+ const mm=decodeEnt(s.text||'').match(/🎙\s*#?([^\s💿📀✍🎧]+(?:_[^\s💿📀✍🎧]+)*)/);
  if(t.includes('•')){const p=t.split('•');a=p.slice(1).join('•').trim();t=p[0].trim()}
  if(mm&&!a)a=mm[1].replace(/_/g,' ');
- if(!t||/^yidmusic$/i.test(t))t=((s.text||'').split('\n').map(x=>noLinks(x)).find(x=>x&&x.length>2&&!/^yidmusic$/i.test(x))||'Song').slice(0,80);
+ if(!t||/^yidmusic$/i.test(t))t=(decodeEnt(s.text||'').split('\n').map(x=>noLinks(x)).find(x=>x&&x.length>2&&!/^yidmusic$/i.test(x))||'Song').slice(0,80);
  t=t.replace(/\s+/g,' ').trim();
- let raw=(s.artists&&s.artists.length?s.artists:[a||'YidMusic']);
+ let raw=(s.artists&&s.artists.length?s.artists.map(decodeEnt):[decodeEnt(a)||'YidMusic']);
  if(/\(music video\)/i.test(raw.join(' '))&&/🎬/.test(String(s.title||''))){
   t=noLinks(raw.join(' ').replace(/\(music video\)/gi,''));
   raw=[String(s.title).replace(/🎬/g,' ').trim()];}
@@ -883,9 +942,11 @@ function clean(s){
   else if(_chan&&parts.length>1){
    const keep=parts.filter(seg=>!_isArt(seg));
    if(keep.length&&keep.length<parts.length)t=keep.join(' - ').split('|')[0].trim();}}
- const nm=t.slice(0,90),tx=noSrcText(s.text);
+ const nm=t.slice(0,90),tx=noSrcText(decodeEnt(s.text||''));
  const imgFor=s.artist_img_for?(CANON[norm0(s.artist_img_for)]||s.artist_img_for):s.artist_img_for;
- return{...s,name:nm,artists:arts,artist:arts[0],artist_img_for:imgFor,text:tx,_ts:Date.parse(s.date)||0,
+ return{...s,name:nm,artists:arts,artist:arts[0],artist_img_for:imgFor,text:tx,
+  album:s.album?decodeEnt(s.album):s.album,album_name:s.album_name?decodeEnt(s.album_name):s.album_name,
+  wedding_name:s.wedding_name?decodeEnt(s.wedding_name):s.wedding_name,_ts:Date.parse(s.date)||0,
   _nn:norm0(nm),_na:norm0(arts.join(' ')+' '+arts.flatMap(a=>ALIAS[a]||[]).join(' ')),_nx:tx?norm0(tx):'',
   artist_img:s.artist_img&&!String(s.artist_img).startsWith('http')?s.artist_img:(s.artist_img?'/api/artist-img/'+encodeURIComponent(s.id):null),
   cover:s.cover&&!s.cover.includes('emoji')&&!String(s.cover).startsWith('http')?s.cover:'/api/cover/'+encodeURIComponent(s.id)+'?v=12',
@@ -933,9 +994,16 @@ let badIds=new Set(),_badAt={};
 try{localStorage.removeItem('ym_bad');
  const _bo=store.get('bad2',{}),_now=Date.now();
  for(const k in _bo)if(_now-_bo[k]<7*864e5){badIds.add(k);_badAt[k]=_bo[k]}}catch(e){}
+/* Restricted mode, as its label says: hide not-music / promo items and
+   videos/samples with no real singer. One helper so every pool
+   (search, charts, notifications, shelves) hides the same things. */
+const restrictedHidden=s=>!!settings.restricted&&(
+ PROMO.test(s.name+' '+s.artist)||hasTag(s,'promo')||hasTag(s,'other')
+ ||hasTag(s,'non-music')
+ ||((clsOf(s)==='video'||clsOf(s)==='sample')&&!realArtist(s)));
 const playable=()=>_playCache||(_playCache=SONGS.filter(s=>s.playable&&!badIds.has(s.id)&&!disliked.has(s.id)&&!notInterested.has(s.id)
  &&(clsOf(s)!=='video'||musicVideoOk(s))&&(clsOf(s)!=='sample'||sampleOk(s))
- &&!(settings.restricted&&PROMO.test(s.name))));
+ &&!restrictedHidden(s)));
 const byId=id=>_byIdMap?_byIdMap.get(id):SONGS.find(s=>s.id===id);
 const fmtDate=s=>{if(s._fmt!==undefined)return s._fmt;if(!s.date)return s._fmt='';const d=new Date(s.date),now=new Date(),day=x=>new Date(x.getFullYear(),x.getMonth(),x.getDate());const diff=Math.round((day(now)-day(d))/864e5);const t=d.toLocaleTimeString(undefined,{hour:'numeric',minute:'2-digit'});return s._fmt=(diff===0?'Today '+t:diff===1?'Yesterday '+t:d.toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'}))};
 const year=s=>s.date?new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric'}).format(new Date(s.date)):'';/* same year definition as server album grouping */
@@ -971,14 +1039,18 @@ function artistLabel(a){const p=[];
  if(a.weddings)p.push(plural(a.weddings,'wedding'));
  return p.join(' • ')||'0 songs'}
 /* one real count for every thing on YidMusic, same definitions as server */
+let _countsCache=null,_countsKey='';
 function catalogCounts(){
+ const _ck=SONGS.length+':'+_clsSig+':'+songsSig;
+ if(_countsCache&&_countsKey===_ck)return _countsCache;
  const singles=SONGS.filter(s=>clsOf(s)==='single').length;
  const albumTrackCount=SONGS.filter(s=>clsOf(s)==='album').length;
  const videos=SONGS.filter(musicVideoOk).length;
  const samples=SONGS.filter(sampleOk).length;
  const weddingTracks=SONGS.filter(isWedding).length;
  const otherVideos=SONGS.filter(s=>clsOf(s)==='video').length-videos;
- return{total:SONGS.length,songs:singles+albumTrackCount,singles,albumTracks:albumTrackCount,videos,samples,otherVideos,weddings:weddings().length,weddingTracks,
+ _countsKey=_ck;
+ return _countsCache={total:SONGS.length,songs:singles+albumTrackCount,singles,albumTracks:albumTrackCount,videos,samples,otherVideos,weddings:weddings().length,weddingTracks,
   albums:albums().length,artists:allArtists().length}}
 const countsLine=()=>{const c=catalogCounts();
  return plural(c.songs,'song')+' • '+plural(c.videos,'video')+(c.samples?' • '+plural(c.samples,'sample'):'')+' • '+
@@ -990,7 +1062,7 @@ const artistSongs=n=>{const a=allArtists().find(x=>x.name===n);return a?a.list:s
 let toastT=null;
 function applyTheme(){document.body.classList.toggle('light',settings.theme==='light');
  const tc=document.querySelector('meta[name="theme-color"]');if(tc)tc.content=settings.theme==='light'?'#ffffff':'#000000'}
-function applyNotif(){const b=$('#bellBtn');if(b)b.style.display=settings.notif?'':'none'}
+function applyNotif(){const b=$('#bellBtn');if(b)b.style.display=settings.notif&&!document.body.classList.contains('kids')?'':'none'}
 function toast(m,undo){const t=$('#toast');t.innerHTML=esc(m)+(undo?'<button id="toastUndo">Undo</button>':'');
  t.classList.add('show');clearTimeout(toastT);toastT=setTimeout(()=>t.classList.remove('show'),undo?4200:2200);
  if(undo)$('#toastUndo').onclick=()=>{undo();t.classList.remove('show')}}
@@ -1049,7 +1121,7 @@ const artistCircles=list=>`<div class="hrow">${list.map(a=>`<button class="acirc
 /* Every kind in its own place: singles are ONLY singles (album tracks
    live in Albums), audioSongs = single+album for search/charts/mixes/
    radio, videos and samples are different kinds, weddings separate. */
-const singles=()=>_singCache||(_singCache=SONGS.filter(s=>clsOf(s)==='single'));
+const singles=()=>_singCache||(_singCache=playable().filter(s=>clsOf(s)==='single'));
 const songSingles=()=>_songCache||(_songCache=playable().filter(s=>clsOf(s)==='single'));
 const audioSongs=()=>_audioCache||(_audioCache=playable().filter(s=>clsGroup(s)==='audio'));
 const albumTracks=()=>playable().filter(s=>clsOf(s)==='album');
@@ -1106,7 +1178,7 @@ async function fetchChart(period){
  const seen=new Set(),rows=[];
  for(const it of j.items){const id=typeof it==='string'?it:(it&&it.id);
   const s=id&&byId(id);
-  if(!s||seen.has(id)||clsGroup(s)!=='audio')continue;/* songs only chart */
+  if(!s||seen.has(id)||clsGroup(s)!=='audio'||restrictedHidden(s))continue;/* songs only chart */
   seen.add(id);rows.push({s,plays:+(it&&it.plays)||0})}
  const out={at:Date.now(),rows,totalPlays:+j.totalPlays||0};
  _chartCache[period]=out;return out}
@@ -1582,10 +1654,11 @@ function home(){
   const histSongs=take(hist.filter(x=>clsGroup(x)==='audio'),12);
   /* Quick picks: his singers first (history/liked/followed), then new */
   const favArtists=new Set([...hist.flatMap(x=>x.artists),...followed]);
-  const qpPool=[...audioSongs()].sort((a,b)=>{
-    const sc=x=>(favArtists.has(x.artist)?2:0)+(liked.has(x.id)?3:0);
-    return sc(b)-sc(a)||byDate(a,b)});
-  const qp=take(qpPool,12);
+  /* audioSongs() is already newest-first: bucket by score in one pass
+     instead of copying + sorting the whole catalog on every Home. */
+  const _b=[[],[],[],[]];
+  for(const x of audioSongs())_b[(liked.has(x.id)?2:0)+(favArtists.has(x.artist)?1:0)].push(x);
+  const qp=take([..._b[3],..._b[2],..._b[1],..._b[0]],12);
   const qpPages=[];for(let i=0;i<qp.length;i+=4)qpPages.push(qp.slice(i,i+4));
   const newAlbs=newAlbumsList().slice(0,8);
   const newSongs=take(newSongsList(),8);/* new singles only; new albums get their own shelf below */
@@ -1896,7 +1969,7 @@ function listPage(title,ids,sub){
  if(!restoring)window.scrollTo(0,0);navTrack();
 }
 function artistPage(name,keepScroll){
- curArtist=name;const all=artistSongs(name);
+ curArtist=name;const all=artistSongs(name).filter(x=>!restrictedHidden(x));
  const list=all.filter(x=>clsGroup(x)==='audio');
  const singles=list.filter(x=>clsOf(x)==='single');
  const myAlbs=albums().filter(a=>a.artist===name)
@@ -1951,7 +2024,8 @@ function search(q){
   <button class="tbtn" data-act="voice" aria-label="Voice search">${ic('mic')}</button></div>`
  +chips(['All','Songs','Albums','Artists','Weddings','Playlists','Videos'],searchTab,'searchTab')+`<div id="sugg"></div>`+`<div id="res" style="margin-top:10px"></div>`;
  const inp=$('#q');
- let _searchT=0;inp.oninput=()=>{searchQ=inp.value;clearTimeout(_searchT);_searchT=setTimeout(()=>{saveState();results()},160);
+ let _searchT=0,_sugT=0;inp.oninput=()=>{searchQ=inp.value;clearTimeout(_searchT);_searchT=setTimeout(()=>{saveState();results()},160);
+  clearTimeout(_sugT);_sugT=setTimeout(()=>{
   const q=searchQ.trim().toLowerCase(),box=$('#sugg');
   if(box){if(q.length<2)box.innerHTML='';else{
    const songSug=audioSongs().map(s=>[matchScore(s,q),s]).filter(x=>x[0]>0)
@@ -1959,7 +2033,7 @@ function search(q){
    const artSug=allArtists().map(a=>[nameScore(a.name,aliasHay(a.name),q),a]).filter(x=>x[0]>0)
     .sort((x,y)=>y[0]-x[0]).slice(0,3).map(x=>x[1].name);
    const sug=[...new Set([...songSug,...artSug,...weddings().filter(w=>nameScore(w.name,aliasHay(w.artist),q)>0).slice(0,2).map(w=>w.name)])];
-   box.innerHTML=sug.length?`<div class="sugg">${sug.map(x=>`<div class="row" data-act="recentGo" data-v="${esc(x)}" role="button"><span class="dots">${ic('search')}</span><div class="m"><div class="t">${esc(x)}</div></div></div>`).join('')}</div>`:''}}};
+   box.innerHTML=sug.length?`<div class="sugg">${sug.map(x=>`<div class="row" data-act="recentGo" data-v="${esc(x)}" role="button"><span class="dots">${ic('search')}</span><div class="m"><div class="t">${esc(x)}</div></div></div>`).join('')}</div>`:''}}},120)};
  inp.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();const b=$('#sugg');if(b)b.innerHTML='';inp.blur();playTopSearch()}};
  results();navTrack();setTimeout(()=>{if(!searchQ&&!restoring)inp.focus()},60);
 }
@@ -2045,7 +2119,7 @@ function playTopSearch(){
  const q=searchQ.trim().toLowerCase();
  if(!q)return;
  if(!SONGS.length)return toast('Songs are still loading…');
- let pool=searchTab==='Weddings'?SONGS.filter(isWedding):searchTab==='Videos'?videoCand():audioSongs();
+ let pool=searchTab==='Weddings'?playable().filter(isWedding):searchTab==='Videos'?videoCand():audioSongs();
  let songs=pool.map(s=>[matchScore(s,q),s]).filter(x=>x[0]>0)
   .sort((a,b)=>b[0]-a[0]||byDate(a[1],b[1])).map(x=>x[1]);
  if(searchTab==='Videos')songs=songs.filter(s=>clsOf(s)==='video');
@@ -2124,6 +2198,7 @@ function peekNext(){
 function preloadNext(force){
  if(settings.dataSaver)return;
  const pre=$('#mediaNext');if(!pre||!cur)return;
+ if(window._xfadeOld&&pre===window._xfadeOld)return;/* fading out now */
  const nx=peekNext();
  if(!nx||nx.id===cur.id||!nx.playable||downloads.has(nx.id)){
   if(pre.dataset.id){pre.removeAttribute('src');pre.dataset.id='';try{pre.load()}catch(e){}}return}
@@ -2142,8 +2217,13 @@ function preloadNext(force){
 /* Similar songs for autoplay / single-song queue: same singer and same
    album first, then followed/liked, then new. Never repeats a song
    already in the queue or just played. */
+const _simCache=new Map();
 function similarList(seed,n,exclude){
  exclude=exclude||new Set();
+ const _sk=seed.id+'|'+n+'|'+[...exclude].join(',')+'|'+liked.size+'|'+followed.size
+  +'|'+disliked.size+'|'+notInterested.size+'|'+SONGS.length
+  +'|'+(typeof EXTRA!=='undefined'&&EXTRA.kidsOn?1:0);
+ const _hit=_simCache.get(_sk);if(_hit)return _hit;
  const recentHist=new Set(history.slice(0,20));
  let pool;
  if(isWedding(seed)){const w=weddings().find(x=>x.list.some(y=>y.id===seed.id));
@@ -2171,7 +2251,8 @@ function similarList(seed,n,exclude){
  const out=[],seen=new Set();
  for(const x of scored){if(out.length>=n)break;if(seen.has(x.id))continue;
   seen.add(x.id);out.push(x)}
- return out}
+ if(_simCache.size>60)_simCache.clear();
+ _simCache.set(_sk,out);return out}
 function whyFor(x){
  if(queueManual.has(x.id))return 'Added by you';
  const w=queueWhy.get(x.id);if(w)return w;
@@ -2325,7 +2406,7 @@ function queueAddSheet(){
    <div class="a">${kindOf(x)} • ${esc(x.artist)}</div></div>
    <button class="btnG" style="padding:7px 13px;font-size:12.5px" data-act="qNextPick" data-id="${esc(x.id)}">Play next</button></div>`).join('')
    ||empty('search','No songs found','Try another name.')};
- inp.oninput=render;render();
+ let _qt=0;inp.oninput=()=>{clearTimeout(_qt);_qt=setTimeout(render,120)};render();
  setTimeout(()=>inp.focus(),80);
 }
 
@@ -2371,14 +2452,18 @@ async function start(s,openIt=true,opts={}){
   const pre=$('#mediaNext');
   const canSwap=pre&&pre.dataset.id===s.id&&pre.dataset.q===effQuality()&&pre.readyState>=2&&!downloads.has(s.id)
     &&!(opts.resumeAt>1);
+  const _xf=(window._xfadePending&&canSwap&&pre!==m)?window._xfadePending:null;
+  window._xfadePending=null;window._xfadeOld=null;
   if(canSwap&&pre!==m){
-   const old=m;old.pause();
+   const old=m;
    old.id='mediaNext';pre.id='media';
-   old.dataset.id='';old.removeAttribute('src');try{old.load()}catch(e){}
+   if(_xf){window._xfadeOld=old}/* old song keeps playing, fading out */
+   else{old.pause();old.dataset.id='';old.removeAttribute('src');
+    try{old.load()}catch(e){}}
    m=pre;m.muted=false;
   }
   m.dataset.id=s.id;m.poster=ownCoverUrl(s);m.playbackRate=rate;
-  m.muted=false;m.volume=1;
+  m.muted=false;m.volume=_xf?0:1;
   const seekTo=()=>{if(opts.resumeAt>1&&Math.abs(m.currentTime-opts.resumeAt)>1){try{m.currentTime=opts.resumeAt}catch(e){}}};
   const go=()=>{seekTo();
    if(opts.autoplay===false){m.load();const onMeta=()=>{seekTo();m.removeEventListener('loadedmetadata',onMeta)};m.addEventListener('loadedmetadata',onMeta);updatePlay()}
@@ -2615,10 +2700,12 @@ async function commentsSheet(id){const s=byId(id);if(!s)return;
  let items=null,err='';
  try{
   const mine=(comments[id]||[]).slice().reverse();
-  for(const c of mine)await fetch('/api/comments',{method:'POST',
+  let _mineOk=true;
+  for(const c of mine){const _r=await fetch('/api/comments',{method:'POST',
    headers:{'content-type':'application/json'},
-   body:JSON.stringify({song:id,text:c.text})}).catch(()=>{});
-  if(mine.length){delete comments[id];saveAll()}
+   body:JSON.stringify({song:id,text:c.text})}).catch(()=>null);
+   if(!_r||!_r.ok)_mineOk=false}
+  if(mine.length&&_mineOk){delete comments[id];saveAll()}/* never drop the local copy on a 503 */
   const r=await fetch('/api/comments?song='+encodeURIComponent(id));
   const j=await r.json().catch(()=>({}));
   if(!r.ok)throw new Error(j.error||'Comments could not load');
@@ -3059,7 +3146,7 @@ document.addEventListener('click',e=>{
     !(window._kidsBypass&&Date.now()<window._kidsBypass)){
   const gated=['account','settings','signOut','admin','notif','openList',
    'artist','artistCur','albumGo','weddingGo','profiles','parentPin',
-   'premiumOpen','carOpen','importPlaylist','feedback','adminHealth'];
+   'premiumOpen','carOpen','importPlaylist','feedback','adminHealth','cast'];
   if(gated.includes(act)){
    e.preventDefault();e.stopPropagation();
    const clone=el.cloneNode(true);clone.style.display='none';
@@ -3321,7 +3408,7 @@ document.addEventListener('click',e=>{
    if(k==='hiQuality'){settings.quality=settings.hiQuality?'High':'Normal';
     if(settings.hiQuality)settings.dataSaver=false}
    if(k==='dataSaver'&&settings.dataSaver)settings.hiQuality=false;
-   _playCache=null;saveAll();applyNotif();
+   invalidateCaches();saveAll();applyNotif();
    if(k==='carAuto'){if(window.armCarAuto)armCarAuto();
     toast(settings.carAuto?'Car mode will open when Bluetooth audio connects, if the browser allows it':'Automatic car mode off')}
    if(window._inSmartDl&&window.smartDlSheet)smartDlSheet();else settingsSheet();}
@@ -3523,8 +3610,8 @@ document.addEventListener('error',e=>{const t=e.target;
 load();
 fetch('/api/artists').then(r=>r.ok?r.json():[]).then(rows=>{
  if(!Array.isArray(rows)||!rows.length)return;
- DIRARTISTS=rows.map(a=>({name:a.name,cover:a.cover||a.artist_img||'',
-  en:a.enName||'',he:a.heName||''}));
+ DIRARTISTS=rows.map(a=>({name:decodeEnt(a.name||''),cover:a.cover||a.artist_img||'',
+  en:decodeEnt(a.enName||''),he:decodeEnt(a.heName||'')}));
  _dirHay={};DIRNAME.clear();for(const d of DIRARTISTS){_dirHay[d.name]=d.en+' '+d.he;for(const n of [d.name,d.en,d.he]){const k=norm0(n);if(k&&!DIRNAME.has(k))DIRNAME.set(k,d.name);}}
  _artCache=null;
  if(view==='seeall'&&seeKind==='artists')seeAllPage('artists',seeFrom);
@@ -3564,7 +3651,18 @@ window.__ymExtra=()=>EXTRA;
 window.__ymMergeExtra=d=>{if(d&&typeof d==='object'){for(const k of Object.keys(EXTRA)){
   if(d[k]===undefined||k==='kidsOn')continue;
   if((k==='parentPinHash'||k==='kidsPinHash')&&!d[k]&&EXTRA[k])continue;
-  EXTRA[k]=d[k]}store.set('extra',EXTRA)}};
+  EXTRA[k]=d[k]}
+ /* Kids safety wins: a server "kids on" (set on another phone) turns
+    Kids on here too; a server "off" never turns a local Kids off —
+    leaving Kids here still needs the parent PIN. */
+ if(d.kidsOn===true&&!EXTRA.kidsOn){EXTRA.kidsOn=true;
+  document.body.classList.add('kids');
+  if(typeof cur!=='undefined'&&cur&&typeof isKidsSong==='function'&&!isKidsSong(cur)){
+   const m=document.querySelector('#media');if(m)m.pause();
+   cur=null;queue=[];qi=0;const mn=$('#mini');if(mn)mn.style.display='none';
+   document.body.classList.add('no-mini');document.body.classList.remove('has-mini')}
+  if(window.kidsHome&&typeof SONGS!=='undefined'&&SONGS.length)kidsHome()}
+ store.set('extra',EXTRA)}};
 const saveExtra=()=>{store.set('extra',EXTRA);syncAccount()};
 const rid=p=>p+Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 async function api(path,opts){const r=await fetch(path,Object.assign({headers:{'content-type':'application/json'}},opts||{}));
@@ -3678,7 +3776,7 @@ function addSongsSheet(target){/* target: {kind:'pl',i} | {kind:'wed',plan,part}
    +list.map(s=>`<button class="srow" data-act="addSongPick" data-id="${esc(s.id)}">${imgTag(s)}
    <span style="flex:1;min-width:0">${esc(s.name)}<div class="mut">${esc(s.artist)}</div></span>${ic('add')}</button>`).join('')
    ||empty('search','No songs found','Try a singer name.')};
- inp.oninput=render;render();setTimeout(()=>inp.focus(),60)}
+ let _at=0;inp.oninput=()=>{clearTimeout(_at);_at=setTimeout(render,120)};render();setTimeout(()=>inp.focus(),60)}
 function importPlaylistSheet(){sheet(`<h3>Import playlist</h3>
  <div style="padding:0 20px 10px;color:var(--mut);line-height:1.55">Paste a YidMusic playlist link, a song link, or a list of song names (one on each line). We match them to songs here.</div>
  <div class="sin"><textarea id="impTxt" rows="5" placeholder="Paste link or song names…"></textarea></div>
@@ -3700,19 +3798,51 @@ async function importPlaylist(text){text=(text||'').trim();if(!text)return toast
  const songIds=[...text.matchAll(/[?&]song=([^&\s]+)/g)]
   .map(m=>{try{return decodeURIComponent(m[1])}catch(e){return m[1]}}).filter(id=>byId(id));
  if(songIds.length)return saveImported('Imported playlist',songIds);
- const lines=text.split(/\n+/).map(x=>x.trim()).filter(x=>x&&!x.startsWith('#'));
- const ids=[];for(const line of lines.slice(0,200)){const q=norm0(line);if(!q)continue;
-  const hit=audioSongs().find(s=>s._nn===q)||audioSongs().find(s=>s._nn.includes(q)||q.includes(s._nn));
+ /* A lone link that did not open above is a failed link, not a song
+    name: never name-match its URL words into a junk playlist (that
+    is what a 503 from the import endpoint used to produce). */
+ if(!text.includes('\n')&&/^(https?:\/\/|www\.)/i.test(text))
+  return toast('That link could not import right now. Try again in a moment.');
+ const rawLines=text.split(/\n+/).map(x=>x.trim()).filter(Boolean);
+ const lines=[];
+ for(const raw of rawLines){
+  if(/^#EXTINF/i.test(raw)){const t=raw.includes(',')?raw.slice(raw.indexOf(',')+1).trim():'';
+   if(t)lines.push(t);continue}/* M3U title line is the real name */
+  if(raw.startsWith('#'))continue;
+  if(/^(https?:\/\/|www\.)/i.test(raw))continue;/* URL junk */
+  if(/\.(mp3|m4a|aac|wav|flac|ogg|opus|mp4|m3u8?)(\?.*)?$/i.test(raw)
+     ||/^(\/|\.\.?\/|[a-z]:\\)/i.test(raw))continue;/* file-path junk */
+  lines.push(raw.replace(/\.(mp3|m4a|aac|wav|flac|ogg|opus)$/i,'')
+   .replace(/^\d{1,3}[.)\-]\s*/,''))}
+ const pool=audioSongs(),ids=[];
+ for(const line of lines.slice(0,200)){
+  const q=norm0(decodeEnt(line));if(q.length<3)continue;
+  /* strict matching only: exact, or a real substring both ways with
+     enough length — a 1-2 letter title used to match every line */
+  const hit=pool.find(s=>s._nn===q)
+   ||pool.find(s=>s._nn.length>=4&&q.length>=4&&(s._nn.includes(q)||q.includes(s._nn)));
   if(hit&&!ids.includes(hit.id))ids.push(hit.id)}
  if(ids.length)return saveImported('Imported playlist',ids);
  toast('No songs matched. Check the link or names and try again.')}
-function saveImported(name,ids){ids=[...new Set(ids)].filter(id=>byId(id));
+function saveImported(name,ids,extra){
+ name=decodeEnt(String(name||'Imported playlist')).replace(/\s+/g,' ').trim().slice(0,60)||'Imported playlist';
+ ids=[...new Set((Array.isArray(ids)?ids:[]).filter(id=>typeof id==='string'))]
+  .filter(id=>byId(id)).slice(0,500);
  if(!ids.length)return toast('That playlist has no songs that play here yet');
- const p={id:rid('pl'),name,ids,created:Date.now(),imported:true};
+ /* importing the same playlist again merges into it, no twins */
+ const ex=playlists.find(p=>p.name.trim().toLowerCase()===name.toLowerCase());
+ if(ex){const before=ex.ids.length;
+  ex.ids=[...new Set([...ex.ids,...ids])];ex.updated=Date.now();
+  saveAll();closeSheet();
+  toast(ex.ids.length>before?'Imported '+plural(ex.ids.length-before,'new song','new songs')+' into '+name
+   :'Already in your library');
+  playlistPage(playlists.indexOf(ex));return}
+ const p=Object.assign({id:rid('pl'),name,ids,created:Date.now(),imported:true},extra||{});
  playlists.push(p);saveAll();closeSheet();toast('Imported '+plural(ids.length,'song'));
  playlistPage(playlists.length-1)}
 function sharedPlaylistPage(d,token){closeSheet();closePlayer();view='list';
- const ids=(d.ids||[]).filter(id=>byId(id));curList={title:d.name,ids,sub:''};nav();
+ d.name=decodeEnt(d.name||'Shared playlist');d.by=decodeEnt(d.by||d.ownerName||'');
+ const ids=[...new Set(d.ids||[])].filter(id=>byId(id));curList={title:d.name,ids,sub:''};nav();
  main.innerHTML=`<div class="backRow"><button class="tbtn" data-act="go" data-v="library">${ic('back')}</button><span class="bt">Shared playlist</span></div>
  <div class="hero sq">${quad(ids,true)}<h1>${esc(d.name||'Shared playlist')}</h1>
  <div class="meta">${d.by||d.ownerName?'By '+esc(d.by||d.ownerName)+' • ':''}${plural(ids.length,'song','songs and videos')}</div>
@@ -3725,7 +3855,7 @@ function sharedPlaylistPage(d,token){closeSheet();closePlayer();view='list';
 
 /* ---------- notifications (derived, bell + badge) ---------- */
 function localNotifications(){const items=[],now=Date.now(),win=30*864e5;
- const fresh=SONGS.filter(s=>s.added&&now-s.added<win&&s.playable&&
+ const fresh=SONGS.filter(s=>s.added&&now-s.added<win&&s.playable&&!restrictedHidden(s)&&
   !(s.date&&s.added-s.date>365*864e5));
  if(settings.notifAlbums!==false){const byAlb=new Map();
   for(const s of fresh){if(clsOf(s)!=='album')continue;
@@ -3760,7 +3890,7 @@ async function getNotifications(){const j=await apiTry('/api/notifications?limit
    const ids=x.song_ids||x.ids||[];
    const first=ids.map(byId).find(Boolean);
    /* thumbnail = the song's own cover; a raw server cover path broke */
-   return{key:x.key,type:x.type,at:x.at,title:x.title,sub:x.artist||x.sub||'',
+   return{key:x.key,type:x.type,at:x.at,title:decodeEnt(x.title||''),sub:decodeEnt(x.artist||x.sub||''),
    cover:first?ownCoverUrl(first)
     :(x.cover&&String(x.cover).startsWith('/api/cover/')?x.cover:'/api/cover/yidmusic?v=12'),
    coverId:first?first.id:'yidmusic',
@@ -3769,9 +3899,10 @@ async function getNotifications(){const j=await apiTry('/api/notifications?limit
  _notifCache=localNotifications();return _notifCache}
 const notifUnread=items=>items.filter(x=>!EXTRA.notifRead.includes(x.key)&&x.at>EXTRA.notifSeenAt).length;
 function paintBellBadge(n){const b=$('#bellBtn');if(!b)return;
+ if(EXTRA.kidsOn)n=0;/* no notifications surface in Kids mode */
  let bd=b.querySelector('.bdg');if(!bd){bd=document.createElement('span');bd.className='bdg';b.appendChild(bd)}
  bd.textContent=n>9?'9+':n;bd.style.display=n&&settings.notif?'grid':'none'}
-async function refreshBell(){if(!settings.notif)return paintBellBadge(0);
+async function refreshBell(){if(EXTRA.kidsOn||!settings.notif)return paintBellBadge(0);
  const j=await apiTry('/api/notifications?count=1');
  if(j&&typeof j.unread==='number')return paintBellBadge(j.unread);
  paintBellBadge(notifUnread(_notifCache||localNotifications()))}
@@ -4052,6 +4183,11 @@ async function checkParentPin(cb){const stored=EXTRA.parentPinHash||EXTRA.kidsPi
     saveExtra();return cb(pin)}
    if(r.status===401||r.status===403){
     const e=$('#pinErr');if(e)e.textContent='That PIN is not right. Try again.';return false}
+   if(r.status!==404&&r.status!==501){
+    /* 503/offline: the server may hold a PIN we cannot check right
+       now. Whatever was typed must NOT become the new PIN. */
+    const e=$('#pinErr');if(e)e.textContent='Could not check the PIN right now. Kids mode stays on — try again in a moment.';
+    return false}
    EXTRA.parentPinHash=await hashPin(pin);EXTRA.kidsPinHash=EXTRA.parentPinHash;
    saveExtra();
    await apiStatus('/api/me/kids/pin',{method:'POST',body:JSON.stringify({pin})});
@@ -4075,7 +4211,7 @@ async function setKidsMode(on){if(on){await ensureParentPin(async()=>{
     document.body.classList.remove('has-mini');closePlayer()}
    else if(queue.length){const keep=queue.filter(isKidsSong);
     qi=Math.max(0,keep.findIndex(x=>cur&&x.id===cur.id));queue=keep}
-   document.body.classList.add('kids');closeSheet();kidsHome();
+   document.body.classList.add('kids');applyNotif();paintBellBadge(0);closeSheet();kidsHome();
    const r=await apiStatus('/api/me/kids',{method:'POST',body:JSON.stringify({on:true})});
    toast(r.ok?'Kids mode on':'Kids mode on here — the account will catch up when it answers')})}
  else checkParentPin(async pin=>{
@@ -4084,7 +4220,7 @@ async function setKidsMode(on){if(on){await ensureParentPin(async()=>{
    if(!r.ok&&r.status!==404&&r.status!==501){
     toast('Could not turn Kids mode off — it is still on. Try again.');return}
    EXTRA.kidsOn=false;saveExtra();
-   document.body.classList.remove('kids');closeSheet();nav();go('home');
+   document.body.classList.remove('kids');closeSheet();nav();applyNotif();refreshBell();go('home');
    toast('Kids mode off')})}
 function kidsHome(){view='kids';nav();stopSamples();closePlayer();
  const list=kidsSongs(),sing=list.filter(s=>clsGroup(s)==='audio');
@@ -4107,28 +4243,44 @@ function kidsHome(){view='kids';nav();stopSamples();closePlayer();
 const PROFILE_COLORS=['#ff0033','#2563eb','#0ea5a4','#f59e0b','#db2777','#7c3aed'];
 function ensureProfiles(){if(!EXTRA.profiles.length){
   EXTRA.profiles=[{id:'pf-main',name:(ME&&ME.name)||'Me',kind:'parent',color:PROFILE_COLORS[0]}];
-  EXTRA.activeProfile='pf-main';saveExtra()}}
+  EXTRA.activeProfile='pf-main';saveExtra()}
+ if(!EXTRA.profiles.some(p=>p.id===EXTRA.activeProfile)){
+  EXTRA.activeProfile=EXTRA.profiles[0].id;saveExtra()}}
 const activeProfile=()=>{ensureProfiles();
  return EXTRA.profiles.find(p=>p.id===EXTRA.activeProfile)||EXTRA.profiles[0]};
 function snapshotProfile(){EXTRA.profileData[EXTRA.activeProfile]={
- liked:[...liked],disliked:[...disliked],history,playlists:JSON.parse(JSON.stringify(playlists)),
- followed:[...followed],savedLib:[...savedLib]}}
+ liked:[...liked],disliked:[...disliked],history:[...history],
+ playlists:JSON.parse(JSON.stringify(playlists)),
+ followed:[...followed],savedLib:[...savedLib],
+ downloads:[...downloads],notInterested:[...notInterested],recent:[...recent]}}
 function loadProfileData(id){const d=EXTRA.profileData[id];
- if(!d){liked=new Set();disliked=new Set();history=[];playlists=[];followed=new Set();savedLib=new Set()}
- else{liked=new Set(d.liked||[]);disliked=new Set(d.disliked||[]);history=d.history||[];
-  playlists=d.playlists||[];followed=new Set(d.followed||[]);savedLib=new Set(d.savedLib||[])}
- _playCache=null;saveAll();nav()}
+ if(!d){liked=new Set();disliked=new Set();history=[];playlists=[];followed=new Set();savedLib=new Set();
+  downloads=new Set();notInterested=new Set();recent=[]}
+ else{liked=new Set(d.liked||[]);disliked=new Set(d.disliked||[]);history=[...(d.history||[])];
+  playlists=JSON.parse(JSON.stringify(d.playlists||[]));followed=new Set(d.followed||[]);
+  savedLib=new Set(d.savedLib||[]);
+  if(Array.isArray(d.downloads))downloads=new Set(d.downloads);
+  if(Array.isArray(d.notInterested))notInterested=new Set(d.notInterested);
+  if(Array.isArray(d.recent))recent=[...d.recent]}
+ invalidateCaches();saveAll();nav()}
 async function switchProfile(id){ensureProfiles();const p=EXTRA.profiles.find(x=>x.id===id);
  if(!p||id===EXTRA.activeProfile)return closeSheet();
  const cur=activeProfile();
  const doSwitch=async()=>{snapshotProfile();EXTRA.activeProfile=id;saveExtra();
-  loadProfileData(id);closeSheet();
+  loadProfileData(id);snapshotProfile();closeSheet();
+  /* kidsOn change is SAVED (it was not: reload lost Kids after a
+     profile switch, and a parent profile could stay in Kids) */
+  if(p.kind==='kid'){EXTRA.kidsOn=true;document.body.classList.add('kids')}
+  else if(EXTRA.kidsOn){EXTRA.kidsOn=false;document.body.classList.remove('kids')}
+  saveExtra();
   await apiTry('/api/me/profile',{method:'POST',body:JSON.stringify({profileId:id})});
-  if(p.kind==='kid'&&!EXTRA.kidsOn){EXTRA.kidsOn=true;document.body.classList.add('kids');kidsHome()}
-  else if(p.kind!=='kid'&&EXTRA.kidsOn){EXTRA.kidsOn=false;document.body.classList.remove('kids');go('home')}
-  else go('home');
+  if(p.kind==='kid')kidsHome();else go('home');
   toast('Now using '+p.name)};
- if(cur.kind==='kid'||p.kind==='parent')checkParentPin(doSwitch);else doSwitch()}
+ /* entering a kids profile with no parent PIN set would let the kid
+    set the exit PIN: a parent sets it first */
+ const gatedSwitch=()=>{if(cur.kind==='kid'||p.kind==='parent')checkParentPin(doSwitch);else doSwitch()};
+ if(p.kind==='kid'&&!EXTRA.parentPinHash&&!EXTRA.kidsPinHash)ensureParentPin(gatedSwitch);
+ else gatedSwitch()}
 function profilesSheet(){ensureProfiles();const act=activeProfile();
  sheet(`<h3>Family profiles</h3>
  <div style="padding:0 20px 10px;color:var(--mut);line-height:1.55">Everyone gets their own Liked music, playlists and history on this account.</div>`
@@ -4365,10 +4517,12 @@ async function commentsPage(id){const s=byId(id);if(!s)return;cmtSong=id;
  sheet(`<h3>Comments</h3><div class="empty" style="padding:26px">Loading comments…</div>`);
  let items=null,err='',songLikes=null;
  try{const mine=(comments[id]||[]).slice().reverse();
-  for(const c of mine)await fetch('/api/comments',{method:'POST',
+  let _mineOk=true;
+  for(const c of mine){const _r=await fetch('/api/comments',{method:'POST',
    headers:{'content-type':'application/json'},
-   body:JSON.stringify({song:id,text:c.text})}).catch(()=>{});
-  if(mine.length){delete comments[id];saveAll()}
+   body:JSON.stringify({song:id,text:c.text})}).catch(()=>null);
+   if(!_r||!_r.ok)_mineOk=false}
+  if(mine.length&&_mineOk){delete comments[id];saveAll()}/* never drop the local copy on a 503 */
   const r=await fetch('/api/comments?song='+encodeURIComponent(id));
   const j=await r.json().catch(()=>({}));
   if(!r.ok)throw new Error(j.error||'Comments could not load');
@@ -4492,12 +4646,13 @@ async function shareWedding(){const p=EXTRA.weddingPlans.find(x=>x.id===window._
  toast('Making your link…');
  const j=await apiTry('/api/playlists/share',{method:'POST',body:JSON.stringify(
   {playlistId:p.id,name:p.name+' — wedding',ids:ids.slice(0,500),showName:true})});
+ const _fbUrl=!(j&&j.url);
  const url=(j&&j.url)||location.origin+'/?pldata='+b64e({name:p.name+' — wedding',ids:ids.slice(0,500),
   by:(ME&&ME.name)||''});
  const lines=WED_PARTS.map(([k,label],i)=>{const l=(p.parts[k]||[]).map(byId).filter(Boolean);
   return (i+1)+'. '+label+' ('+l.length+' songs)'+(l.length?': '+l.map(s=>s.name).join(', '):'')}).join('\n');
  sheet(`<h3>Share with band</h3>
- <div class="linkbox">${ic('share')}<div class="m"><b>Anyone with the link can listen</b>
+ <div class="linkbox">${ic('share')}<div class="m"><b>Anyone with the link can listen</b>${_fbUrl?'<div class="mut">The server did not answer, so this link carries the song list inside it and cannot be turned off later.</div>':''}
  <div class="mut">${esc(url)}</div></div></div>
  <div style="padding:0 20px;color:var(--mut);line-height:1.6;white-space:pre-wrap;font-size:13.5px">${esc(lines)}</div>
  <div class="sbtns" style="justify-content:flex-start;padding:14px 20px;flex-wrap:wrap">
@@ -4553,7 +4708,7 @@ function settingsAdditions(){return `<h3>Notifications</h3>`
  +`<h3>Sound</h3>`
  +srow('eq','Equalizer','eqOpen','',EXTRA.eq.on?EXTRA.eq.preset:'Off')
  +setRow('gapless','Gapless playback','Next song starts with no gap')
- +`<button class="srow" data-act="crossfadeMenu"><span>Crossfade<div class="mut">${settings.crossfade?settings.crossfade+' seconds':'Off'}</div></span></button>`
+ +`<button class="srow" data-act="crossfadeMenu"><span>Crossfade<div class="mut">${settings.crossfade?settings.crossfade+' seconds — songs overlap at the end':'Off'}</div></span></button>`
  +`<h3>Data & quality</h3>`
  +setRow('dataSaver','Data saver','Less data: no video, no preloading')
  +setRow('hiQuality','High quality','Best sound; uses more data')
@@ -4634,7 +4789,10 @@ async function adminHealthSheet(){sheet('<h3>YidMusic health</h3><div class="emp
  +rowH('Albums',fmtN(counts.albums)+' albums • '+fmtN(counts.artists)+' artists',counts.albums>0)
  +`<h3>This phone</h3>`
  +rowH('Downloads',plural(downloads.size,'song')+' saved on this phone',true)
- +rowH('Connection',(navigator.onLine?'Online':'Offline')+(connType()?' • '+connType():''),navigator.onLine)
+ +rowH('Connection',!navigator.onLine?'Offline on this phone'
+   :songsHead.ok?'Online'+(connType()?' • '+connType():'')
+   :'This phone is online, but the YidMusic server did not answer',
+   navigator.onLine&&songsHead.ok)
  +srow('settings','Admin settings','admin','','Online now, sign-ups, people')
  +srow('comment','Feedback','adminFeedback','','From the app and the website')
  +'</div>')}
@@ -4664,13 +4822,43 @@ const _start0=start;
 start=function(s,openIt,opts){_statCur=null;_statSec=0;_statCounted=false;
  if(settings.dataSaver&&s&&s.hasVideo)mode='song';
  const r=_start0(s,openIt,opts);
- if(settings.crossfade){const m=media();if(m){m.volume=0;
-  const t0=Date.now(),dur=settings.crossfade*1000;
-  const iv=setInterval(()=>{if(!cur||cur.id!==s.id){clearInterval(iv);return}
-   const p=Math.min(1,(Date.now()-t0)/dur);m.volume=p;
-   if(p>=1)clearInterval(iv)},100)}}
+ /* No fade-in here: crossfade is a real overlap at song end (below),
+    not every song starting silent. Manual taps/resume stay instant. */
  if(EXTRA.eq.on)eqApply();
  paintClipChip();paintCar();return r};
+/* Real crossfade: when the current song is `crossfade` seconds from
+   its end and the next song is already preloaded in the spare player,
+   start the next song NOW and overlap them — old fades out on the
+   spare element while the new one fades in. If the next song is not
+   preloaded (slow connection / data saver), playback just switches
+   normally at the end; nothing pretends to crossfade. */
+let _xfadeFor=null,_xfadeIv=0;
+function maybeCrossfade(){
+ const m=media();
+ if(!settings.crossfade||!cur||!m||m.paused||!m.duration||queue.length<2)return;
+ if(repeatMode===2||sleepMode==='song'||clipState)return;
+ if(_xfadeFor&&_xfadeFor!==cur.id)_xfadeFor=null;
+ if(_xfadeFor===cur.id)return;
+ const left=m.duration-m.currentTime;
+ const dur=Math.min(settings.crossfade,m.duration/3);
+ if(left>dur+0.4||left<0.3)return;
+ const nx=peekNext(),pre=$('#mediaNext');
+ if(!nx||nx.id===cur.id||!pre||pre.dataset.id!==nx.id||pre.readyState<3)return;
+ _xfadeFor=cur.id;
+ window._xfadePending={dur:Math.max(0.3,left)};
+ next(true);
+ const old=window._xfadeOld,nw=media(),target=cur&&cur.id;
+ if(!old||!nw||old===nw){window._xfadePending=null;return}
+ const t0=Date.now(),ms=left*1000;
+ clearInterval(_xfadeIv);
+ _xfadeIv=setInterval(()=>{
+  const p=Math.min(1,(Date.now()-t0)/ms);
+  const done=p>=1||!cur||cur.id!==target||nw.paused||old.ended;
+  if(done){clearInterval(_xfadeIv);_xfadeIv=0;
+   try{old.pause();old.dataset.id='';old.removeAttribute('src');old.load()}catch(e){}
+   if(cur&&cur.id===target&&!nw.paused)nw.volume=1;
+   window._xfadeOld=null;preloadNext(true);return}
+  nw.volume=p;old.volume=Math.max(0,1-p)},50)}
 const _next0=next;
 next=function(auto){if(sleepMode==='song'&&auto){sleepFire();return}
  if(radioState&&!radioState.paused&&qi>=queue.length-4)extendRadio();
@@ -4691,7 +4879,7 @@ function kidsSearch(){view='kidSearch';nav();closePlayer();
   const list=kidsSongs().filter(s=>!q||s._nn.includes(q)||s._na.includes(q)||matchScore(s,inp.value.toLowerCase())>0);
   res.innerHTML=list.slice(0,40).map(s=>row(s)).join('')
    ||empty('kid','No kids songs found','Try another name.')};
- inp.oninput=render;render();navTrack()}
+ let _kt=0;inp.oninput=()=>{clearTimeout(_kt);_kt=setTimeout(render,120)};render();navTrack()}
 function kidsMine(){view='kidMine';nav();closePlayer();
  const mine=SONGS.filter(s=>liked.has(s.id)&&isKidsSong(s));
  const hist=history.map(byId).filter(s=>s&&isKidsSong(s));
@@ -4722,9 +4910,7 @@ setInterval(()=>{statsTick();
  if(settings.gapless&&cur&&!m.paused&&m.duration&&queue.length>1&&
   m.duration-m.currentTime<15){const nx=queue[(qi+1)%queue.length];
   if(nx&&nx.id!==cur.id)warm(nx.id)}
- if(settings.crossfade&&cur&&!m.paused&&m.duration&&queue.length>1){
-  const left=m.duration-m.currentTime;
-  if(left<settings.crossfade&&left>0.2)m.volume=Math.max(0.05,left/settings.crossfade)}
+ maybeCrossfade()
 },500);
 
 /* ---------- share links in: playlist / clip / wedding ---------- */
@@ -4791,9 +4977,7 @@ document.addEventListener('click',async e=>{
   playlistShareSheet(i);break}
  case 'saveShared':{const d=window._sharedPending;if(!d)break;
   if(v)await apiTry('/api/playlists/shared/save',{method:'POST',body:JSON.stringify({token:v})});
-  const p={id:rid('pl'),name:d.name,ids:d.ids,created:Date.now(),fromShare:true,sharedBy:d.by};
-  playlists.push(p);saveAll();toast('Saved to your library');
-  playlistPage(playlists.length-1);break}
+  saveImported(d.name,d.ids,{fromShare:true,sharedBy:d.by});break}
  case 'downloadPlaylist':{stop();const p=playlists[+el.dataset.i];if(!p)break;
   const todo=p.ids.filter(x=>byId(x)&&byId(x).playable&&!downloads.has(x));
   if(!todo.length){toast('Already downloaded');break}
@@ -4899,6 +5083,8 @@ document.addEventListener('click',async e=>{
  case 'profileCreate':{const name=(($('#pfName')||{}).value||'').trim();
   if(!name){toast('Write a name first');break}
   if(EXTRA.profiles.length>=6){toast('Up to 6 profiles');break}
+  if(EXTRA.profiles.some(p=>p.name.trim().toLowerCase()===name.toLowerCase())){
+   toast('There is already a profile with that name');break}
   const add=()=>{EXTRA.profiles.push({id:rid('pf'),name,kind:window._pfKind||'parent',
     color:PROFILE_COLORS[EXTRA.profiles.length%PROFILE_COLORS.length]});
    saveExtra();apiTry('/api/me/profiles',{method:'POST',
@@ -4941,6 +5127,7 @@ document.addEventListener('click',async e=>{
   toast('Audio quality: '+(v==='Very'?'Very high':v));
   settingsSheet();break}
  case 'crossfadeMenu':sheet('<h3>Crossfade</h3>'
+  +'<div style="padding:0 20px 10px;color:var(--mut);line-height:1.55">The next song starts before this one ends and they overlap. Works when the next song is already loaded ahead; on a slow connection songs switch normally.</div>'
   +[0,2,4,6].map(s=>srow(settings.crossfade===s?'check':'note',s?s+' seconds':'Off','crossfadeSet',`data-v="${s}"`)).join(''));break;
  case 'crossfadeSet':settings.crossfade=+v;saveAll();settingsSheet();break;
  case 'eqOpen':eqSheet();break;
