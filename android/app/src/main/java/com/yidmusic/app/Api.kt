@@ -315,11 +315,11 @@ class Api(ctx: Context) {
         // not be bounced to a generic failure for a busy second.
         // Signup is not retried (it may have landed).
         var lastErr: Exception? = null
-        for (attempt in 0..1) {
+        for (attempt in 0..3) {
             try {
                 val (code, txt) = req(path, "POST", body)
-                if (code >= 500 && attempt == 0 && !path.contains("signup")) {
-                    Thread.sleep(1500); continue
+                if (code >= 500 && attempt < 3 && !path.contains("signup")) {
+                    Thread.sleep(1500L * (1 shl attempt)); continue
                 }
                 val d = try { JSONObject(txt) } catch (e: Exception) { JSONObject() }
                 if (code != 200) return null to (d.str("error") ?: "Sign-in failed. Try again.")
@@ -327,7 +327,7 @@ class Api(ctx: Context) {
                 return User(u.strOr("name", "Listener"), u.strOr("email", ""), u.str("role"), u.str("photo")) to null
             } catch (e: Exception) {
                 lastErr = e
-                if (attempt == 0 && !path.contains("signup")) { Thread.sleep(1500); continue }
+                if (attempt < 3 && !path.contains("signup")) { Thread.sleep(1500L * (1 shl attempt)); continue }
                 throw e
             }
         }

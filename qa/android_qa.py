@@ -2052,12 +2052,12 @@ class Driver:
             # server isolate that has not seen the new account yet
             # (run38). Waiting and resubmitting cannot mask a real
             # wrong password.
-            if _attempt < 4 and err and any(k in err.lower() for k in
+            if _attempt < 8 and err and any(k in err.lower() for k in
                     ("sign-in failed", "no connection", "try again",
                      "email or password is wrong")):
                 print(f"sign-in attempt {_attempt} got {err!r}; "
                       "retrying submit")
-                self._sleep(5 * _attempt)
+                self._sleep(min(30, 5 * (2 ** (_attempt - 1))))
                 return self.sign_in(_attempt + 1)
             self.record("sign in with QA account", "fail",
                         f"bottom bar never appeared after submit "
