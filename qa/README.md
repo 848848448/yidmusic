@@ -140,3 +140,5 @@ Checks are unchanged in coverage: every label, marker, selected
 state and playback proof is still verified from a hierarchy dump in
 `com.yidmusic.app`, and any failure is a hard failure with a
 `QA FAIL` annotation.
+
+Rerun note: run 42 was cancelled at the 40-minute workflow timeout with no verdict; this change retriggers QA on the same app code.
