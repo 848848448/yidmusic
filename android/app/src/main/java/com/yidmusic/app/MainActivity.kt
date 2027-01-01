@@ -292,8 +292,6 @@ class MainActivity : ComponentActivity() {
         liked = setOf("liked"); disliked = setOf("disliked"); saved = setOf("saved"); downloaded = setOf("downloaded")
         history = (prefs.getString("history", "") ?: "").split(",").filter { it.isNotBlank() }.toMutableList()
         loadAdditions()
-        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
-            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
         root = FrameLayout(this); root.setBackgroundColor(BG)
         root.layoutDirection = View.LAYOUT_DIRECTION_LTR
         root.isFocusable = true; root.isFocusableInTouchMode = true
@@ -546,6 +544,7 @@ class MainActivity : ComponentActivity() {
             }
             override fun onPlayerError(error: PlaybackException) {
                 try {
+                    if (userPaused) return
                     val c = controller ?: return
                     val id = c.currentMediaItem?.mediaId
                     // 409 = not copied yet, 404/410 = gone: retrying the
@@ -584,7 +583,9 @@ class MainActivity : ComponentActivity() {
         // Never land a skip on a preview/sample clip: it ends or
         // stalls before verification and reads as a dead mix head
         // (QA41 Daily Mix title "Kol Dodi - Preview").
-        while (nextIndex in queue.indices && nextIndex <= queueIndex + 5 &&
+        val inPreviewQueue = queue.getOrNull(queueIndex)?.isPreviewLike == true
+        while (!inPreviewQueue && nextIndex in queue.indices &&
+            nextIndex <= queueIndex + 5 &&
             queue[nextIndex].isPreviewLike) nextIndex++
         if (nextIndex !in queue.indices) nextIndex = queueIndex + 1
         if (nextIndex in queue.indices) {
@@ -1413,7 +1414,7 @@ class MainActivity : ComponentActivity() {
                     queue = videos; queueIndex = i; pendingSong = s; userPaused = false
                     // Stream first, overlay second (same frame): the
                     // player build must not delay the first bytes.
-                    try { playQueue(videos, i, showMini = false) } catch (e: Throwable) {}
+                    try { playQueue(videos, i, showMini = false, explicitTap = true) } catch (e: Throwable) {}
                     try { openPlayer() } catch (e: Throwable) { refreshMini() }
                 }
                 card.safeClick { playSample() }
@@ -2129,7 +2130,7 @@ class MainActivity : ComponentActivity() {
             cardDivider(card)
             settingsRow(card, Icon.LOGOUT, "Sign out", danger = true) {
                 AlertDialog.Builder(this).setTitle("Sign out?").setPositiveButton("Sign out") { _, _ ->
-                    controller?.stop(); controller?.clearMediaItems(); queue = emptyList(); refreshMini()
+                    clearPlaybackState(); refreshMini()
                     presenceTimer?.let { ui.removeCallbacks(it) }
                     exec.execute { api.signOut() }; authGen++; user = null
                     prefs.edit().remove("userName").remove("userEmail").apply()
@@ -2331,6 +2332,13 @@ class MainActivity : ComponentActivity() {
     private var pendingSong: Song? = null
     private fun currentSong(): Song? = pendingSong ?: controller?.currentMediaItem?.mediaId?.let { Catalog.byId[it] }
         ?: queue.getOrNull(queueIndex)
+    // One stop path: pendingSong must die with the queue, or
+    // currentSong() resurrects the mini after dismiss/sign-out.
+    private fun clearPlaybackState() {
+        pendingSong = null; queue = emptyList(); queueIndex = -1
+        stallId = null; lastMiniKey = null; userPaused = false
+        try { controller?.stop(); controller?.clearMediaItems() } catch (e: Throwable) {}
+    }
     private fun mediaItem(s: Song): MediaItem {
         val uri = if (downloaded.contains(s.id) && Downloads.has(this, s.id)) Uri.fromFile(Downloads.file(this, s.id)) else Uri.parse(s.streamUrl)
         val meta = MediaMetadata.Builder().setTitle(s.title).setArtist(s.artist).setAlbumTitle(s.album)
@@ -2343,7 +2351,7 @@ class MainActivity : ComponentActivity() {
     private var windowStart = 0; private var windowEnd = 0
     private fun playSong(list: List<Song>, s: Song) {
         val i = list.indexOfFirst { it.id == s.id }
-        if (i >= 0) playQueue(list, i) else playQueue(listOf(s) + list, 0)
+        if (i >= 0) playQueue(list, i, explicitTap = true) else playQueue(listOf(s) + list, 0, explicitTap = true)
     }
     // A song tap must always end with a visible player or mini: a
     // failure starting playback must not stop the player opening, and
@@ -2362,7 +2370,7 @@ class MainActivity : ComponentActivity() {
         // building the full overlay (artwork, actions, up-next) on
         // the main thread before prepare() delayed the stream start
         // itself (QA instant start 34.2s against a 15s budget).
-        try { playQueue(useList, useIndex, showMini = false) } catch (e: Throwable) {
+        try { playQueue(useList, useIndex, showMini = false, explicitTap = true) } catch (e: Throwable) {
             Log.e("YidMusic", "play start failed", e) }
         try { openPlayer() } catch (e: Throwable) {
             Log.e("YidMusic", "player open failed", e); refreshMini() }
@@ -2372,14 +2380,14 @@ class MainActivity : ComponentActivity() {
     private var playGen = 0
     private var queueExtended = true
     private fun playQueue(list: List<Song>, start: Int, keepSkips: Boolean = false,
-                          showMini: Boolean = true) {
+                          showMini: Boolean = true, explicitTap: Boolean = false) {
         if (list.isEmpty() || start !in list.indices) return
         // A queue played from its head (mix/playlist/radio) must
         // never open on a preview/sample clip when a full song
         // follows: it stalls/ends before verification and reads
         // as a dead Daily Mix head ("Kol Dodi - Preview", QA41/43).
         // An explicitly tapped preview (start > 0, Samples) plays.
-        if (start == 0 && list[0].isPreviewLike) {
+        if (!explicitTap && start == 0 && list[0].isPreviewLike) {
             val full = (1..minOf(5, list.lastIndex))
                 .firstOrNull { !list[it].isPreviewLike }
             if (full != null) { playQueue(list, full, keepSkips, showMini); return }
@@ -2527,7 +2535,8 @@ class MainActivity : ComponentActivity() {
             // on instead of eating the whole verify (QA43 instant
             // 25.8s, buffering 0->0, skips 0). Deliberate user
             // pause is the only exemption.
-            if (elapsed >= 6000 && pos <= 2000 && !userPaused) {
+            val startDeadline = if (queue.getOrNull(queueIndex)?.isVideo == true) 12000L else 6000L
+            if (elapsed >= startDeadline && pos <= 2000 && !userPaused) {
                 stallId = null
                 skipUnplayable("This song is taking too long. Skipping\u2026")
                 return false
@@ -2579,7 +2588,7 @@ class MainActivity : ComponentActivity() {
                 // 500ms and still increasing is a late start, not a
                 // stall -- the frozen checks below guard it instead
                 // of this blunt deadline killing it at 5s.
-                elapsed >= 4000 && pos <= 500 && !c.isPlaying -> {
+                elapsed >= (if (queue.getOrNull(queueIndex)?.isVideo == true) 10000L else 4000L) && pos <= 500 && !c.isPlaying -> {
                     stallId = null
                     skipUnplayable("This song is taking too long. Skipping\u2026")
                     return false
@@ -2788,8 +2797,8 @@ class MainActivity : ComponentActivity() {
                         dy > dp(44) && abs(dy) > abs(dx) -> {
                             mini.animate().translationY(mini.height.toFloat()).alpha(0f).setDuration(180)
                                 .withEndAction {
-                                    controller?.stop(); controller?.clearMediaItems()
-                                    queue = emptyList(); mini.translationY = 0f; mini.alpha = 1f; refreshMini()
+                                    clearPlaybackState()
+                                    mini.translationY = 0f; mini.alpha = 1f; refreshMini()
                                 }.start() }
                         dx < -dp(64) -> { mini.translationY = 0f; seekNextSong() }
                         dx > dp(64) -> { mini.translationY = 0f; seekPrevSong() }
@@ -2986,8 +2995,6 @@ class MainActivity : ComponentActivity() {
                             // must not pause the start (an accidental
                             // second tap on the row behind the player
                             // landed here and froze QA at 0:00).
-                            if (controller?.playbackState == Player.STATE_BUFFERING &&
-                                controller?.playWhenReady == true) return@setOnTouchListener true
                             val wasPlaying = playerWantsPlay()
                             togglePlayback()
                             flashIcon.set(if (wasPlaying) Icon.PAUSE else Icon.PLAY, Color.WHITE)

@@ -1337,12 +1337,16 @@ class Driver:
                 if getattr(self, "_dump_via_tty", None) is True:
                     break  # known route, non-idle UI: caller retries
                 self._dump_via_tty = False
-            self.shell("uiautomator", "dump",
+            self.shell("rm", "-f", "/sdcard/qa_window_dump.xml",
+                       timeout=12)
+            rc_dump, _, _ = self.shell("uiautomator", "dump",
                        "/sdcard/qa_window_dump.xml", timeout=12)
             rc, out, _ = self.adb("exec-out", "cat",
                                   "/sdcard/qa_window_dump.xml",
                                   timeout=12)
             xml_text = out.decode("utf-8", "replace")
+            if rc_dump != 0 or rc != 0 or "<hierarchy" not in xml_text:
+                xml_text = ""
             break
         self._stat("hierarchy dump", time.time() - t0)
         if not hasattr(self, "_dump_secs"):
@@ -1372,7 +1376,8 @@ class Driver:
         return "\n".join(
             f"{'[click] ' if n.clickable else ''}"
             f"text={n.text!r} desc={n.desc!r} id={n.resource_id!r} "
-            f"class={n.cls} bounds={n.bounds}"
+            f"class={n.cls} bounds={n.bounds} sel={n.selected} "
+            f"chk={n.checked} pkg={n.package}"
             for n in nodes if n.label or n.resource_id)
 
     def capture(self, label: str, nodes=None):
@@ -2237,9 +2242,10 @@ class Driver:
         # as unselected (run11 Samples/Library). One retap if the
         # first tap landed during a rebuild and never registered.
         def _selected(ns):
-            n = best_match(ns, label, exact=True, prefer_bottom=True,
-                           package=self.package)
-            return n if (n and (n.selected or n.checked)) else None
+            cands = [n for n in in_package(ns, self.package)
+                     if n.label == label and (n.selected or n.checked)
+                     and n.bounds and n.center[1] > (self.screen_h or 2400) * 0.7]
+            return cands[0] if cands else None
         ok = False
         tap_diag = []
         for tap_try in (1, 2, 3):
@@ -3106,7 +3112,9 @@ class Driver:
             paused, _ms = self.wait_media_paused(timeout=5)
         nodes, _ = self.dump()
         found = visible_control(nodes, "Play", self.screen_w,
-                                self.screen_h, package=self.package)
+                                self.screen_h, package=self.package) or \
+            next((n for n in in_package(nodes, self.package)
+                  if n.label == "Play"), None)
         ok_pause = bool(paused and found)
         nodes, shot, hier = self.capture("song-paused", nodes=nodes)
         self.record("pause song", "pass" if ok_pause else "fail",
@@ -3190,7 +3198,7 @@ class Driver:
             print(f"samples tap {attempt + 1} on {target.desc!r} "
                   f"at {(x, y)} bounds={target.bounds}")
             self.tap(x, y, settle=0.4)
-            sample_title = card.desc[len("Sample video: "):]
+            sample_title = target.desc[len("Sample video: "):]
             # Media session first: a dump here costs ~5s and may
             # miss the overlay, and retapping card coordinates
             # through an open player pauses it (QA47).
