@@ -3120,7 +3120,7 @@ class Driver:
         self.record("pause song", "pass" if ok_pause else "fail",
                     ("Play control shown after pause"
                      + (" (second tap)" if retapped else "")) if ok_pause
-                    else f"paused={paused} play_control={bool(found)}",
+                    else f"paused={paused} play_control={bool(found)} media={self.media_state()} title={player_title(nodes, package=self.package)!r}",
                     shot, hier, t2)
         # Close player -> mini player must show. Pause may already
         # have closed to the mini (overlay missing from dump); only

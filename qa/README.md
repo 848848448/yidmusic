@@ -144,3 +144,5 @@ state and playback proof is still verified from a hierarchy dump in
 Rerun note: run 42 was cancelled at the 40-minute workflow timeout with no verdict; this change retriggers QA on the same app code.
 
 QA rerun after launcher ANR infra failure run51.
+
+QA rerun after run53 pause/mini failure.
