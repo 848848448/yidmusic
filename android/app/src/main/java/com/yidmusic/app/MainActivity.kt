@@ -457,7 +457,13 @@ class MainActivity : ComponentActivity() {
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 try {
-                    if (!playWhenReady && reason != Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM)
+                    // Only a deliberate user pause counts. Audio-focus
+                    // loss / becoming-noisy / remote pauses also flip
+                    // playWhenReady, and marking those userPaused made
+                    // checkStartStall disarm itself at once -- QA43 sat
+                    // buffering 20s with skips 0 and never recovered.
+                    if (!playWhenReady &&
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
                         userPaused = true
                     if (playWhenReady) {
                         userPaused = false
@@ -2066,6 +2072,16 @@ class MainActivity : ComponentActivity() {
     private fun playQueue(list: List<Song>, start: Int, keepSkips: Boolean = false,
                           showMini: Boolean = true) {
         if (list.isEmpty() || start !in list.indices) return
+        // A queue played from its head (mix/playlist/radio) must
+        // never open on a preview/sample clip when a full song
+        // follows: it stalls/ends before verification and reads
+        // as a dead Daily Mix head ("Kol Dodi - Preview", QA41/43).
+        // An explicitly tapped preview (start > 0, Samples) plays.
+        if (start == 0 && list[0].isPreviewLike) {
+            val full = (1..minOf(5, list.lastIndex))
+                .firstOrNull { !list[it].isPreviewLike }
+            if (full != null) { playQueue(list, full, keepSkips, showMini); return }
+        }
         try {
             closeOverlays()
             queue = list; queueIndex = start; pendingSong = list[start]; videoMode = list[start].isVideo; retriedId = null; if (!keepSkips) consecutiveSkips = 0
@@ -2203,6 +2219,17 @@ class MainActivity : ComponentActivity() {
             }
             val frozenFor = System.currentTimeMillis() -
                 maxOf(stallPosChangedAt, stallStartedAt)
+            // Absolute start deadline: whatever state the player
+            // claims (buffering, ready, playing, paused-by-focus),
+            // a start that has not passed 2s in 6s is dead. Move
+            // on instead of eating the whole verify (QA43 instant
+            // 25.8s, buffering 0->0, skips 0). Deliberate user
+            // pause is the only exemption.
+            if (elapsed >= 6000 && pos <= 2000 && !userPaused) {
+                stallId = null
+                skipUnplayable("This song is taking too long. Skipping\u2026")
+                return false
+            }
             if (!c.playWhenReady) {
                 if (userPaused) {
                     // Deliberate pause: never skip under the listener.
@@ -3581,7 +3608,8 @@ class MainActivity : ComponentActivity() {
                         val m = try { madeForYouMixes(likedSnap, followedSnap, historySnap, dislikedSnap) }
                             catch (e: Throwable) { emptyList() }
                         ui.post {
-                            val songs = m.getOrNull(index)?.second.orEmpty()
+                            val raw = m.getOrNull(index)?.second.orEmpty()
+                            val songs = raw.filter { fullSong(it) }.ifEmpty { raw }
                             if (songs.isNotEmpty()) { playQueue(songs, 0); openPlayer() }
                             else toast("No songs here yet.") } }
                 }
