@@ -387,6 +387,9 @@ def make_driver():
     d.dismiss_update_dialog = lambda nodes=None: False
     d.dismiss_notification_dialog = lambda nodes=None: False
     d.crash_dialog = lambda nodes: ""
+    d.media_state = lambda: None
+    d.shell = lambda *a, **kw: (0, "")
+    d._player_expected_open = False
     return d
 
 
@@ -601,7 +604,7 @@ class TestCascadeSteps(unittest.TestCase):
                  bounds=(40, 80, 160, 200)),
         ]
         closed = inside_nodes()
-        dumps = iter([player, closed])
+        dumps = iter([closed])
         d.ensure_in_app = lambda context="", timeout=45: \
             (player if context == "close player" else closed, True)
         d.dump = lambda label=None: (next(dumps), "")
@@ -610,7 +613,7 @@ class TestCascadeSteps(unittest.TestCase):
             tapped.append(n.label) or True
         d.back = lambda settle=1.0: self.fail("Back must not close player")
         qa.Driver.close_player_overlay(d)
-        self.assertEqual(tapped, ["Pause", "Close player"])
+        self.assertEqual(tapped, ["Close player"])
 
     def test_close_player_node_filtered_by_package(self):
         foreign = node(desc="Close player", package=SETTINGS,
@@ -684,7 +687,7 @@ class TestCascadeSteps(unittest.TestCase):
         d.back = lambda settle=0.7: self.fail("Back must not close player")
         self.assertTrue(qa.Driver.tap_bottom_bar(d, "Library",
                                                  evidence=False))
-        self.assertEqual(events, ["Pause", "Close player",
+        self.assertEqual(events, ["Close player",
                                   ("bar", 945, 2350)])
         self.assertEqual(d.records[-1][1], "pass")
 
@@ -831,21 +834,35 @@ class TestSpeedPaths(unittest.TestCase):
         self.assertTrue(value)
 
     def test_verify_playing_polls_without_pid_or_repeated_audio(self):
+        # QA47: proof polls the media session, never hierarchy dumps.
         d = make_driver()
-        def frame(pos):
-            return [app_node("Pause", (470, 1900, 610, 2040)),
-                    node(text=f"0:{pos:02d}", desc="Playback position",
-                         package=PKG, bounds=(0, 1700, 200, 1800))]
-        dumps = iter([frame(0), frame(1), frame(2)])
-        d.dump = lambda label=None: (next(dumps), "")
+        frames = iter([
+            {"title": "Song", "state": 3, "position_ms": 0},
+            {"title": "Song", "state": 3, "position_ms": 1000},
+            {"title": "Song", "state": 3, "position_ms": 2000}])
+        d.media_state = lambda: next(frames)
+        d.dump = lambda label=None: self.fail("no dump during playback")
         d.app_pid = lambda: self.fail("no pidof per poll")
         audio = []
         d.audio_active = lambda: audio.append(1) or False
         ok, detail, _ = qa.Driver.verify_playing(d, "song", timeout=30,
                                                  poll=0)
-        self.assertTrue(ok)
+        self.assertTrue(ok, detail)
         self.assertIn("advanced", detail)
         self.assertLessEqual(len(audio), 1)
+
+    def test_parse_media_session_our_package_only(self):
+        text = """package=com.example.other
+      state=PlaybackState {state=3, position=9000, speed=1.0}
+        android.media.metadata.TITLE=Other
+      package=com.yidmusic.app
+      state=PlaybackState {state=2, position=35000, speed=0.0}
+        android.media.metadata.TITLE=Heilige Shefelech
+"""
+        ms = qa.parse_media_session(text, package=PKG)
+        self.assertEqual(ms["title"], "Heilige Shefelech")
+        self.assertEqual(ms["state"], 2)
+        self.assertEqual(ms["position_ms"], 35000)
 
     def test_final_state_no_dumpsys_when_hierarchy_in_app(self):
         d = make_driver()
@@ -1095,7 +1112,7 @@ class TestSongTapRobustness(unittest.TestCase):
         d.wait_for = wait_for
         d.tap_bottom_bar = lambda label, evidence=True, force=False: True
         d.wait_catalog = lambda timeout=45: (home_nodes, True)
-        d.verify_playing = lambda label, timeout=30, poll=0.1, seed_nodes=None: \
+        d.verify_playing = lambda label, timeout=30, poll=0.1, seed_nodes=None, **kw: \
             (True, "position advanced", player)
         d.ensure_in_app = lambda context="", timeout=45: (dump()[0], True)
         d._capture_nodes = home_nodes
@@ -1341,25 +1358,27 @@ class TestRun21Failures(unittest.TestCase):
         self.assertIn("TimeoutError", body)
 
     def test_verify_playing_resumes_paused_ready_player(self):
-        # Run21 Samples: ready, buffered, position stuck at 23,
-        # pwr false. Verify taps Play once, then still requires
-        # the position to advance.
         d = make_driver()
-        def frame(pos, control):
-            return [node(desc="Player: Clip by Singer", package=PKG,
-                         bounds=(0, 0, 1080, 2400)),
-                    app_node(control, (470, 1900, 610, 2040)),
-                    node(text=f"0:{pos:02d}", desc="Playback position",
-                         package=PKG, bounds=(0, 1700, 200, 1800))]
-        dumps = iter([frame(23, "Play"), frame(23, "Pause"),
-                      frame(25, "Pause")])
-        d.dump = lambda label=None: (next(dumps), "")
+        frame = [node(desc="Player: Clip by Singer", package=PKG,
+                      bounds=(0, 0, 1080, 2400)),
+                 app_node("Play", (470, 1900, 610, 2040))]
+        frames = iter([
+            {"title": "Clip", "state": 2, "position_ms": 23000},
+            {"title": "Clip", "state": 2, "position_ms": 23000},
+            {"title": "Clip", "state": 2, "position_ms": 23000},
+            {"title": "Clip", "state": 2, "position_ms": 23000},
+            {"title": "Clip", "state": 2, "position_ms": 23000},
+            {"title": "Clip", "state": 2, "position_ms": 23000},
+            {"title": "Clip", "state": 2, "position_ms": 23000},
+            {"title": "Clip", "state": 3, "position_ms": 23000},
+            {"title": "Clip", "state": 3, "position_ms": 25000}])
+        d.media_state = lambda: next(frames)
+        d.dump = lambda label=None: (frame, "")
         taps = []
         d.tap_node = lambda n, settle=0.3, allow_foreign=False: \
             taps.append(n.label) or True
         ok, detail, _ = qa.Driver.verify_playing(
-            d, "sample", timeout=30, poll=0,
-            seed_nodes=frame(23, "Play"))
+            d, "sample", timeout=30, poll=0, seed_nodes=frame)
         self.assertTrue(ok, detail)
         self.assertEqual(taps, ["Play"])
         self.assertIn("23s -> 25s", detail)
@@ -1389,7 +1408,7 @@ class TestRun23Failures(unittest.TestCase):
         taps = []
         d.tap = lambda x, y, settle=0.3: taps.append((x, y)) or True
         d.tap_node = lambda n, settle=0.3, allow_foreign=False: True
-        d.verify_playing = lambda label, timeout=30, seed_nodes=None: \
+        d.verify_playing = lambda label, timeout=30, seed_nodes=None, **kw: \
             (True, "position advanced 0s -> 2s", opened)
         qa.Driver.exercise_samples(d)
         self.assertEqual(len(taps), 2)
@@ -1462,27 +1481,27 @@ class TestRun52967103868(unittest.TestCase):
 
     def test_samples_advancing_without_pause_verifies_no_play_tap(self):
         d = make_driver()
-        dumps = iter([self._frame(24, "Play"), self._frame(32, "Play")])
-        d.dump = lambda label=None: (next(dumps), "")
+        frames = iter([
+            {"title": "Clip", "state": 3, "position_ms": 24000},
+            {"title": "Clip", "state": 3, "position_ms": 32000}])
+        d.media_state = lambda: next(frames)
+        d.dump = lambda label=None: self.fail("no dump during playback")
         d.tap_node = lambda n, settle=0.3, allow_foreign=False: \
             self.fail("must not tap Play while position advances")
         ok, detail, _ = qa.Driver.verify_playing(
             d, "sample", timeout=30, poll=0,
             seed_nodes=self._frame(21, "Play"))
         self.assertTrue(ok, detail)
-        self.assertIn("21s -> 24s", detail)
+        self.assertIn("24s -> 32s", detail)
 
     def test_song_frozen_at_zero_with_pause_still_fails(self):
-        # State playing + buffered + Pause shown is NOT proof when
-        # the position never leaves 0:00.
         d = make_driver()
-        frame = self._frame(0, "Pause") + [
-            node(desc="Playback state: playing buffered 72s",
-                 package=PKG, bounds=(0, 1850, 1080, 1851))]
-        d.dump = lambda label=None: (frame, "")
+        d.media_state = lambda: {"title": "Clip", "state": 3,
+                                 "position_ms": 0}
         d.audio_active = lambda: False
         ok, detail, _ = qa.Driver.verify_playing(
-            d, "song", timeout=1, poll=0, seed_nodes=frame)
+            d, "song", timeout=1, poll=0,
+            seed_nodes=self._frame(0, "Pause"))
         self.assertFalse(ok)
         self.assertIn("position 0->0", detail)
 
@@ -1501,7 +1520,7 @@ class TestRun52967103868(unittest.TestCase):
         d.swipe_down_many = lambda count, settle=0.25: \
             downs.append(count) or True
         d.tap = lambda x, y, settle=0.3: True
-        d.verify_playing = lambda label, timeout=30, seed_nodes=None: \
+        d.verify_playing = lambda label, timeout=30, seed_nodes=None, **kw: \
             (True, "position advanced 0s -> 3s", [card])
         d.close_player_overlay = lambda: None
         qa.Driver.exercise_additions_home_explore(d)
@@ -1588,7 +1607,7 @@ class TestRun53019185087(unittest.TestCase):
         verifies = iter([
             (False, "playback not verified in 15s", player),
             (True, "position advanced 0s -> 3s", player)])
-        d.verify_playing = lambda label, timeout=30, seed_nodes=None: \
+        d.verify_playing = lambda label, timeout=30, seed_nodes=None, **kw: \
             next(verifies)
         d.close_player_overlay = lambda: None
         qa.Driver.exercise_additions_home_explore(d)
@@ -1597,7 +1616,7 @@ class TestRun53019185087(unittest.TestCase):
         self.assertEqual(daily[0][1], "pass")
         self.assertIn("Kol Dodi Preview", daily[0][2])
         self.assertIn("after Next", daily[0][2])
-        self.assertEqual(tapped, ["Next song"])
+        self.assertEqual(tapped, [])  # Next via media key
 
     def test_final_state_back_recovery_to_home(self):
         d = make_driver()
@@ -1693,29 +1712,26 @@ if __name__ == "__main__":
 
 class TestEmptyDumpRecovery(unittest.TestCase):
     def test_verify_playing_empty_dump_is_transient(self):
-        # Run16: one empty hierarchy (non-idle UI) read as "app left
-        # foreground (unknown)" and failed playback + cascaded.
+        # Media session answers after empty polls; no dump needed.
         d = make_driver()
-        def frame(pos):
-            return [app_node("Pause", (470, 1900, 610, 2040)),
-                    node(text=f"0:{pos:02d}", desc="Playback position",
-                         package=PKG, bounds=(0, 1700, 200, 1800))]
-        dumps = iter([[], frame(0), [], frame(2)])
-        d.dump = lambda label=None: (next(dumps), "")
-        d.foreground_package = lambda: PKG
-        d.ensure_in_app = lambda context="", timeout=25: \
-            self.fail("empty dump must not trigger relaunch")
+        frames = iter([None, None,
+                       {"title": "Song", "state": 3, "position_ms": 0},
+                       {"title": "Song", "state": 3,
+                        "position_ms": 2000}])
+        d.media_state = lambda: next(frames)
+        d.dump = lambda label=None: self.fail("no dump during playback")
         ok, detail, _ = qa.Driver.verify_playing(d, "song", timeout=30,
                                                  poll=0)
         self.assertTrue(ok, detail)
 
     def test_verify_playing_confirmed_foreign_still_fails(self):
+        # No media session and no Pause/audio proof: still fails.
         d = make_driver()
-        dumps = iter([[], []])
-        d.dump = lambda label=None: (next(dumps), "")
-        d.foreground_package = lambda: LAUNCHER
-        d.ensure_in_app = lambda context="", timeout=25: (inside_nodes(), True)
-        ok, detail, _ = qa.Driver.verify_playing(d, "song", timeout=30,
+        d.media_state = lambda: None
+        d.dump = lambda label=None: ([], "")
+        d.audio_active = lambda: False
+        ok, detail, _ = qa.Driver.verify_playing(d, "song", timeout=3,
                                                  poll=0)
         self.assertFalse(ok)
-        self.assertIn("left foreground", detail)
+        self.assertIn("not verified", detail)
+

@@ -1642,28 +1642,133 @@ class MainActivity : ComponentActivity() {
 
     fun norm(s: String): String = normCache.getOrPut(s) { normRaw(s) }
     private val normMarksRe = Regex("[\u0591-\u05C7]")
+    private val normApostropheRe = Regex("['\u2019\u2018`\u00B4\u05F3\u05F4]")
+    private val normVavRe = Regex("ו{2,}")
+    private val normYodRe = Regex("י{2,}")
     private val normPunctRe = Regex("[^\\p{L}\\p{N} ]")
     private val normSpaceRe = Regex("\\s+")
     private fun normRaw(s: String): String {
         var t = s.lowercase()
         // Strip Hebrew vowel points, fold final letters, unify Yiddish spellings.
         t = t.replace(normMarksRe, "")
+        // Apostrophes join, they do not split: don't -> dont, ר׳ -> ר.
+        t = t.replace(normApostropheRe, "")
         t = t.replace("ך", "כ").replace("ם", "מ").replace("ן", "נ").replace("ף", "פ").replace("ץ", "צ")
         t = t.replace("װ", "וו").replace("ױ", "וי").replace("ײ", "יי")
+        // Collapse double-vav / double-yod spellings (וויינבערגער and
+        // ויינבערגער, חיים and חיימ) so spelling variants land on one
+        // form on both the query side and the catalog side.
+        t = t.replace(normVavRe, "ו").replace(normYodRe, "י")
         return t.replace(normPunctRe, " ").replace(normSpaceRe, " ").trim()
     }
-    private val aliases = mapOf(
-        "hershy bleich" to "הערשי בלייך", "הערשי בלייך" to "hershy bleich",
-        "avraham fried" to "אברהם פריד", "אברהם פריד" to "avraham fried",
-        "yaakov shwekey" to "יעקב שוואקי", "יעקב שוואקי" to "yaakov shwekey",
-        "shmuel" to "שמואל", "שמואל" to "shmuel",
-        "mordechai" to "מרדכי", "מרדכי" to "mordechai",
-        "lipa" to "ליפא", "ליפא" to "lipa", "fried" to "פריד", "פריד" to "fried",
-        "shwekey" to "שוואקי", "שוואקי" to "shwekey", "ben david" to "בן דוד",
-        "michoel" to "מיכאל", "yossi" to "יוסי", "יוסי" to "yossi",
-        "dovid" to "דוד", "דוד" to "dovid", "chaim" to "חיים", "חיים" to "chaim",
-        "moshe" to "משה", "משה" to "moshe", "yankel" to "יענקל", "simcha" to "שמחה",
-        "nigun" to "ניגון", "ניגון" to "nigun", "wedding" to "חתונה", "חתונה" to "wedding")
+    // English <-> Hebrew/Yiddish equivalents: every form in a group
+    // matches every other form, in both directions. Forms are stored
+    // norm()-ed, so final-letter and double-vav/yod folding above
+    // already applies to them.
+    private val aliasGroups = listOf(
+        listOf("shalom", "שלום"), listOf("aleichem", "alechem", "עליכם"),
+        listOf("simcha", "simche", "שמחה"), listOf("simchas", "simchat", "שמחת"),
+        listOf("nigun", "niggun", "nigunim", "ניגון", "ניגונים"),
+        listOf("wedding", "weddings", "chasunah", "chasuna", "chasene", "חתונה", "חתונות"),
+        listOf("hora", "הארא", "הורה"), listOf("yidden", "yidn", "yiden", "יודן", "יידן"),
+        listOf("kalman", "kalmy", "kalmen", "קלמי", "קלמן"),
+        listOf("schwartz", "shwartz", "shvarts", "שווארץ", "שוורץ"),
+        listOf("gutman", "guttman", "גוטמאן", "גוטמן"),
+        listOf("falkowitz", "falkovits", "פאלקאוויטש", "פאלקאוויץ"),
+        listOf("schnitzler", "shnitzler", "שניצלער", "שניצלר"),
+        listOf("samet", "סאמעט", "סאמט"),
+        listOf("hershy", "hershi", "hersh", "הערשי", "הערש"),
+        listOf("zanvil", "zanvel", "זאנוויל", "זאנוועל"),
+        listOf("weinberger", "וויינבערגער", "ויינבערגער"),
+        listOf("lipa", "lippa", "ליפא"),
+        listOf("shabbos", "shabbat", "shabes", "שבת"),
+        listOf("choir", "makhela", "מקהלה", "מקהלת"),
+        listOf("acapella", "acappella", "אקאפלה", "אקאפעללא", "אקאפעלא"),
+        listOf("children", "kids", "kinder", "ילדים", "קינדער", "ילד"),
+        listOf("zemirot", "zmiros", "zemiros", "זמירות"),
+        listOf("dance", "dancing", "tants", "טאנץ", "טאנצן"),
+        listOf("kumzitz", "kumzits", "קומזיץ"),
+        listOf("menucha", "meniche", "מנוחה"),
+        listOf("mazel", "mazal", "מזל"), listOf("tov", "טוב"), listOf("yom", "יום"),
+        listOf("freilach", "freilich", "freylekh", "פריילאך", "פרייליך"),
+        listOf("chasidic", "hasidic", "chassidish", "חסידיש", "חסידי"),
+        listOf("chabad", "חבד"), listOf("breslov", "breslev", "ברסלב"),
+        listOf("sukkos", "sukkot", "סוכות"), listOf("pesach", "passover", "פסח"),
+        listOf("chanukah", "hanukkah", "chanuka", "חנוכה"),
+        listOf("purim", "פורים"), listOf("shavuot", "shavuos", "שבועות"),
+        listOf("kippur", "כיפור"), listOf("torah", "תורה"),
+        listOf("tehillim", "psalms", "תהילים"),
+        listOf("tefillah", "tefilla", "תפילה"), listOf("davening", "דאווענען"),
+        listOf("kaddish", "קדיש"), listOf("shema", "שמע"), listOf("hallel", "הלל"),
+        listOf("song", "songs", "שיר", "שירים"),
+        listOf("music", "muzik", "muzika", "מוזיק", "מוסיקה"),
+        listOf("singer", "zamar", "זינגער", "זמר"), listOf("album", "אלבום"),
+        listOf("melech", "king", "מלך"), listOf("hashem", "השם"),
+        listOf("baruch", "ברוך"), listOf("yehi", "יהי"), listOf("ani", "אני"),
+        listOf("kol", "קול"), listOf("bracha", "beracha", "blessing", "ברכה"),
+        listOf("mitzvah", "mitzva", "מצוה", "מצווה"),
+        listOf("chuppah", "chupa", "חופה"), listOf("kallah", "kala", "כלה"),
+        listOf("chosson", "chatan", "chosn", "חתן"),
+        listOf("badchan", "badchen", "בדחן"), listOf("grammen", "גראמען"),
+        listOf("march", "מארש"), listOf("waltz", "וואלץ"),
+        listOf("remix", "רימיקס"), listOf("medley", "מעדלי"),
+        listOf("bochur", "בחור"), listOf("bochurim", "בחורים"),
+        listOf("yeshiva", "ישיבה"), listOf("rebbe", "rabbi", "רבי"),
+        listOf("tzaddik", "tzadik", "צדיק"), listOf("geulah", "גאולה"),
+        listOf("moshiach", "mashiach", "messiah", "משיח"),
+        listOf("yerushalayim", "jerusalem", "ירושלים"), listOf("eretz", "ארץ"),
+        listOf("lechaim", "lchaim", "לחיים"),
+        listOf("rikud", "rikudim", "ריקוד", "ריקודים"),
+        listOf("sheva", "שבע"), listOf("brachos", "berachot", "ברכות"),
+        listOf("rosh", "ראש"), listOf("hashana", "hashanah", "השנה"),
+        listOf("avraham", "avrohom", "אברהם"), listOf("fried", "פריד"),
+        listOf("yaakov", "yakov", "יעקב"), listOf("shwekey", "שוואקי"),
+        listOf("shmuel", "שמואל"), listOf("mordechai", "mordche", "מרדכי"),
+        listOf("michoel", "michael", "מיכאל"), listOf("yossi", "yosi", "יוסי"),
+        listOf("dovid", "david", "דוד"), listOf("chaim", "חיים"),
+        listOf("moshe", "moishe", "משה"), listOf("yankel", "yankele", "יענקל"),
+        listOf("bleich", "בלייך"), listOf("schmeltzer", "שמעלצער"),
+        listOf("shloime", "shlomo", "שלמה"), listOf("yisroel", "yisrael", "ישראל"),
+        listOf("aharon", "aron", "אהרן"), listOf("eliezer", "אליעזר"),
+        listOf("yehuda", "יהודה"), listOf("naftali", "נפתלי"),
+        listOf("binyamin", "benjamin", "בנימין"), listOf("yosef", "joseph", "יוסף"),
+        listOf("menachem", "מנחם"), listOf("shimon", "שמעון"),
+        listOf("levi", "levy", "לוי"), listOf("cohen", "kohen", "כהן"),
+        listOf("mendy", "מענדי"), listOf("sruli", "שרולי"),
+        listOf("pinny", "פיני"), listOf("berri", "בערי"), listOf("ben", "בן"),
+        listOf("friedman", "פרידמאן"), listOf("goldman", "גאלדמאן"),
+        listOf("stern", "שטערן"), listOf("weiss", "weis", "ווייס"),
+        listOf("klein", "קליין"), listOf("horowitz", "horovitz", "הורוויץ"),
+        listOf("katz", "קאץ"), listOf("rosenberg", "ראזענבערג"),
+        listOf("feldman", "פעלדמאן"), listOf("stein", "שטיין"),
+        listOf("berger", "בערגער"), listOf("green", "גרין"),
+        listOf("weber", "וועבער"))
+    private val phraseAliasGroups = listOf(
+        listOf("hershy bleich", "הערשי בלייך"),
+        listOf("avraham fried", "אברהם פריד"),
+        listOf("yaakov shwekey", "יעקב שוואקי"),
+        listOf("mordechai ben david", "מרדכי בן דוד", "mbd"),
+        listOf("ben david", "בן דוד"),
+        listOf("lipa schmeltzer", "ליפא שמעלצער"),
+        listOf("kalmy schwartz", "kalman schwartz", "קלמי שווארץ"),
+        listOf("zanvil weinberger", "זאנוויל וויינבערגער"),
+        listOf("shalom aleichem", "שלום עליכם"),
+        listOf("mazel tov", "mazal tov", "מזל טוב"),
+        listOf("sheva brachos", "שבע ברכות"),
+        listOf("rosh hashana", "rosh hashanah", "ראש השנה"),
+        listOf("yom tov", "יום טוב"), listOf("simchas torah", "שמחת תורה"),
+        listOf("a capella", "אקאפלה"))
+    private fun buildAliasMap(groups: List<List<String>>): Map<String, List<String>> {
+        val m = HashMap<String, MutableSet<String>>()
+        for (g in groups) {
+            val forms = g.map { norm(it) }.filter { it.isNotBlank() }.distinct()
+            for (f in forms) m.getOrPut(f) { mutableSetOf() }
+                .addAll(forms.filter { it != f })
+        }
+        return m.mapValues { it.value.toList() }
+    }
+    private val wordAliases: Map<String, List<String>> by lazy { buildAliasMap(aliasGroups) }
+    private val phraseAliases: Map<String, List<String>> by lazy { buildAliasMap(phraseAliasGroups) }
     private fun editDist(a: String, b: String): Int {
         if (abs(a.length - b.length) > 2) return 99
         val dp = Array(a.length + 1) { IntArray(b.length + 1) }
@@ -1675,23 +1780,144 @@ class MainActivity : ComponentActivity() {
         }
         return dp[a.length][b.length]
     }
-    // Typo-tolerant in Hebrew, Yiddish and English: every query word must
-    // match a word in the field exactly, as a prefix, by alias, or within
-    // 1-2 edits for longer words.
-    private fun matches(q: String, vararg fields: String?): Boolean {
-        val nq = norm(q); if (nq.isBlank()) return false
-        val qWords = nq.split(" ").filter { it.isNotBlank() }
-        val hay = fields.filterNotNull().joinToString(" ") { norm(it) }
-        if (hay.contains(nq)) return true
-        aliases[nq]?.let { if (hay.contains(norm(it))) return true }
-        val hWords = hay.split(" ").filter { it.isNotBlank() }
-        return qWords.all { qw ->
-            val variants = listOf(qw) + listOfNotNull(aliases[qw]?.let { norm(it) })
-            variants.any { v ->
-                hWords.any { hw -> hw == v || hw.startsWith(v) || v.startsWith(hw) ||
-                    (v.length >= 4 && editDist(v, hw) <= if (v.length >= 7) 2 else 1) }
+    // Ranked search. A query is prepared once per search (not once per
+    // song): its words, each word's alias variants (literal first), and
+    // whole-phrase alias variants.
+    private class SearchQuery(val words: List<String>,
+        val variants: List<List<String>>, val phrases: List<String>)
+    private fun prepareSearch(q: String): SearchQuery? {
+        val nq = norm(q); if (nq.isBlank()) return null
+        val words = nq.split(" ").filter { it.isNotBlank() }
+        if (words.isEmpty()) return null
+        return SearchQuery(words,
+            words.map { w -> (listOf(w) + (wordAliases[w] ?: emptyList())).distinct() },
+            (listOf(nq) + (phraseAliases[nq] ?: emptyList())).distinct())
+    }
+    // Score tiers by field role: 0 = title/name, 1 = artist,
+    // 2 = album/cls/tags. Exact title/name > starts with the phrase >
+    // every word exact > word prefix > substring > typo. An exact
+    // artist is strong (880: under an exact/starting title, over a
+    // title that merely contains the words), so searching a singer
+    // puts the singer and then their songs first. A match that only
+    // works through an alias scores a little under the same literal
+    // match. 0 = no match: every query word must match somewhere.
+    private val tierExact = intArrayOf(1000, 880, 500)
+    private val tierStarts = intArrayOf(900, 800, 470)
+    private val tierPhraseIn = intArrayOf(840, 760, 440)
+    private val tierReordered = intArrayOf(860, 750, 460)
+    private val tierWordExact = intArrayOf(800, 730, 450)
+    private val tierPrefix = intArrayOf(650, 590, 400)
+    private val tierReversePrefix = intArrayOf(560, 510, 370)
+    private val tierSubstring = intArrayOf(540, 500, 360)
+    private val tierTypo1 = intArrayOf(380, 340, 220)
+    private val tierTypo2 = intArrayOf(300, 270, 180)
+    // Best score for one query word (with its alias variants) in one
+    // already-norm()-ed field.
+    private fun wordFieldScore(variants: List<String>, fieldWords: List<String>, role: Int): Int {
+        var best = 0
+        for ((vi, v) in variants.withIndex()) {
+            val penalty = if (vi == 0) 0 else 20
+            var s = 0
+            for (hw in fieldWords) {
+                val cand = when {
+                    hw == v -> tierWordExact[role]
+                    v.length >= 2 && hw.startsWith(v) -> tierPrefix[role]
+                    hw.length >= 4 && v.startsWith(hw) && v.length - hw.length <= 3 ->
+                        tierReversePrefix[role]
+                    v.length >= 3 && hw.contains(v) -> tierSubstring[role]
+                    else -> 0
+                }
+                if (cand > s) s = cand
+                if (s == tierWordExact[role]) break
             }
+            // Typo tolerance on the literal form only (Hebrew, Yiddish
+            // and English alike): 1 edit, or 2 for longer words. Alias
+            // forms are already exact spellings, and typo-checking
+            // every alias against every word of every song is the one
+            // expensive path in a full-catalog scan.
+            if (s == 0 && vi == 0 && v.length >= 4) {
+                val allowed = if (v.length >= 7) 2 else 1
+                for (hw in fieldWords) {
+                    if (abs(v.length - hw.length) > allowed) continue
+                    val d = editDist(v, hw)
+                    if (d in 1..allowed) {
+                        val cand = if (d == 1) tierTypo1[role] else tierTypo2[role]
+                        if (cand > s) s = cand
+                        if (s == tierTypo1[role]) break
+                    }
+                }
+            }
+            if (s > 0 && s - penalty > best) best = s - penalty
+            if (best == tierWordExact[role]) break
         }
+        return best
+    }
+    // Whole-phrase score for one already-norm()-ed field: exact,
+    // starts with the phrase at a word boundary, the phrase inside
+    // the field in order, or the same words in another order.
+    // Shorter fields rank over longer ones inside a tier.
+    private fun phraseFieldScore(sq: SearchQuery, field: String,
+                                 fieldWords: List<String>, role: Int): Int {
+        val extraWords = maxOf(0, fieldWords.size - sq.words.size)
+        val lengthPenalty = minOf(24, extraWords * 4)
+        var best = 0
+        for ((pi, p) in sq.phrases.withIndex()) {
+            val penalty = if (pi == 0) 0 else 20
+            val s = when {
+                field == p -> tierExact[role] - penalty
+                field.startsWith("$p ") -> tierStarts[role] - penalty - lengthPenalty
+                p.contains(" ") && (field.contains(" $p ") || field.endsWith(" $p")) ->
+                    tierPhraseIn[role] - penalty - lengthPenalty
+                else -> 0
+            }
+            if (s > best) best = s
+        }
+        if (sq.words.size >= 2 && fieldWords.size == sq.words.size &&
+            sq.variants.all { variants -> variants.any { it in fieldWords } }) {
+            val s = tierReordered[role] - lengthPenalty
+            if (s > best) best = s
+        }
+        return best
+    }
+    private fun searchScore(sq: SearchQuery, primary: String?,
+                            secondary: String? = null, extra: String? = null): Int {
+        val fields = listOfNotNull(
+            primary?.let { 0 to norm(it) },
+            secondary?.let { 1 to norm(it) },
+            extra?.let { 2 to norm(it) })
+            .filter { it.second.isNotBlank() }
+            .map { Triple(it.first, it.second,
+                it.second.split(" ").filter { w -> w.isNotBlank() }) }
+        if (fields.isEmpty()) return 0
+        var phraseBest = 0
+        for ((role, field, fieldWords) in fields) {
+            val s = phraseFieldScore(sq, field, fieldWords, role)
+            if (s > phraseBest) phraseBest = s
+        }
+        // Every query word must match in some field (title word +
+        // artist word is a match); the average of each word's best
+        // field score ranks cross-field matches under same-field
+        // ones. A whole-phrase alias match (mbd, a capella) stands
+        // even when its words do not match one by one.
+        var wordTotal = 0
+        for (variants in sq.variants) {
+            var best = 0
+            for ((role, _, fieldWords) in fields) {
+                val s = wordFieldScore(variants, fieldWords, role)
+                if (s > best) best = s
+                if (best == tierWordExact[0]) break
+            }
+            if (best == 0) return phraseBest
+            wordTotal += best
+        }
+        return maxOf(wordTotal / sq.words.size, phraseBest)
+    }
+    private fun matches(q: String, vararg fields: String?): Boolean {
+        val sq = prepareSearch(q) ?: return false
+        if (fields.isEmpty()) return false
+        val extra = fields.drop(2).filterNotNull().joinToString(" ")
+        return searchScore(sq, fields[0], fields.getOrNull(1),
+            extra.ifBlank { null }) > 0
     }
     private fun showSearch() {
         Log.i("YidMusic", "search open")
@@ -1719,13 +1945,23 @@ class MainActivity : ComponentActivity() {
         val scroll = ScrollView(this); scroll.overScrollMode = View.OVER_SCROLL_NEVER
         scroll.addView(results); l.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
     fun renderSearchResults(results: LinearLayout, overlay: FrameLayout, q: String,
-        songs: List<Song>, albums: List<Album>, artists: List<Artist>, weds: List<Wedding>) {
+        songs: List<Song>, albums: List<Album>, artists: List<Artist>, weds: List<Wedding>,
+        topSongScore: Int = 0, topArtistScore: Int = 0) {
         if (songs.isEmpty() && albums.isEmpty() && artists.isEmpty() && weds.isEmpty()) {
             results.addView(emptyState(Icon.SEARCH, "No results for \"$q\"",
                 "Check the spelling, or try the singer's name."))
             return
         }
-        artists.firstOrNull()?.let { a ->
+        // Top result is the best artist against the best song by
+        // score (the lists arrive ranked); the artist keeps a tie,
+        // as before. An exact song title therefore tops a singer
+        // search result, and an exact singer tops their own songs.
+        val topArtist = artists.firstOrNull()
+        val topSong = songs.firstOrNull()
+        if (topSong != null && (topArtist == null || topSongScore > topArtistScore)) {
+            section(results, "Top result")
+            results.addView(songRow(topSong, songs))
+        } else topArtist?.let { a ->
             section(results, "Top result")
             val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
             row.setPadding(dp(DS.PAGE), dp(6), dp(DS.PAGE), dp(6)); row.minimumHeight = dp(80)
@@ -1757,14 +1993,42 @@ class MainActivity : ComponentActivity() {
               // several full-catalog fuzzy scans running together
               // starved the main thread and every later tap.
               var scanned = 0
-              val songs = kidsFilter(Catalog.playable()).filter {
-                if (++scanned % 256 == 0 && gen != searchGen) return@execute
-                matches(q, it.title, it.artist, it.album, it.cls, it.tags.joinToString(" ")) }
-              val albums = Catalog.albums().filter { matches(q, it.name, it.artist) }
-              val artists = Catalog.artists().filter { matches(q, it.name) }
-              val weds = Catalog.weddings().filter { matches(q, it.name, it.artist) }
+              // Ranked by searchScore, best first, before any take()
+              // in the renderer. The sort is stable, so equal scores
+              // keep catalog order (artists: most songs first,
+              // albums/weddings: newest first, as Catalog returns).
+              val sq = prepareSearch(q)
+              val scoredSongs = if (sq == null) emptyList() else
+                kidsFilter(Catalog.playable()).mapNotNull { s ->
+                  if (++scanned % 256 == 0 && gen != searchGen) return@execute
+                  val sc = searchScore(sq, s.title,
+                    (listOf(s.artist) + s.artists).distinct().joinToString(" "),
+                    (listOfNotNull(s.album, s.cls) + s.tags).joinToString(" "))
+                  if (sc > 0) s to sc else null
+                }.sortedByDescending { it.second }
+              val scoredAlbums = if (sq == null) emptyList() else
+                Catalog.albums().mapNotNull { a ->
+                  val sc = searchScore(sq, a.name, a.artist)
+                  if (sc > 0) a to sc else null
+                }.sortedByDescending { it.second }
+              val scoredArtists = if (sq == null) emptyList() else
+                Catalog.artists().mapNotNull { a ->
+                  val sc = searchScore(sq, a.name)
+                  if (sc > 0) a to sc else null
+                }.sortedByDescending { it.second }
+              val scoredWeds = if (sq == null) emptyList() else
+                Catalog.weddings().mapNotNull { w ->
+                  val sc = searchScore(sq, w.name, w.artist)
+                  if (sc > 0) w to sc else null
+                }.sortedByDescending { it.second }
+              val songs = scoredSongs.map { it.first }
+              val albums = scoredAlbums.map { it.first }
+              val artists = scoredArtists.map { it.first }
+              val weds = scoredWeds.map { it.first }
+              val topSongScore = scoredSongs.firstOrNull()?.second ?: 0
+              val topArtistScore = scoredArtists.firstOrNull()?.second ?: 0
               ui.post { if (gen == searchGen && input.text.toString().trim() == q) {
-                results.removeAllViews(); renderSearchResults(results, overlay, q, songs, albums, artists, weds) } }
+                results.removeAllViews(); renderSearchResults(results, overlay, q, songs, albums, artists, weds, topSongScore, topArtistScore) } }
             }
             return
         }
@@ -2546,6 +2810,7 @@ class MainActivity : ComponentActivity() {
     // stale mini title ("Kol Dodi - Preview") while the mix was in
     // fact playing in the overlay. Hiding the underlay also shrinks
     // every hierarchy dump during playback.
+    private val underlayVisibility = HashMap<View, Int>()
     private fun setUnderlayA11y(hidden: Boolean) {
         if (!::root.isInitialized) return
         for (i in 0 until root.childCount) {
@@ -2554,7 +2819,22 @@ class MainActivity : ComponentActivity() {
             child.importantForAccessibility = if (hidden)
                 View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            // INVISIBLE too, not only a11y-hidden: QA47 dumps kept
+            // returning the underlay + GONE mini and omitted the
+            // overlay entirely, so taps computed from dumps landed
+            // on the player. The overlay is opaque; the underlay
+            // has no business in the tree while it is up. Previous
+            // visibility is restored exactly (mini may be GONE).
+            if (hidden) {
+                if (!underlayVisibility.containsKey(child))
+                    underlayVisibility[child] = child.visibility
+                child.visibility = View.INVISIBLE
+            } else {
+                underlayVisibility.remove(child)?.let {
+                    child.visibility = it }
+            }
         }
+        if (!hidden) underlayVisibility.clear()
     }
     private fun openPlayer(animate: Boolean = true) {
         val s = currentSong() ?: return
@@ -2574,7 +2854,9 @@ class MainActivity : ComponentActivity() {
         setUnderlayA11y(true)
         try {
         val scroll = ScrollView(this); scroll.overScrollMode = View.OVER_SCROLL_NEVER
+        scroll.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         val l = LinearLayout(this); l.orientation = LinearLayout.VERTICAL
+        l.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         val side = contentSide(560); l.setPadding(dp(side), dp(8), dp(side), dp(32))
         val top = LinearLayout(this); top.orientation = LinearLayout.HORIZONTAL; top.gravity = Gravity.CENTER_VERTICAL
         top.addView(iconBtn(Icon.CHEVRON_DOWN, 28, desc = "Close player") { closePlayer() })
@@ -2748,8 +3030,9 @@ class MainActivity : ComponentActivity() {
         // the occluded mini, instant start read 34s). Keep them
         // visual only; Pause/Play + audio session prove playback.
         val pos = tv(fmtMs(startPos), DS.T_CAPTION, MUT).apply {
+            contentDescription = "Playback position"
             importantForAccessibility =
-                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
+                View.IMPORTANT_FOR_ACCESSIBILITY_YES }
         val stateView = tv("", 1f, BG).apply {
             importantForAccessibility =
                 View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -3329,7 +3612,15 @@ class MainActivity : ComponentActivity() {
             search.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(DS.PAGE), dp(6), dp(DS.PAGE), dp(8)) }
             search.setOnEditorActionListener { _, _, _ -> query = search.text.toString(); render(); true }
             l.addView(search)
-            val list = visibleSongSingles().filter { query.isBlank() || matches(query, it.title, it.artist) }.take(60)
+            val sq = if (query.isBlank()) null else prepareSearch(query)
+            val list = when {
+                query.isBlank() -> visibleSongSingles().take(60)
+                sq == null -> emptyList()
+                else -> visibleSongSingles().mapNotNull { s ->
+                    val sc = searchScore(sq, s.title, s.artist)
+                    if (sc > 0) s to sc else null
+                }.sortedByDescending { it.second }.take(60).map { it.first }
+            }
             list.forEach { s ->
                 val row = songRow(s, list)
                 row.contentDescription = "Add song: ${cleanTitle(s.title)} by ${s.artist}"

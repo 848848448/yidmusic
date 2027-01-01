@@ -904,6 +904,48 @@ def playback_proof(first_pos, pos, saw_pause: bool):
     return None
 
 
+def parse_media_session(text: str, package=None):
+    """Our session from `dumpsys media_session` (grepped lines are
+    enough): {title, state, position_ms} or None. PlaybackState
+    state: 2=paused, 3=playing, 6=buffering. Hierarchy dumps during
+    playback cost ~5s each on the CI emulator and repeatedly
+    returned the stale underlay/mini instead of the player overlay
+    (QA47: 128 dumps, 662s; instant start read 34.6s while the
+    screenshot showed the song at 0:34), so playback proof polls
+    this instead and dumps only for controls/title evidence."""
+    cur = None
+    found = None
+    for line in (text or "").splitlines():
+        line = line.strip()
+        m = re.match(r"package=(\S+)", line)
+        if m:
+            if cur and (not package or cur.get("package") == package):
+                found = cur
+            cur = {"package": m.group(1), "title": "", "state": None,
+                   "position_ms": None}
+            continue
+        if cur is None:
+            continue
+        m = re.search(r"state=PlaybackState \{state=(\d+), "
+                      r"position=(-?\d+)", line)
+        if m:
+            cur["state"] = int(m.group(1))
+            cur["position_ms"] = int(m.group(2))
+            continue
+        m = re.search(r"android\.media\.metadata\.TITLE=(.*)$", line)
+        if m and m.group(1).strip():
+            cur["title"] = m.group(1).strip()
+            continue
+        m = re.search(r"description=([^,]+)", line)
+        if m and not cur["title"]:
+            cur["title"] = m.group(1).strip()
+    if cur and (not package or cur.get("package") == package):
+        found = cur
+    if found and found.get("state") is not None:
+        return found
+    return None
+
+
 def escape_input_text(text: str) -> str:
     """Escape a string for `adb shell input text ...`.
 
@@ -1161,6 +1203,7 @@ class Driver:
         self._dump_via_tty = None   # None=untried, else cached route
         self._component = ""        # cached launcher component
         self._keyboard_hidden = False
+        self._player_expected_open = False
         self.report = Report(package=package, base_url=base_url,
                              started=time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                                    time.gmtime()))
@@ -2290,6 +2333,18 @@ class Driver:
             self.tap_node(retry)
             self._sleep(1.0)
 
+    def media_state(self):
+        """Fast playback proof: one grepped dumpsys (~0.1s) instead
+        of a ~5s hierarchy dump that may show the stale underlay."""
+        t0 = time.time()
+        _, out = self.shell(
+            "dumpsys media_session | grep -E "
+            "'package=|state=PlaybackState|description=|"
+            "android.media.metadata.TITLE='",
+            timeout=20)
+        self._stat("dumpsys (grepped)", time.time() - t0)
+        return parse_media_session(out, package=self.package)
+
     def audio_active(self) -> bool:
         t0 = time.time()
         _, out = self.shell(
@@ -2321,106 +2376,200 @@ class Driver:
         return nodes, node
 
     def verify_playing(self, label: str, timeout=30, poll=0.1,
-                       seed_nodes=None):
-        """Poll until the position advances (2s+ alone, or 1s+ with
-        Pause UI; see playback_proof), or audio is active with Pause
-        shown. Returns (ok, detail, nodes). Position ticks once a
-        second, so polling faster than the dump itself only burns
-        emulator time; pidof/dumpsys-audio are not per-loop either --
-        a dead process shows as crash dialog or foreign foreground,
-        and one audio check is enough."""
+                       seed_nodes=None, before_title=""):
+        """Prove playback via the media session + audio, NOT hierarchy
+        dumps. QA47: 128 dumps took 662s (~5s each) and dumps during
+        playback returned the stale underlay/mini, so instant start
+        read 34.6s for a song already at 0:34, Pause taps landed on
+        the occluded mini, and Samples/Daily retaps through the open
+        player paused it. Poll `dumpsys media_session` (~0.1s):
+        state=playing with the position advancing (or audio active)
+        is proof. One dump only if the player sits paused (to tap
+        Play) or the media session never answers (fallback proof
+        from Pause UI + audio, as before). Returns (ok, detail,
+        nodes); nodes carry a Player title node from the session so
+        callers read the real current title."""
         if self.remaining() < 180:
             timeout = min(timeout, 12)
         t0 = time.time()
-        # Seed from the caller's just-taken dump (player opened):
-        # its position is the baseline, so the first poll dump can
-        # already prove advancement instead of needing two polls.
-        first_pos = playback_position(seed_nodes or [],
-                                      package=self.package)
-        last_pos = first_pos
-        saw_pause = is_playing_ui(seed_nodes or [],
-                                  package=self.package)
-        audio_checked = False
+        nodes = list(seed_nodes or [])
+        first_pos = None
+        last_pos = None
+        last_state = None
+        last_title = ""
         resume_taps = 0
         last_resume_at = 0.0
-        nodes = []
+        paused_polls = 0
+        empty_polls = 0
         while time.time() - t0 < timeout:
-            nodes, _ = self.dump()
-            if update_dialog_later(nodes, package=self.package):
-                # An update dialog over the player hides every player
-                # node from the dump; dismiss it (Later) and keep
-                # verifying playback underneath.
-                self.dismiss_update_dialog(nodes)
+            ms = None
+            try:
+                ms = self.media_state()
+            except Exception:
+                ms = None
+            if ms is None:
+                empty_polls += 1
+                if empty_polls >= 6:
+                    # No media session answer at all: one dump +
+                    # audio check is the fallback proof.
+                    nodes, _ = self.dump()
+                    if self.crash_dialog(nodes):
+                        self.ensure_in_app("playback crash")
+                        return False, "crash/process death during playback", nodes
+                    if is_playing_ui(nodes, package=self.package) \
+                            and self.audio_active():
+                        self._player_expected_open = True
+                        return True, ("Pause shown, audio session active "
+                                      "(no media session)"), nodes
+                    empty_polls = 0
+                self._sleep(0.3 if poll >= 0.1 else poll)
                 continue
-            if self.crash_dialog(nodes):
-                self.ensure_in_app("playback crash")
-                return False, "crash/process death during playback", nodes
-            in_app, foreign = foreground_state(nodes, self.package)
-            if not in_app and foreign not in SYSTEM_OVERLAY_PACKAGES:
-                if not nodes or foreign == "unknown":
-                    # Empty hierarchy = dump could not get an idle UI
-                    # (busy main thread / animation), NOT proof the app
-                    # left foreground (run16). Confirm with dumpsys;
-                    # only a confirmed foreign package fails here.
-                    fg = self.foreground_package()
-                    if not fg or fg == self.package:
-                        self._sleep(poll)
-                        continue
-                    foreign = fg
-                self.ensure_in_app("playback left app")
-                return False, (f"app left foreground during playback "
-                               f"(foreground {foreign!r}); relaunched"), nodes
-            saw_pause = saw_pause or is_playing_ui(nodes,
-                                                   package=self.package)
-            pos = playback_position(nodes, package=self.package)
-            # Ready but paused (run21 Samples: buffered 53s,
-            # position 23->23, pwr false): a listener taps Play.
-            # Do that once or twice and still require the position
-            # to advance afterwards -- a paused player is not
-            # verified by the tap, only by playing after it.
-            # Never tap Play while the position is already advancing
-            # (run 52967103868 Samples 21->32, pause_ui=False): the
-            # Play label there is stale/mis-exposed, and tapping it
-            # toggles a playing player to paused in the app.
-            advancing = (pos is not None and first_pos is not None
-                         and pos > first_pos)
-            if (not advancing
-                    and not is_playing_ui(nodes, package=self.package)
-                    and has_player_overlay(nodes, package=self.package)
-                    and resume_taps < 2
-                    and time.time() - last_resume_at > 3):
-                nodes, play = self.find_player_control("Play", nodes)
-                if play is not None:
-                    print(f"verify_playing[{label}]: player paused "
-                          f"at {pos}s; tapping Play to resume")
-                    resume_taps += 1
-                    last_resume_at = time.time()
-                    if pos is not None:
+            empty_polls = 0
+            last_state = ms.get("state")
+            last_title = ms.get("title") or last_title
+            pos_ms = ms.get("position_ms")
+            pos = pos_ms // 1000 if isinstance(pos_ms, int) \
+                and pos_ms >= 0 else None
+            if last_state == 2:
+                paused_polls += 1
+            if last_state == 3:  # playing
+                self._player_expected_open = True
+                if pos is not None:
+                    if first_pos is None:
                         first_pos = pos
-                        last_pos = pos
+                    last_pos = pos
+                    if pos > first_pos and \
+                            (not before_title or last_title
+                             != before_title.split(" by ")[0]):
+                        return True, (f"position advanced {first_pos}s "
+                                      f"-> {pos}s, media session "
+                                      f"playing {last_title!r}"), \
+                            self._with_player_title(nodes, last_title)
+                # Playing state + live audio is proof even before the
+                # position tick lands (instant-start budget).
+                if time.time() - t0 > 0.8 and self.audio_active() \
+                        and (not before_title or last_title
+                             != before_title.split(" by ")[0]):
+                    return True, (f"media session playing "
+                                  f"{last_title!r} at {pos}s, audio "
+                                  f"session active"), \
+                        self._with_player_title(nodes, last_title)
+            elif last_state == 2 and resume_taps < 2 \
+                    and paused_polls >= 1 \
+                    and time.time() - last_resume_at > 3:
+                # Ready but paused: a listener taps Play. One dump to
+                # find the real control; if only the mini/underlay is
+                # exposed, the media key resumes the same session.
+                # Still require playing afterwards.
+                resume_taps += 1
+                paused_polls = 0
+                last_resume_at = time.time()
+                first_pos = None
+                nodes, _ = self.dump()
+                nodes, play = self.find_player_control("Play", nodes)
+                if play is not None and has_player_overlay(
+                        nodes, package=self.package):
+                    print(f"verify_playing[{label}]: paused at {pos}s; "
+                          "tapping Play to resume")
                     self.tap_node(play, settle=0.4)
-                    continue
-            if pos is not None:
-                if first_pos is None:
-                    first_pos = pos
-                last_pos = pos
-                proof = playback_proof(first_pos, pos, saw_pause)
-                if proof:
-                    return True, proof, nodes
-            if saw_pause and (pos is None or pos >= 2) \
-                    and time.time() - t0 > 1.0 and not audio_checked:
-                audio_checked = True
-                if self.audio_active():
-                    return True, (f"position {pos}s, Pause shown, "
-                                  f"audio session active"), nodes
-                audio_checked = False  # re-check later; stream may start late
-            self._sleep(poll)
-        state = next((n.desc for n in in_package(nodes, self.package)
-                      if n.desc.startswith("Playback state:")), "")
+                else:
+                    print(f"verify_playing[{label}]: paused at {pos}s; "
+                          "media-play key to resume")
+                    self.shell("input", "keyevent", "126", timeout=15)
+                    self._dirty = True
+            self._sleep(0.3 if poll >= 0.1 else poll)
         return False, (f"playback not verified in {timeout}s "
-                       f"(pause_ui={saw_pause}, position {first_pos}->{last_pos}, "
-                       f"{state}, "
-                       f"title={player_title(nodes, package=self.package)!r})"), nodes
+                       f"(media state={last_state}, position "
+                       f"{first_pos}->{last_pos}, "
+                       f"title={last_title!r})"), \
+            self._with_player_title(nodes, last_title)
+
+    def _with_player_title(self, nodes, title):
+        if not title:
+            return nodes
+        out = [n for n in (nodes or [])
+               if not n.desc.startswith("Player: ")]
+        out.append(Node(desc=f"Player: {title}", package=self.package,
+                        bounds=(0, 0, self.screen_w or 1080,
+                                self.screen_h or 2400)))
+        return out
+
+    def wait_player_opened(self, timeout=8, before_title=""):
+        """Player opened after a tap, proven by the media session
+        (title changed, or buffering/playing) without hierarchy
+        dumps. Returns (nodes, opened); nodes is the cached dump
+        plus the session title. Retapping card/row coordinates
+        while this is true pauses the player (QA47 Samples/Daily),
+        so callers must not retap once opened."""
+        t0 = time.time()
+        empty = 0
+        while time.time() - t0 < timeout:
+            try:
+                ms = self.media_state()
+            except Exception:
+                ms = None
+            if not ms:
+                empty += 1
+                if empty >= 2:
+                    break  # no session answer: dump fallback decides
+            if ms:
+                title = ms.get("title") or ""
+                if ms.get("state") in (3, 6) and \
+                        (not before_title
+                         or title != before_title.split(" by ")[0]):
+                    self._player_expected_open = True
+                    return self._with_player_title(
+                        list(getattr(self, "_last_nodes", []) or []),
+                        title), True
+                if title and before_title \
+                        and title != before_title.split(" by ")[0] \
+                        and ms.get("state") in (2, 3, 6):
+                    self._player_expected_open = True
+                    return self._with_player_title(
+                        list(getattr(self, "_last_nodes", []) or []),
+                        title), True
+            self._sleep(0.3)
+        return list(getattr(self, "_last_nodes", []) or []), False
+
+    def tap_player_or_mini(self, label, nodes):
+        """Tap a Play/Pause/Next control for real. If the dump shows
+        the full player, tap its large control. If it shows only
+        the underlay/mini (QA47: overlay missing from dumps while
+        visually open), those mini coordinates land on the player
+        and do nothing -- Back closes the overlay first, then the
+        mini control is really on screen. Returns (nodes, tapped)."""
+        nodes, node = self.find_player_control(label, nodes)
+        overlay = has_player_overlay(nodes, package=self.package)
+        above_mini = node is not None and node.center and \
+            (not self.screen_h or node.center[1] < self.screen_h * 0.88)
+        if node is not None and (overlay and above_mini
+                                 or not getattr(
+                                     self, "_player_expected_open", False)):
+            return nodes, self.tap_node(node, settle=0.4)
+        if getattr(self, "_player_expected_open", False):
+            print(f"{label}: player overlay missing from dump; "
+                  "Back to mini, then tap mini control")
+            self.back(settle=0.4, verify=False)
+            self._player_expected_open = False
+            nodes, _ = self.dump()
+            nodes, node = self.find_player_control(label, nodes)
+            if node is not None:
+                return nodes, self.tap_node(node, settle=0.4)
+        if node is not None:
+            return nodes, self.tap_node(node, settle=0.4)
+        return nodes, False
+
+    def wait_media_paused(self, timeout=8):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            try:
+                ms = self.media_state()
+            except Exception:
+                ms = None
+            if ms and ms.get("state") == 2:
+                return True, ms
+            self._sleep(0.3)
+        return False, None
 
     def exercise_chips(self):
         t0 = time.time()
@@ -2647,47 +2796,34 @@ class Driver:
               "keyboard shown =", self.keyboard_shown())
 
     def close_player_overlay(self):
-        """Leave the full-screen player (pause first) so a failed song
-        step cannot strand the run on the overlay and poison Samples.
-
-        Tap the player's 'Close player' control, NOT Back: in run6
-        Back here exited to the launcher and every later check ran
-        outside the app. Back is only the fallback when no Close
-        player control exists, and back()/ensure_in_app relaunch the
-        app if that Back leaves it."""
+        """Leave the full-screen player (pause first). QA47: the
+        overlay was visually open but missing from hierarchy dumps,
+        so the old early return left it covering the bottom bar and
+        Home taps landed on the player for 116s. When a player is
+        expected open, Back closes it (app onBackPressed) even if
+        the dump cannot see it; pause via media key, never a
+        coordinate that may land on the occluded mini."""
         try:
             nodes, in_app = self.ensure_in_app("close player")
-            if not in_app or not has_player_overlay(nodes,
-                                                    package=self.package):
+            if not in_app:
                 return
-            pause = visible_control(nodes, "Pause", self.screen_w,
-                                    self.screen_h,
-                                    package=self.package)
-            if pause:
-                # Close node is in the same dump; tapping Pause does
-                # not move it, so no dump between the two taps.
-                self.tap_node(pause, settle=0.3)
+            overlay = has_player_overlay(nodes, package=self.package)
+            if not overlay and not getattr(
+                    self, "_player_expected_open", False):
+                return
+            self.shell("input", "keyevent", "127", timeout=15)
+            self._dirty = True
             for _ in range(3):
-                if not has_player_overlay(nodes, package=self.package):
-                    break
                 close = close_player_node(nodes, package=self.package)
                 if close is not None:
                     self.tap_node(close, settle=0.4)
                 else:
-                    self.back(settle=0.4)
-                # Wait for the overlay to actually leave the
-                # hierarchy (close animation), re-dumping; a single
-                # dump mid-animation still shows it and the next
-                # bottom-bar tap would land on it.
-                nodes, gone = self.wait_for(
-                    lambda ns: (not has_player_overlay(
-                        ns, package=self.package)) or None,
-                    timeout=4, label="player overlay closed")
-                if gone:
-                    break
-                nodes, in_app = self.ensure_in_app("after close player")
-                if not in_app:
+                    self.back(settle=0.4, verify=False)
+                self._player_expected_open = False
+                nodes, _ = self.dump()
+                if not has_player_overlay(nodes, package=self.package):
                     return
+                self._player_expected_open = True
         except Exception as exc:
             print(f"close_player_overlay failed: {exc!r}")
 
@@ -2791,9 +2927,12 @@ class Driver:
             print(f"song tap {taps} on {desc!r} at {point} "
                   f"bounds={row.bounds}")
             self.tap(point[0], point[1], settle=0.3)
-            nodes, found = self.wait_for(
-                lambda ns: opened(ns) or None,
-                timeout=10, label="player/mini after song tap")
+            nodes, found = self.wait_player_opened(
+                timeout=8, before_title=before_title)
+            if not found:
+                nodes, found = self.wait_for(
+                    lambda ns: opened(ns) or None,
+                    timeout=5, label="player/mini after song tap")
             if self.crash_dialog(nodes) or (not found
                                             and not self.app_pid()):
                 return nodes, None, taps, True, last_tap_at
@@ -2904,72 +3043,62 @@ class Driver:
             return
         # Next song.
         t1 = time.time()
-        if self._dirty:
-            nodes, _ = self.dump()
-        nodes, nxt = self.find_player_control("Next song", nodes)
-        if nxt is None:
+        nodes, _ = self.dump()
+        nodes, tapped = self.tap_player_or_mini("Next song", nodes)
+        if not tapped:
             nodes, shot, hier = self.capture("next-missing", nodes=nodes)
             self.record("next song", "fail", "no Next song control",
                         shot, hier, t1)
             return
-        self.tap_node(nxt, settle=0.4)
-        ok, detail, nodes = self.verify_playing("next", timeout=15)
+        ok, detail, nodes = self.verify_playing(
+            "next", timeout=15, seed_nodes=nodes, before_title=title1)
         nodes, shot, hier = self.capture("song-next", nodes=nodes)
         title2 = player_title(nodes, package=self.package)
         self.record("next song", "pass" if ok else "fail",
                     f"{title1!r} -> {title2!r}; {detail}", shot, hier, t1)
         # Pause, then confirm Play is offered again.
         t2 = time.time()
-        if self._dirty:
-            nodes, _ = self.dump()
-        nodes, pause = self.find_player_control("Pause", nodes)
-        if pause is None:
+        nodes, _ = self.dump()
+        nodes, tapped = self.tap_player_or_mini("Pause", nodes)
+        if not tapped:
             nodes, shot, hier = self.capture("pause-missing", nodes=nodes)
             self.record("pause song", "fail", "no Pause control while playing",
                         shot, hier, t2)
             return
-        self.tap_node(pause, settle=0.4)
-        nodes, found = self.wait_for(
-            lambda ns: visible_control(ns, "Play", self.screen_w,
-                                       self.screen_h,
-                                       package=self.package),
-            timeout=6, label="Play after pause")
+        paused, _ms = self.wait_media_paused(timeout=8)
         retapped = False
-        if not found:
-            # Still showing Pause: the first tap was eaten (stale
-            # bounds / overlay edge) or playback resumed. A listener
-            # taps Pause again; do that once from a fresh dump and
-            # still require Play afterwards.
-            nodes, pause2 = self.find_player_control("Pause", nodes)
-            if pause2 is not None:
-                retapped = True
-                print("pause: still playing after first tap; "
-                      "tapping Pause once more")
-                self.tap_node(pause2, settle=0.4)
-                nodes, found = self.wait_for(
-                    lambda ns: visible_control(ns, "Play", self.screen_w,
-                                               self.screen_h,
-                                               package=self.package),
-                    timeout=6, label="Play after second pause")
+        if not paused:
+            retapped = True
+            print("pause: still playing after first tap; "
+                  "media-pause key once")
+            self.shell("input", "keyevent", "127", timeout=15)
+            self._dirty = True
+            paused, _ms = self.wait_media_paused(timeout=8)
+        nodes, _ = self.dump()
+        found = visible_control(nodes, "Play", self.screen_w,
+                                self.screen_h, package=self.package)
+        ok_pause = bool(paused and found)
         nodes, shot, hier = self.capture("song-paused", nodes=nodes)
-        self.record("pause song", "pass" if found else "fail",
+        self.record("pause song", "pass" if ok_pause else "fail",
                     ("Play control shown after pause"
-                     + (" (second tap)" if retapped else "")) if found
-                    else "no Play control after tapping Pause"
-                    + (" twice" if retapped else ""), shot, hier, t2)
-        # Close player -> mini player must show. 'Close player' tap,
-        # not Back (Back can exit to the launcher; see run6).
-        if self._dirty:
-            nodes, _ = self.dump()
-        close = close_player_node(nodes, package=self.package)
-        if close is not None:
-            self.tap_node(close, settle=0.4)
-        else:
-            self.back(settle=0.4, verify=False)
-        nodes, found = self.wait_for(
-            lambda ns: [n for n in in_package(ns, self.package)
-                        if n.desc.startswith("Now playing: ")] or None,
-            timeout=6, label="mini player")
+                     + (" (second tap)" if retapped else "")) if ok_pause
+                    else f"paused={paused} play_control={bool(found)}",
+                    shot, hier, t2)
+        # Close player -> mini player must show. Pause may already
+        # have closed to the mini (overlay missing from dump); only
+        # close when a player is actually expected up.
+        if getattr(self, "_player_expected_open", False) or \
+                has_player_overlay(nodes, package=self.package):
+            self.close_player_overlay()
+        nodes, _ = self.dump()
+        found = [n for n in in_package(nodes, self.package)
+                 if n.desc.startswith("Now playing: ")] or None
+        if not found:
+            nodes, found = self.wait_for(
+                lambda ns: [n for n in in_package(ns, self.package)
+                            if n.desc.startswith("Now playing: ")]
+                or None,
+                timeout=6, label="mini player")
         nodes, shot, hier = self.capture("mini-player", nodes=nodes)
         self.record("mini player", "pass" if found else "fail",
                     f"mini: {player_title(nodes, package=self.package)!r}"
@@ -3025,16 +3154,17 @@ class Driver:
                   f"at {(x, y)} bounds={target.bounds}")
             self.tap(x, y, settle=0.4)
             sample_title = card.desc[len("Sample video: "):]
-            nodes, opened = self.wait_for(
-                # Any overlay = the tap opened the player (the head
-                # may have been skipped to the next sample, so the
-                # title need not match the card). Retapping card
-                # coordinates through an open player pauses it.
-                lambda ns: has_player_overlay(ns, package=self.package)
-                or (mini_title(ns, self.screen_h,
-                               package=self.package) == sample_title)
-                or None,
-                timeout=10, label="player/mini after samples tap")
+            # Media session first: a dump here costs ~5s and may
+            # miss the overlay, and retapping card coordinates
+            # through an open player pauses it (QA47).
+            nodes, opened = self.wait_player_opened(timeout=8)
+            if not opened:
+                nodes, opened = self.wait_for(
+                    lambda ns: has_player_overlay(ns, package=self.package)
+                    or (mini_title(ns, self.screen_h,
+                                   package=self.package) == sample_title)
+                    or None,
+                    timeout=5, label="player/mini after samples tap")
             if opened or self.crash_dialog(nodes):
                 break
             nodes, _ = self.dump()
@@ -3075,19 +3205,7 @@ class Driver:
                     f"tapped {card.desc!r}; player "
                     f"{player_title(nodes, package=self.package)!r}; {detail}",
                     shot, hier, t0)
-        if ok:
-            pause = visible_control(nodes, "Pause", self.screen_w,
-                                    self.screen_h,
-                                    package=self.package)
-            if pause:
-                self.tap_node(pause, settle=0.3)
-        # Close player control from the same dump; safe Back
-        # otherwise (next ensure relaunches if it exits the app).
-        close = close_player_node(nodes, package=self.package)
-        if close is not None:
-            self.tap_node(close, settle=0.4)
-        else:
-            self.back(settle=0.4, verify=False)
+        self.close_player_overlay()
 
     def find_visible_scrolling(self, label, max_swipes=4, blind_swipes=0,
                                depth_map=None, target_depth=None):
@@ -3486,13 +3604,16 @@ class Driver:
                 print(f"daily mix tap {attempt + 1} at {point} "
                       f"bounds={node.bounds}")
                 self.tap(point[0], point[1], settle=0.4)
-                nodes, opened = self.wait_for(
-                    lambda ns: has_player_overlay(
-                        ns, package=self.package)
-                    or (mini_title(ns, self.screen_h,
-                                   package=self.package)
-                        not in ("", before_mini)) or None,
-                    timeout=5, label="player after daily mix tap")
+                nodes, opened = self.wait_player_opened(
+                    timeout=8, before_title=before_mini)
+                if not opened:
+                    nodes, opened = self.wait_for(
+                        lambda ns: has_player_overlay(
+                            ns, package=self.package)
+                        or (mini_title(ns, self.screen_h,
+                                       package=self.package)
+                            not in ("", before_mini)) or None,
+                        timeout=5, label="player after daily mix tap")
                 if opened:
                     break
                 nodes, node = self.find_visible_scrolling(
@@ -3500,21 +3621,20 @@ class Driver:
                 if node is None:
                     break
             ok, detail, nodes = self.verify_playing(
-                "daily mix", timeout=15, seed_nodes=nodes)
-            if not ok and has_player_overlay(nodes,
-                                             package=self.package):
+                "daily mix", timeout=15, seed_nodes=nodes,
+                before_title=before_mini)
+            if not ok:
                 # First mix track never verified (run 53019185087:
                 # "Kol Dodi Preview" stuck). Prove the mix queue
                 # itself plays by advancing once, like a listener
                 # skipping a dead track; the detail keeps the first
                 # track's failure visible either way.
                 first_title = player_title(nodes, package=self.package)
-                nodes, nxt = self.find_player_control(
-                    "Next song", nodes)
-                if nxt is not None:
-                    print(f"daily mix: first track {first_title!r} "
-                          "did not verify; tapping Next song")
-                    self.tap_node(nxt, settle=0.4)
+                print(f"daily mix: first track {first_title!r} "
+                      "did not verify; Next song")
+                self.shell("input", "keyevent", "87", timeout=15)
+                self._dirty = True
+                if True:
                     ok2, detail2, nodes = self.verify_playing(
                         "daily mix next", timeout=15)
                     detail = (f"first track {first_title!r} not "
