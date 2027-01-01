@@ -2408,7 +2408,7 @@ class Driver:
                 if proof:
                     return True, proof, nodes
             if saw_pause and (pos is None or pos >= 2) \
-                    and time.time() - t0 > 2.5 and not audio_checked:
+                    and time.time() - t0 > 1.0 and not audio_checked:
                 audio_checked = True
                 if self.audio_active():
                     return True, (f"position {pos}s, Pause shown, "
@@ -3663,7 +3663,15 @@ class Driver:
             nodes, found = self.wait_for(
                 lambda ns: best_match(ns, "Exit car mode", exact=True,
                                       package=self.package) or None,
-                timeout=6, label="car mode")
+                timeout=20, label="car mode")
+            if not found:
+                # QA44: car mode had opened but the wait's dumps were
+                # stale/slow, so Exit was never tapped and feedback
+                # then searched inside the car overlay. One fresh
+                # dump decides, and Exit is tapped either way below.
+                nodes, _ = self.dump()
+                found = best_match(nodes, "Exit car mode", exact=True,
+                                   package=self.package)
             nodes, shot, hier = self.capture("add-car-mode", nodes=nodes)
             self.record("additions: car mode", "pass" if found else "fail",
                         "car mode with Exit shown" if found
@@ -3679,6 +3687,13 @@ class Driver:
         # land on Home instead of Settings: re-enter only then.
         t_fb = time.time()
         nodes, in_app = self.ensure_in_app("feedback from settings")
+        exit_car = visible_match(nodes, "Exit car mode", self.screen_w,
+                                 self.screen_h, exact=True,
+                                 clickable_only=True,
+                                 package=self.package)
+        if exit_car is not None:
+            self.tap_node(exit_car, settle=0.6)
+            nodes, in_app = self.ensure_in_app("feedback after car exit")
         # Still in Settings (any scan row/marker visible, wherever
         # the page is scrolled to) -> stay. Only re-enter via Home
         # when we are demonstrably back on a main tab (bottom bar

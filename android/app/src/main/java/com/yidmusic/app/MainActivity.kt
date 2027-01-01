@@ -443,7 +443,7 @@ class MainActivity : ComponentActivity() {
         // change on every 500ms tick, flooding accessibility events and
         // keeping the hierarchy permanently non-idle, so every dump
         // (and the measured tap-to-playing time) paid for it.
-        return "Playback state: $st buffered ${c.bufferedPosition / 1000}s skips $consecutiveSkips queue $queueIndex/${queue.size} items ${c.mediaItemCount} pwr ${c.playWhenReady} up $userPaused"
+        return "Playback state: $st skips $consecutiveSkips queue $queueIndex/${queue.size} items ${c.mediaItemCount} pwr ${c.playWhenReady} up $userPaused"
     }
     private fun attachPlayerListener(player: Player) {
         player.addListener(object : Player.Listener {
@@ -2439,6 +2439,7 @@ class MainActivity : ComponentActivity() {
         mini.contentDescription = "Now playing: ${cleanTitle(s.title)} by ${s.artist}" +
             if (playerWantsPlay()) " (playing)" else " (paused)"
         val progTrack = FrameLayout(this); progTrack.setBackgroundColor(DS.DIVIDER)
+        progTrack.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         progTrack.layoutParams = LinearLayout.LayoutParams(-1, dp(2))
         val prog = View(this); prog.setBackgroundColor(RED)
         prog.layoutParams = FrameLayout.LayoutParams(0, -1)
@@ -2723,6 +2724,11 @@ class MainActivity : ComponentActivity() {
         action(Icon.CAR, "Car mode") { showCarMode() }
         actions.addView(arow); l.addView(actions)
         val seek = SeekBar(this); seek.max = 1000; seek.contentDescription = "Seek"
+        // Progress moves every tick; as an accessibility node that
+        // floods events and the UI never idles (QA44 dumps timed
+        // out/stale during playback). Touch seeking is unaffected;
+        // position text remains the accessible clock.
+        seek.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         seek.setPadding(0, dp(18), 0, 0)
         seek.progressTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
         seek.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#4D4D4D"))
