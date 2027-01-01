@@ -2520,7 +2520,8 @@ class Driver:
                                 self.screen_h or 2400)))
         return out
 
-    def wait_player_opened(self, timeout=8, before_title=""):
+    def wait_player_opened(self, timeout=8, before_title="",
+                           expected_title=""):
         """Player opened after a tap, proven by the media session
         (title changed, or buffering/playing) without hierarchy
         dumps. Returns (nodes, opened); nodes is the cached dump
@@ -2540,6 +2541,10 @@ class Driver:
                     break  # no session answer: dump fallback decides
             if ms:
                 title = ms.get("title") or ""
+                exp = expected_title.split(" by ")[0].strip()
+                if exp and title and exp not in title:
+                    self._sleep(0.3)
+                    continue  # previous song still playing
                 if ms.get("state") in (3, 6) and \
                         (not before_title
                          or title != before_title.split(" by ")[0]):
@@ -3087,15 +3092,18 @@ class Driver:
         if not tapped:
             print("pause: no Pause control in dump; media key 127")
             self.shell("input", "keyevent", "127", timeout=15)
-        paused, _ms = self.wait_media_paused(timeout=8)
+        paused, _ms = self.wait_media_paused(timeout=5)
         retapped = False
-        if not paused:
+        for _try in range(3):
+            if paused:
+                break
             retapped = True
-            print("pause: still playing after first tap; "
-                  "media-pause key once")
-            self.shell("input", "keyevent", "127", timeout=15)
-            self._dirty = True
-            paused, _ms = self.wait_media_paused(timeout=8)
+            print("pause: still playing; fresh dump, tap Pause again")
+            nodes, _ = self.dump()
+            nodes, tapped2 = self.tap_player_or_mini("Pause", nodes)
+            if not tapped2:
+                self.shell("input", "keyevent", "127", timeout=15)
+            paused, _ms = self.wait_media_paused(timeout=5)
         nodes, _ = self.dump()
         found = visible_control(nodes, "Play", self.screen_w,
                                 self.screen_h, package=self.package)
@@ -3115,6 +3123,13 @@ class Driver:
         nodes, _ = self.dump()
         found = [n for n in in_package(nodes, self.package)
                  if n.desc.startswith("Now playing: ")] or None
+        if not found:
+            # Overlay close may have left us on a page without the
+            # mini in the dump; Home must show it.
+            self.tap_bottom_bar("Home", evidence=False)
+            nodes, _ = self.dump()
+            found = [n for n in in_package(nodes, self.package)
+                     if n.desc.startswith("Now playing: ")] or None
         if not found:
             nodes, found = self.wait_for(
                 lambda ns: [n for n in in_package(ns, self.package)
@@ -3179,7 +3194,8 @@ class Driver:
             # Media session first: a dump here costs ~5s and may
             # miss the overlay, and retapping card coordinates
             # through an open player pauses it (QA47).
-            nodes, opened = self.wait_player_opened(timeout=8)
+            nodes, opened = self.wait_player_opened(
+                timeout=8, expected_title=sample_title)
             if not opened:
                 nodes, opened = self.wait_for(
                     lambda ns: has_player_overlay(ns, package=self.package)
