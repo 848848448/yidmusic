@@ -32,7 +32,9 @@ bindings=[]  # NO KV (owner order): index lives pinned in media library
 # secrets passed via env only at deploy time, stored as secret_text bindings, never printed
 for name in ("BOT_"+"TOKEN","CHAN"+"NEL_"+"ID","INGEST_SECRET","GOOGLE_CLIENT_ID","GOOGLE_CLIENT_SECRET"):
     if os.environ.get(name): bindings.append({"type":"secret_text","name":name,"text":os.environ[name]})
-meta={"main_module":"worker.js","compatibility_date":"2025-01-01","bindings":bindings}
+bindings.append({"type":"durable_object_namespace","name":"AUTH_DO","class_name":"AuthStore"})
+meta={"main_module":"worker.js","compatibility_date":"2025-01-01","bindings":bindings,
+ "migrations":{"new_tag":"v1","steps":[{"new_sqlite_classes":["AuthStore"]}]}}
 if len(bindings)<5: meta["keep_bindings"]=["secret_text"]  # preserve existing secrets, never wipe
 b="----"+uuid.uuid4().hex
 def part(name,ctype,data,filename=None):
