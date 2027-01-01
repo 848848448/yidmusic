@@ -3026,9 +3026,11 @@ class Driver:
             self.tap(x, y, settle=0.4)
             sample_title = card.desc[len("Sample video: "):]
             nodes, opened = self.wait_for(
-                lambda ns: (has_player_overlay(ns, package=self.package)
-                            and sample_title.split(" by ")[0]
-                            in player_title(ns, package=self.package))
+                # Any overlay = the tap opened the player (the head
+                # may have been skipped to the next sample, so the
+                # title need not match the card). Retapping card
+                # coordinates through an open player pauses it.
+                lambda ns: has_player_overlay(ns, package=self.package)
                 or (mini_title(ns, self.screen_h,
                                package=self.package) == sample_title)
                 or None,

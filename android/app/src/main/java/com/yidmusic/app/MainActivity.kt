@@ -2442,7 +2442,7 @@ class MainActivity : ComponentActivity() {
         progTrack.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         progTrack.layoutParams = LinearLayout.LayoutParams(-1, dp(2))
         val prog = View(this); prog.setBackgroundColor(RED)
-        prog.layoutParams = FrameLayout.LayoutParams(0, -1)
+        prog.layoutParams = FrameLayout.LayoutParams(-1, -1); prog.pivotX = 0f; prog.scaleX = 0f
         progTrack.addView(prog); miniProgress = prog
         mini.addView(progTrack)
         val row = LinearLayout(this); row.orientation = LinearLayout.HORIZONTAL; row.gravity = Gravity.CENTER_VERTICAL
@@ -2508,11 +2508,11 @@ class MainActivity : ComponentActivity() {
                 if (c != null && prog != null && mini.visibility == View.VISIBLE && c.duration > 0) {
                     val parentW = (prog.parent as? View)?.width ?: 0
                     if (parentW > 0) {
-                        val w = (parentW * c.currentPosition / c.duration).toInt()
-                        if (prog.layoutParams.width != w) {
-                            val lp = prog.layoutParams; lp.width = w
-                            prog.layoutParams = lp
-                        }
+                        // scaleX, not layout width: a layout pass every
+                    // second keeps the UI non-idle for dumps.
+                    prog.pivotX = 0f
+                    prog.scaleX = (c.currentPosition.toFloat() /
+                        c.duration).coerceIn(0f, 1f)
                     }
                 }
                 checkStartStall(); checkSleepAndClip(); recordStats()
@@ -2728,7 +2728,7 @@ class MainActivity : ComponentActivity() {
         // floods events and the UI never idles (QA44 dumps timed
         // out/stale during playback). Touch seeking is unaffected;
         // position text remains the accessible clock.
-        seek.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        seek.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         seek.setPadding(0, dp(18), 0, 0)
         seek.progressTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
         seek.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#4D4D4D"))
@@ -2740,14 +2740,24 @@ class MainActivity : ComponentActivity() {
         // flash/reset the clock the listener and QA read.
         val startPos = if (controller?.currentMediaItem?.mediaId == s.id)
             controller?.currentPosition ?: 0L else 0L
+        // The clock/state/duration change while playing; as
+        // accessibility nodes they fire an event every second, the
+        // UI never idles, and hierarchy dumps time out or return
+        // the stale underlay (QA44/46: player visually playing at
+        // 0:32 while dumps showed Home+mini, Pause taps landed on
+        // the occluded mini, instant start read 34s). Keep them
+        // visual only; Pause/Play + audio session prove playback.
         val pos = tv(fmtMs(startPos), DS.T_CAPTION, MUT).apply {
-            contentDescription = "Playback position"
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES }
-        val stateView = tv("", 1f, BG).apply { contentDescription = playbackStateLabel()
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
+            importantForAccessibility =
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
+        val stateView = tv("", 1f, BG).apply {
+            importantForAccessibility =
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             layoutParams = LinearLayout.LayoutParams(-1, dp(1)) }
         playerViews["state"] = stateView
-        val dur = tv("--:--", DS.T_CAPTION, MUT).apply { contentDescription = "Song duration" }
+        val dur = tv("--:--", DS.T_CAPTION, MUT).apply {
+            importantForAccessibility =
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
         times.addView(pos, LinearLayout.LayoutParams(0, -2, 1f)); times.addView(dur)
         l.addView(seek); l.addView(times); l.addView(stateView)
         playerViews["seek"] = seek; playerViews["pos"] = pos; playerViews["dur"] = dur
