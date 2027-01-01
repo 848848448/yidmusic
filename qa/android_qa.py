@@ -1339,7 +1339,7 @@ class Driver:
                 self._dump_via_tty = False
             self.shell("rm", "-f", "/sdcard/qa_window_dump.xml",
                        timeout=12)
-            rc_dump, _, _ = self.shell("uiautomator", "dump",
+            rc_dump, _ = self.shell("uiautomator", "dump",
                        "/sdcard/qa_window_dump.xml", timeout=12)
             rc, out, _ = self.adb("exec-out", "cat",
                                   "/sdcard/qa_window_dump.xml",
