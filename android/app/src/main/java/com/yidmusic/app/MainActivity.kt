@@ -25,6 +25,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.ui.PlayerView
 import androidx.media3.session.MediaController
+import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionToken
 import android.content.ComponentName
 import androidx.recyclerview.widget.GridLayoutManager
@@ -61,6 +62,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var topBar: LinearLayout
     private var tab = "home"
     private var controller: Player? = null
+    private var mediaSession: MediaSession? = null
     private var queue: List<Song> = emptyList()
     private var queueIndex = -1
     private var shuffleOn = false; private var repeatMode = Player.REPEAT_MODE_OFF
@@ -318,7 +320,7 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    override fun onDestroy() { try { controller?.release() } catch (e: Throwable) {}; controller = null; super.onDestroy() }
+    override fun onDestroy() { try { mediaSession?.release() } catch (e: Throwable) {}; mediaSession = null; try { controller?.release() } catch (e: Throwable) {}; controller = null; super.onDestroy() }
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
         // Rotation, split-screen, font-size or display-size change: rebuild
@@ -595,6 +597,14 @@ class MainActivity : ComponentActivity() {
             attachPlayerListener(player)
             localPlayer = player
             controller = player
+            // Real media session on the in-activity player: lock
+            // screen / headset controls, and a fast true playback
+            // state (QA48: no session existed, so media proof read
+            // None and every verify fell back to ~5s dumps).
+            try {
+                mediaSession = MediaSession.Builder(this, player)
+                    .setId("yidmusic-main").build()
+            } catch (e: Throwable) { mediaSession = null }
             applyEq()
         } catch (e: Throwable) {
             controller = null
