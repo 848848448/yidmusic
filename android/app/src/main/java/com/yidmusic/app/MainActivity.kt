@@ -63,6 +63,25 @@ class MainActivity : ComponentActivity() {
     private var tab = "home"
     private var controller: Player? = null
     private var mediaSession: MediaSession? = null
+    private var lastPlaybackLogAt = 0L
+    // Cheap true playback state for QA/headset debugging: one log
+    // line on every change plus a 2s heartbeat while playing.
+    // Hierarchy dumps during playback cost ~5s and showed the stale
+    // underlay (QA47-49); this line is the real player state.
+    private fun logPlayback(force: Boolean = false) {
+        val c = controller ?: return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastPlaybackLogAt < 2000) return
+        lastPlaybackLogAt = now
+        val st = when {
+            userPaused -> 2
+            c.isPlaying -> 3
+            c.playbackState == Player.STATE_BUFFERING -> 6
+            c.playbackState == Player.STATE_READY -> 2
+            else -> 0 }
+        val title = currentSong()?.title ?: ""
+        Log.i("YidMusic", "playback state=$st pos=${c.currentPosition} title=$title")
+    }
     private var queue: List<Song> = emptyList()
     private var queueIndex = -1
     private var shuffleOn = false; private var repeatMode = Player.REPEAT_MODE_OFF
@@ -423,11 +442,13 @@ class MainActivity : ComponentActivity() {
     private fun pausePlayback() {
         userPaused = true
         try { controller?.pause() } catch (e: Throwable) {}
+        logPlayback(force = true)
         refreshPlayer(); ui.post { refreshMini() }
     }
     private fun resumePlayback() {
         userPaused = false
         try { controller?.volume = 1f; controller?.play() } catch (e: Throwable) {}
+        logPlayback(force = true)
         refreshPlayer(); ui.post { refreshMini() }
     }
     private fun togglePlayback() {
@@ -454,6 +475,7 @@ class MainActivity : ComponentActivity() {
                     val id = item?.mediaId; queueIndex = queue.indexOfFirst { it.id == id }
                     if (pendingSong?.id == id) pendingSong = null
                     if (id != null) { history.remove(id); history.add(0, id); sync() }
+                    logPlayback(force = true)
                     extendWindow(); refreshMini(); refreshPlayer()
                 } catch (e: Throwable) {}
             }
@@ -605,6 +627,12 @@ class MainActivity : ComponentActivity() {
                 mediaSession = MediaSession.Builder(this, player)
                     .setId("yidmusic-main").build()
             } catch (e: Throwable) { mediaSession = null }
+            ui.post(object : Runnable {
+                override fun run() {
+                    if (controller?.isPlaying == true) logPlayback()
+                    ui.postDelayed(this, 2000)
+                }
+            })
             applyEq()
         } catch (e: Throwable) {
             controller = null

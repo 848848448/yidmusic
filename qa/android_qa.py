@@ -423,6 +423,19 @@ def password_field_length(node) -> int:
     return len(text)  # visible-password mode: real characters
 
 
+def parse_playback_log(text):
+    """Last app playback log line: {title,state,position_ms}."""
+    found = None
+    for line in (text or "").splitlines():
+        m = re.search(r"playback state=(\d+) pos=(-?\d+) title=(.*)$", line)
+        if m:
+            ts = re.match(r"\s*(\d+\.\d+)", line)
+            found = {"title": m.group(3).strip(), "state": int(m.group(1)),
+                     "position_ms": int(m.group(2)),
+                     "ts": float(ts.group(1)) if ts else None}
+    return found
+
+
 def has_player_overlay(nodes, package=None) -> bool:
     """Full-screen player is up. The overlay container's own
     'Player: ...' description is not always exposed in the hierarchy
@@ -2343,7 +2356,16 @@ class Driver:
             "android.media.metadata.TITLE='",
             timeout=20)
         self._stat("dumpsys (grepped)", time.time() - t0)
-        return parse_media_session(out, package=self.package)
+        ms = parse_media_session(out, package=self.package)
+        if ms:
+            return ms
+        _, out = self.shell(
+            "logcat -d -t 400 -v epoch -s YidMusic:I | grep 'playback state='",
+            timeout=20)
+        ms = parse_playback_log(out)
+        if ms and ms.get("ts") and time.time() - ms["ts"] > 12:
+            return None  # stale heartbeat: not current proof
+        return ms
 
     def audio_active(self) -> bool:
         t0 = time.time()
@@ -2376,7 +2398,8 @@ class Driver:
         return nodes, node
 
     def verify_playing(self, label: str, timeout=30, poll=0.1,
-                       seed_nodes=None, before_title=""):
+                       seed_nodes=None, before_title="",
+                       expected_title=""):
         """Prove playback via the media session + audio, NOT hierarchy
         dumps. QA47: 128 dumps took 662s (~5s each) and dumps during
         playback returned the stale underlay/mini, so instant start
@@ -2432,7 +2455,10 @@ class Driver:
                 and pos_ms >= 0 else None
             if last_state == 2:
                 paused_polls += 1
-            if last_state == 3:  # playing
+            exp = expected_title.split(" by ")[0].strip()
+            if exp and last_title and exp not in last_title:
+                pass  # still the previous song; keep waiting
+            elif last_state == 3:  # playing
                 self._player_expected_open = True
                 if pos is not None:
                     if first_pos is None:
@@ -3194,8 +3220,9 @@ class Driver:
             self.record("samples item", "fail",
                         f"crash after tapping {card.desc!r}", shot, hier, t0)
             return
-        ok, detail, nodes = self.verify_playing("sample", timeout=20,
-                                                seed_nodes=nodes)
+        ok, detail, nodes = self.verify_playing(
+            "sample", timeout=20, seed_nodes=nodes,
+            expected_title=sample_title)
         nodes, shot, hier = self.capture("samples-playing", nodes=nodes)
         self.record("samples item", "pass" if ok else "fail",
                     f"tapped {card.desc!r}; player "
